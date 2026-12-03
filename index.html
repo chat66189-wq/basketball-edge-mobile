@@ -1660,6 +1660,50 @@ async function footballRequest(path,options={}){
  return data;
 }
 
+async function renderMarketCatalog(){
+ const message=document.getElementById('market-catalog-message');
+ const content=document.getElementById('market-catalog-content');
+ if(!message||!content)return;
+ message.textContent='Consultando los mercados y datos que puede evaluar cada motor…';
+ try{
+  const data=await footballRequest('/api/market-catalog');
+  const groups=[
+   ['basketball','Básquet'],
+   ['football','Fútbol']
+  ];
+  const statusText={
+   modelled:'Calculable ahora · sigue sin calibración',
+   modelled_with_push:'Distribución con devolución · bloqueado para X3',
+   scoreline_derived:'Derivable del marcador · falta conectar cuotas',
+   needs_push_settlement:'Falta liquidación de push/asiático',
+   needs_period_model:'Falta modelo estadístico por período',
+   needs_player_model:'Faltan datos y modelo individual de jugador',
+   needs_match_stats:'Faltan estadísticas detalladas del partido',
+   needs_event_data:'Faltan datos de eventos/minutos',
+   needs_half_time_data:'Faltan marcadores por tiempo',
+   needs_lineups_player_data:'Faltan alineaciones y datos individuales'
+  };
+  let html='';
+  for(const [key,label] of groups){
+   const items=data.sports?.[key]||[];
+   html+='<div class="panel"><h3>'+label+' · '+items.length+' familias de mercados</h3>';
+   html+=items.map(item=>{
+    const active=item.automatic_pick_eligible;
+    return '<article class="record"><div class="row"><strong>'+safe(item.name)+'</strong><span class="pill">'+(active?'Calculable':'No habilitado')+'</span></div>'+
+     '<p>'+safe(statusText[item.status]||item.status)+'</p>'+
+     '<p class="small">Datos necesarios: '+safe(item.required_data)+'. '+safe(item.note)+'</p></article>';
+   }).join('');
+   html+='</div>';
+  }
+  content.innerHTML=html;
+  message.textContent='Catálogo consultado · '+Number(data.sports?.basketball?.length||0)+' familias de básquet y '+Number(data.sports?.football?.length||0)+' de fútbol. No es una lista exhaustiva de todas las variantes que ofrece cada casa.';
+ }catch(error){
+  message.textContent='No se pudo cargar el catálogo: '+error.message;
+ }
+}
+document.getElementById('refresh-market-catalog').addEventListener('click',renderMarketCatalog);
+document.querySelector('nav button[data-tab="mercados"]').addEventListener('click',renderMarketCatalog);
+
 async function renderFootballHistorySummary(){
  const box=document.getElementById('football-history-summary');
  if(!box)return;
