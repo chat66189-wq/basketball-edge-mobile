@@ -2742,13 +2742,13 @@ def _market_reference_forecasts(
             if direction_bit == 0:
                 side = "home"
                 threshold = values[lower_index]
-                line = -threshold - 0.5
+                line = -threshold + 0.5
                 probabilities = [value + line > 0 for value in margins]
                 hit = actual_margin + line > 0
             else:
                 side = "away"
                 threshold = values[upper_index]
-                line = -threshold + 0.5
+                line = -threshold - 0.5
                 probabilities = [value + line < 0 for value in margins]
                 hit = actual_margin + line < 0
         elif direction_bit == 0:
