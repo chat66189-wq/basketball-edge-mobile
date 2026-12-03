@@ -1848,9 +1848,19 @@ async def recommend_parlay(request: Request):
             raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración. No se consultaron cuotas ni se generaron picks.")
         if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
             raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de buscar picks.")
-        eligible_competition_keys = {
+        calibration_gate = calibration_record["gate"]
+        permitted_market_types = set(calibration_gate.get("permitted_market_types") or [])
+        market_eligible_keys = {
+            market: {
+                _normalise_competition(label)
+                for label in labels
+                if _normalise_competition(label)
+            }
+            for market, labels in (calibration_gate.get("market_eligible_competitions") or {}).items()
+        }
+        eligible_competition_keys = set().union(*market_eligible_keys.values()) if market_eligible_keys else {
             _normalise_competition(label)
-            for label in calibration_record["gate"].get("eligible_competitions", [])
+            for label in calibration_gate.get("eligible_competitions", [])
         }
         imported_competition_labels = sorted({
             str(g.get("competition") or "").strip()
@@ -1958,15 +1968,19 @@ async def recommend_parlay(request: Request):
                         })
                 else:
                     analysed += 1
-                    unvalidated_market_count = sum(1 for candidate in candidates if candidate.get("market") != "moneyline")
+                    eligible_candidates = [
+                        candidate for candidate in candidates
+                        if candidate.get("market") in permitted_market_types
+                        and _normalise_competition(candidate.get("competition"))
+                        in market_eligible_keys.get(candidate.get("market"), eligible_competition_keys)
+                    ]
+                    unvalidated_market_count = len(candidates) - len(eligible_candidates)
                     if unvalidated_market_count:
                         filter_diagnostics["market_type_not_validated_by_backtest"] = (
                             filter_diagnostics.get("market_type_not_validated_by_backtest", 0)
                             + unvalidated_market_count
                         )
-                    all_candidates.extend(
-                        candidate for candidate in candidates if candidate.get("market") == "moneyline"
-                    )
+                    all_candidates.extend(eligible_candidates)
             except ValueError as exc:
                 detail = str(exc)
                 key = detail.split(":")[0]
