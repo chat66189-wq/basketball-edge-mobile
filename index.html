@@ -728,6 +728,7 @@ async function persistEspnHistoryWithoutDuplicates(data){
 }
 const ESPN_SYNC_JOB_KEY='bea-v20-espn-history-sync-job-v1';
 const ESPN_SYNC_CHUNK_DAYS=28;
+const HISTORY_RECENT_WINDOW_DAYS=400;
 const ESPN_SYNC_MAX_GAMES=45;
 let espnSyncBusy=false;
 let espnSyncCancelRequested=false;
@@ -754,6 +755,7 @@ function renderEspnSyncProgress(job=readSavedEspnSyncJob()){
  const percent=Math.round(done/total*100);
  const currentText=current?current.label:'finalizando';
  label.textContent=(job.lastError?'Sincronización interrumpida. ':'Historial ESPN · ')+
+  (job.historyMode==='backtest_older_window'?'período histórico anterior · ':'')+
   currentText+' · '+done+'/'+total+' lotes ('+percent+'%). '+
   Number(job.gamesAdded||0)+' partidos nuevos y '+Number(job.teamStatsRowsAdded||0)+' registros guardados.';
  bar.max=total;bar.value=done;
@@ -847,7 +849,7 @@ async function runSavedHistorySyncJob(){
    job.completedChunks=Number(job.completedChunks||0)+1;
    job.chunkIndex+=1;
    job.pendingRange=null;
-   if(job.noGrowthChunks>=2&&job.chunkIndex<chunksForCompetition){
+   if(job.noGrowthChunks>=Number(job.noGrowthStopAfter||2)&&job.chunkIndex<chunksForCompetition){
     const skippedChunks=chunksForCompetition-job.chunkIndex;
     job.completedChunks=Math.min(Number(job.totalChunks||0),Number(job.completedChunks||0)+skippedChunks);
     job.chunkIndex=chunksForCompetition;
@@ -891,6 +893,7 @@ async function runSavedHistorySyncJob(){
   if(completed.earlyStoppedCompetitions.length)summary+=' Se dejaron de consultar períodos anteriores cuando los equipos objetivo alcanzaron '+Number(job.minimumHistoryGames||12)+' partidos: '+completed.earlyStoppedCompetitions.join(', ')+'.';
   if(completed.noDataStoppedCompetitions.length)summary+=' Se detuvo antes la importación sin datos nuevos para: '+completed.noDataStoppedCompetitions.join(', ')+'.';
   if(completed.warnings.length)summary+=' '+completed.warnings.join(' ');
+  if(job.historyMode==='backtest_older_window')summary+=' Período anterior consultado: '+espnChunkRange(job,job.totalChunks-1).start+' a '+job.windowEnd+'.';
   return {...completed,summary};
  }catch(error){
   job.lastError=String(error?.message||error||'Error desconocido');
@@ -926,6 +929,66 @@ document.getElementById('espn-sync-cancel-button').addEventListener('click',()=>
  renderEspnSyncProgress(null);
  document.getElementById('parlay-message').textContent='Sincronización pendiente cancelada. Los partidos y estadísticas ya guardados en este iPhone se conservaron.';
 });
+
+async function autoBackfillHistoryForCalibration(report){
+ const existingJob=readSavedEspnSyncJob();
+ if(existingJob){
+  return {teamStatsRows:0,gamesAdded:0,summary:'Hay una sincronización anterior pendiente ('+Number(existingJob.completedChunks||0)+'/'+Number(existingJob.totalChunks||0)+' lotes). No se reanudó automáticamente.'};
+ }
+ const supported={
+  nba:'NBA',
+  nbagleague:'NBA G League',
+  nbl:'NBL',
+  wnba:'WNBA'
+ };
+ const audit=report.history_coverage_audit||{};
+ const candidates=(report.history_modelable_competitions||[])
+  .map(label=>{
+   const key=autoCompetitionKey(label);
+   const canonical=supported[key];
+   if(!canonical)return null;
+   const info=audit[key]||{};
+   const cooldownKey='bea-v20-espn-history:backtest-older-window:'+key;
+   const last=Number(localStorage.getItem(cooldownKey)||0);
+   if(last&&Date.now()-last<24*60*60*1000)return null;
+   return {
+    label:canonical,key,cooldownKeys:[cooldownKey],
+    completeGames:Number(info.complete_games||0),
+    teamsWithHistory:Number(info.teams_with_minimum_history||0)
+   };
+  })
+  .filter(item=>item&&item.completeGames>0)
+  .sort((a,b)=>b.completeGames-a.completeGames||b.teamsWithHistory-a.teamsWithHistory||a.label.localeCompare(b.label));
+ const selected=candidates.slice(0,1);
+ if(!selected.length){
+  return {teamStatsRows:0,gamesAdded:0,summary:'No hay otra competición ESPN con historial elegible pendiente para ampliar el backtest; se evita repetir una descarga sin datos.'};
+ }
+ const days=400,chunkDays=ESPN_SYNC_CHUNK_DAYS;
+ const chunksPerCompetition=Math.ceil(days/chunkDays);
+ // Import the preceding window, ending just before the existing recent window.
+ const windowEnd=new Date(Date.now()-HISTORY_RECENT_WINDOW_DAYS*86400000).toISOString().slice(0,10);
+ const job={
+  version:1,historyMode:'backtest_older_window',
+  createdAt:new Date().toISOString(),windowEnd,days,chunkDays,
+  maxGamesPerChunk:ESPN_SYNC_MAX_GAMES,minimumHistoryGames:12,
+  noGrowthStopAfter:9,
+  competitions:selected.map(item=>({
+   label:item.label,key:item.key,cooldownKeys:item.cooldownKeys,targetTeams:[]
+  })),
+  competitionIndex:0,chunkIndex:0,completedChunks:0,
+  totalChunks:selected.length*chunksPerCompetition,
+  gamesAdded:0,duplicateGames:0,teamStatsRowsAdded:0,
+  warnings:[],earlyStoppedCompetitions:[],noGrowthChunks:0,
+  noDataStoppedCompetitions:[],pendingRange:null,lastError:''
+ };
+ localStorage.setItem(ESPN_SYNC_JOB_KEY,JSON.stringify(job));
+ renderEspnSyncProgress(job);
+ const result=await runSavedHistorySyncJob();
+ return {
+  ...result,
+  summary:result.summary+' Se eligió la competición con mayor historial utilizable para ampliar la muestra fuera de los últimos 400 días.'
+ };
+}
 
 async function autoTopUpHistoryForFixtures(analysis){
  const labels=Array.isArray(analysis.fixture_competitions_in_window)?analysis.fixture_competitions_in_window:[];
