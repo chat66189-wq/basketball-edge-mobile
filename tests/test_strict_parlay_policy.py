@@ -68,7 +68,7 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("if(label.startsWith('nbagleague'))return 'nbagleague'", HTML)
 
     def test_service_worker_refreshes_navigation_and_invalidates_prior_cache(self):
-        self.assertIn("basketball-edge-v44-calibration-gated-x3", SERVICE_WORKER)
+        self.assertIn("basketball-edge-v45-history-diagnostics", SERVICE_WORKER)
         self.assertIn("event.request.mode==='navigate'", SERVICE_WORKER)
 
     def test_automatic_parlay_requires_current_walk_forward_calibration(self):
