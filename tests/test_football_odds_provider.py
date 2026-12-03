@@ -41,6 +41,20 @@ class FootballOddsCatalogueTests(unittest.TestCase):
         self.assertEqual(_outcome_key("Yes", "btts"), "yes")
         self.assertIsNone(_outcome_key("Home", "btts"))
 
+    def test_team_corner_totals_are_separated_from_match_corner_totals(self):
+        rows = [
+            market(30, "Total Corners", "total", 2, ["Over", "Under"], 9.5),
+            market(31, "Home Team Total Corners", "total", 2, ["Over", "Under"], 4.5),
+            market(32, "Away Team Total Corners", "total", 2, ["Over", "Under"], 4.5),
+            market(33, "Total Cards", "total", 2, ["Over", "Under"], 5.5),
+        ]
+        with patch("football_odds_provider._get", return_value=rows):
+            result = _catalogue()
+        self.assertEqual(set(result), {"30", "31", "32"})
+        self.assertEqual(result["30"]["metric"], "corners")
+        self.assertEqual(result["31"]["metric"], "corners_home")
+        self.assertEqual(result["32"]["metric"], "corners_away")
+
     def test_non_fulltime_period_is_bucketed_exactly(self):
         self.assertTrue(_period_is_fulltime("Full Time"))
         self.assertFalse(_period_is_fulltime("First Half"))
