@@ -1333,7 +1333,6 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     const time=Date.parse(item.start_time||item.event_time||'');
     return Number.isFinite(time)&&time>=Date.parse(start)&&time<=Date.parse(end);
    }).sort((x,y)=>String(x.start_time||x.event_time||'').localeCompare(String(y.start_time||y.event_time||'')));
-   if(!inWindow.length)return report;
    const audit=report.history_coverage_audit||{};
    const byCompetition=new Map(Object.entries(audit).map(([key,value])=>[key,value||{}]));
    const deficits=[];
@@ -1359,15 +1358,29 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
      minimum_history_games:12
     });
    }
-   if(!deficits.length)return report;
-   const labels=[...new Set(deficits.map(item=>item.competition))];
-   const update=await autoTopUpHistoryForFixtures({
-    fixture_competitions_in_window:labels,
-    history_deficit_examples:deficits,
-    competition_history_audit:audit,
-    minimum_history_games:12
-   });
-   calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
+   let update={teamStatsRows:0,gamesAdded:0,summary:''};
+   if(deficits.length){
+    const labels=[...new Set(deficits.map(item=>item.competition))];
+    update=await autoTopUpHistoryForFixtures({
+     fixture_competitions_in_window:labels,
+     history_deficit_examples:deficits,
+     competition_history_audit:audit,
+     minimum_history_games:12
+    });
+    calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
+   }
+   // A short out-of-sample sample cannot be fixed by scanning current fixtures
+   // alone. Fetch the preceding 400-day block for one already modelable ESPN
+   // competition, then re-run calibration over the now 800-day point-in-time set.
+   if(Number(update.teamStatsRows||0)<=0&&Number(report.games_evaluated||0)<100){
+    const backfill=await autoBackfillHistoryForCalibration(report);
+    if(Number(backfill.teamStatsRows||0)>0){
+     update=backfill;
+     calibrationSyncSummary=backfill.summary||'Se amplió el historial anterior.';
+    }else if(!calibrationSyncSummary){
+     calibrationSyncSummary=backfill.summary||'No hay una ampliación histórica automática disponible.';
+    }
+   }
    if(Number(update.teamStatsRows||0)<=0)return report;
    records=await allRecords();
    games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
