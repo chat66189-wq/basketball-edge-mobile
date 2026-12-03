@@ -697,9 +697,9 @@ def _modelable_competition_labels(
         if not isinstance(row, dict):
             continue
         event_id = str(row.get("event_id") or "").strip()
-        team = str(row.get("team") or "").strip()
-        if event_id and team:
-            stats_by_event.setdefault(event_id, {})[team] = row
+        team_key = _normalise_team_label(row.get("team"))
+        if event_id and team_key:
+            stats_by_event.setdefault(event_id, {})[team_key] = row
 
     by_competition: dict[str, dict[str, Any]] = {}
     for game in all_games:
@@ -710,7 +710,7 @@ def _modelable_competition_labels(
         if not label or not comp_key:
             continue
         bucket = by_competition.setdefault(
-            comp_key, {"labels": set(), "team_events": {}, "complete_games": 0}
+            comp_key, {"labels": set(), "team_events": {}, "team_names": {}, "complete_games": 0}
         )
         bucket["labels"].add(label)
         if str(game.get("status") or "").strip().lower() not in TERMINAL_STATUSES:
@@ -718,14 +718,17 @@ def _modelable_competition_labels(
         event_id = str(game.get("event_id") or "").strip()
         home = str(game.get("home_team") or "").strip()
         away = str(game.get("away_team") or "").strip()
-        if not event_id or not home or not away or home == away:
+        home_key, away_key = _normalise_team_label(home), _normalise_team_label(away)
+        if not event_id or not home_key or not away_key or home_key == away_key:
             continue
         try:
             played = _historical_datetime(game.get("event_time"), "event_time")
             if played < lookback_start or played + timedelta(hours=24) >= as_of:
                 continue
+            bucket["team_names"].setdefault(home_key, home)
+            bucket["team_names"].setdefault(away_key, away)
             per_team = stats_by_event.get(event_id, {})
-            home_row, away_row = per_team.get(home), per_team.get(away)
+            home_row, away_row = per_team.get(home_key), per_team.get(away_key)
             if not home_row or not away_row:
                 continue
             _number(home_row.get("points"), "home_points")
@@ -736,25 +739,29 @@ def _modelable_competition_labels(
             continue
 
         bucket["complete_games"] += 1
-        bucket["team_events"].setdefault(home, set()).add(event_id)
-        bucket["team_events"].setdefault(away, set()).add(event_id)
+        bucket["team_events"].setdefault(home_key, set()).add(event_id)
+        bucket["team_events"].setdefault(away_key, set()).add(event_id)
 
     eligible_labels: list[str] = []
-    audit: dict[str, dict[str, int]] = {}
+    audit: dict[str, dict[str, Any]] = {}
     for comp_key, bucket in by_competition.items():
-        teams_ready = sum(
-            1 for event_ids in bucket["team_events"].values()
-            if len(event_ids) >= minimum_history
-        )
-        team_counts = [len(event_ids) for event_ids in bucket["team_events"].values()]
-        missing_team_games = sum(max(0, minimum_history - n) for n in team_counts)
+        team_history = [
+            {
+                "team": bucket["team_names"].get(team_key, team_key),
+                "games": len(bucket["team_events"].get(team_key, set())),
+            }
+            for team_key in sorted(bucket["team_names"])
+        ]
+        team_counts = [item["games"] for item in team_history]
+        teams_ready = sum(1 for count in team_counts if count >= minimum_history)
+        missing_team_games = sum(max(0, minimum_history - count) for count in team_counts)
         audit[comp_key] = {
             "complete_games": int(bucket["complete_games"]),
             "teams_with_minimum_history": teams_ready,
             "teams_total": len(team_counts),
             "max_games_for_one_team": max(team_counts) if team_counts else 0,
-            # Each missing game fills two team slots, so halve the team-game gap.
             "estimated_games_to_import": (missing_team_games + 1) // 2,
+            "team_history": team_history,
         }
         if teams_ready >= 2:
             eligible_labels.extend(bucket["labels"])
@@ -2227,16 +2234,19 @@ def _assess_calibration_gate(result: dict) -> dict:
     reasons = []
     if result.get("timed_out"):
         reasons.append("backtest_incompleto_por_tiempo")
-    if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
-        reasons.append("menos_de_100_partidos_fuera_de_muestra")
-    if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
-        reasons.append("acierto_global_del_favorito_inferior_al_60pct")
-    if not summary.get("brier_beats_baseline", False):
-        reasons.append("brier_no_supera_la_referencia")
-    if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-        reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
-    if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-        reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+    if global_n == 0:
+        reasons.append("sin_partidos_historicos_evaluables")
+    else:
+        if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+            reasons.append("menos_de_100_partidos_fuera_de_muestra")
+        if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
+            reasons.append("acierto_global_del_favorito_inferior_al_60pct")
+        if not summary.get("brier_beats_baseline", False):
+            reasons.append("brier_no_supera_la_referencia")
+        if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+            reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+        if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+            reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
 
     qualified = []
     league_audit = {}
@@ -2287,6 +2297,9 @@ def _assess_calibration_gate(result: dict) -> dict:
             "high_confidence_hit_rate": global_high.get("hit_rate"),
             "high_confidence_95pct_lower_bound": high_lower,
             "backtest_timed_out": bool(result.get("timed_out")),
+            "games_considered": int(result.get("games_considered") or 0),
+            "candidate_games_with_complete_scores": int(result.get("candidate_games_with_complete_scores") or 0),
+            "candidate_games_after_league_filter": int(result.get("candidate_games_after_league_filter") or 0),
         },
         "competition_audit": league_audit,
         "requirements": {
@@ -2387,13 +2400,13 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         if not isinstance(row, dict):
             continue
         event_id = str(row.get("event_id") or "").strip()
-        team = str(row.get("team") or "").strip()
+        team_key = _normalise_team_label(row.get("team"))
         try:
             points = float(row.get("points"))
         except (TypeError, ValueError):
             continue
-        if event_id and team and math.isfinite(points):
-            points_by_event.setdefault(event_id, {})[team] = points
+        if event_id and team_key and math.isfinite(points):
+            points_by_event.setdefault(event_id, {})[team_key] = points
 
     candidates: list[tuple[datetime, dict]] = []
     wanted = _normalise_competition(competition_filter) if competition_filter else ""
@@ -2407,8 +2420,11 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         event_id = str(game.get("event_id") or "").strip()
         home = str(game.get("home_team") or "").strip()
         away = str(game.get("away_team") or "").strip()
+        home_key, away_key = _normalise_team_label(home), _normalise_team_label(away)
         per_team = points_by_event.get(event_id, {})
-        if not event_id or home not in per_team or away not in per_team:
+        if not event_id or not home_key or not away_key or home_key == away_key:
+            continue
+        if home_key not in per_team or away_key not in per_team:
             continue
         try:
             played = _historical_datetime(game.get("event_time"), "event_time")
@@ -2416,12 +2432,21 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             continue
         candidates.append((played, game))
     candidates.sort(key=lambda item: item[0])
+    candidate_games_with_complete_scores = len(candidates)
     excluded_competitions: list[str] = []
+    league_filter_audit: dict[str, dict[str, int]] = {}
     if only_eligible_leagues and candidates:
         # Do not spend the game budget on leagues that never reach the minimum
         # history (for example NCAA with hundreds of teams).
         latest = candidates[-1][0] + timedelta(hours=25)
-        eligible_labels, _ = _modelable_competition_labels(all_games, all_stats, minimum_history, latest)
+        # This is only a league-discovery screen. Each individual historical
+        # forecast is still required to have the full minimum_history below.
+        # Requiring 12 games at league-screen level can wrongly remove a league
+        # before we even inspect newer teams that do have 12 prior games.
+        eligibility_minimum_history = max(8, minimum_history - 4)
+        eligible_labels, league_filter_audit = _modelable_competition_labels(
+            all_games, all_stats, eligibility_minimum_history, latest
+        )
         eligible_keys = {_normalise_competition(label) for label in eligible_labels}
         kept = [
             item for item in candidates
@@ -2432,6 +2457,7 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             if _normalise_competition(item[1].get("competition")) not in eligible_keys
         })
         candidates = kept
+    candidate_games_after_league_filter = len(candidates)
     candidates = candidates[-max_games:]
 
     rows: list[dict] = []
@@ -2446,8 +2472,8 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         event_id = str(game.get("event_id")).strip()
         home = str(game.get("home_team")).strip()
         away = str(game.get("away_team")).strip()
-        actual_home = points_by_event[event_id][home]
-        actual_away = points_by_event[event_id][away]
+        actual_home = points_by_event[event_id][_normalise_team_label(home)]
+        actual_away = points_by_event[event_id][_normalise_team_label(away)]
         if actual_home == actual_away:
             skipped["tied_final_score"] = skipped.get("tied_final_score", 0) + 1
             continue
@@ -2498,6 +2524,9 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         "summary": summary,
         "by_competition": {name: _summarise_backtest(items) for name, items in sorted(per_competition.items())},
         "games_considered": len(candidates),
+        "candidate_games_with_complete_scores": candidate_games_with_complete_scores,
+        "candidate_games_after_league_filter": candidate_games_after_league_filter,
+        "league_filter_audit": league_filter_audit,
         "games_evaluated": len(rows),
         "skipped": skipped,
         "timed_out": timed_out,
@@ -2530,8 +2559,8 @@ async def backtest(request: Request):
         if len(all_games) > 20000 or len(all_stats) > 40000:
             raise ValueError("too_many_local_rows")
         simulations = int(payload.get("simulations", 1000))
-        if not 500 <= simulations <= 10000:
-            raise ValueError("simulations_must_be_between_500_and_10000")
+        if not 1000 <= simulations <= 10000:
+            raise ValueError("simulations_must_be_between_1000_and_10000")
         minimum_history = int(payload.get("minimum_history_games", MIN_HISTORICAL_GAMES))
         if not 8 <= minimum_history <= 30:
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
@@ -2546,6 +2575,21 @@ async def backtest(request: Request):
         )
         result["local_games_count"] = len(all_games)
         result["local_team_stats_count"] = len(all_stats)
+        parseable_times = []
+        for game in all_games:
+            if not isinstance(game, dict):
+                continue
+            try:
+                parseable_times.append(_historical_datetime(game.get("event_time"), "event_time"))
+            except (TypeError, ValueError):
+                continue
+        audit_as_of = (max(parseable_times) + timedelta(hours=25)) if parseable_times else datetime.now(timezone.utc)
+        coverage_labels, coverage_audit = _modelable_competition_labels(
+            all_games, all_stats, minimum_history, audit_as_of
+        )
+        result["history_modelable_competitions"] = coverage_labels
+        result["history_coverage_audit"] = coverage_audit
+        result["history_coverage_as_of"] = audit_as_of.isoformat()
         gate = _assess_calibration_gate(result)
         calibration_id = f"{random.getrandbits(128):032x}"
         CALIBRATION_REPORT_CACHE[calibration_id] = {
