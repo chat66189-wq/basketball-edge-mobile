@@ -473,13 +473,20 @@ def market_settlement_probabilities(
         "conditional_win": float(win / decisive),
     }
 
-def de_vig_probabilities(prices: Mapping[str, float]) -> dict[str, float]:
+def de_vig_probabilities(
+    prices: Mapping[str, float],
+    *,
+    max_overround: float = 1.35,
+) -> dict[str, float]:
+    """Normalize a complete 2-way, 3-way or multi-outcome market."""
     values = {str(k): float(v) for k, v in prices.items()}
-    if len(values) not in {2, 3} or any(not math.isfinite(v) or v <= 1.0001 for v in values.values()):
-        raise ValueError("complete_2way_or_3way_decimal_prices_required")
+    if not 2 <= len(values) <= 50 or any(
+        not math.isfinite(v) or v <= 1.0001 for v in values.values()
+    ):
+        raise ValueError("complete_decimal_market_prices_required")
     inverse = {k: 1.0 / v for k, v in values.items()}
     total = sum(inverse.values())
-    if not 1.0 <= total <= 1.35:
+    if not 1.0 <= total <= max_overround:
         raise ValueError("implausible_bookmaker_overround")
     return {k: v / total for k, v in inverse.items()}
 
