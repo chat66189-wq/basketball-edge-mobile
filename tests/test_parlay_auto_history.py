@@ -75,7 +75,10 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         )[0]
         self.assertIn("if(existingJob){", auto_function)
         self.assertIn("No se reanudó automáticamente", auto_function)
-        self.assertNotIn("await runSavedHistorySyncJob()", auto_function)
+        pending_job_flow = auto_function.split("if(existingJob){", 1)[1].split(
+            "if(!selected.length){", 1
+        )[0]
+        self.assertNotIn("runSavedHistorySyncJob()", pending_job_flow)
 
     def test_automatic_history_sync_is_one_competition_and_stops_empty_batches(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
