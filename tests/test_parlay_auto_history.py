@@ -80,6 +80,15 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         )[0]
         self.assertNotIn("runSavedHistorySyncJob()", pending_job_flow)
 
+    def test_calibration_discovers_upcoming_espn_fixtures_without_odds_provider(self):
+        refresh_flow = HTML.split("const refreshHistoryBeforeCalibration=async report=>{", 1)[1].split(
+            "const showCalibrationBlock=", 1
+        )[0]
+        self.assertIn("providerRequest('/api/espn/fixtures?'+scheduleQuery)", refresh_flow)
+        self.assertIn("key:'dataset:fixtures:'+fixtureId", refresh_flow)
+        self.assertIn("type:'fixtures'", refresh_flow)
+        self.assertIn("competitions:\"NBA,NBA G League,NBL,WNBA,NCAA Division I Men's Basketball,NCAA Division I Women's Basketball\"", refresh_flow)
+
     def test_automatic_history_sync_is_one_competition_and_stops_empty_batches(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
             "const sportApiFixturesMessage=", 1
