@@ -97,6 +97,20 @@ if __name__ == "__main__":
 
 @unittest.skipIf(app_module is None, "fastapi is not installed")
 class BacktestEligibleLeaguesTests(unittest.TestCase):
+
+    def test_backtest_and_league_audit_normalize_team_names(self):
+        games, stats = synthetic_league(games=200)
+        normalized_stats = [
+            {**row, "team": str(row["team"]).lower().replace(" ", "-")}
+            for row in stats
+        ]
+        result = app_module._run_backtest(
+            games, normalized_stats, 500, 8, 120, "", 60.0, True
+        )
+        self.assertEqual(result["candidate_games_with_complete_scores"], 200)
+        self.assertGreater(result["candidate_games_after_league_filter"], 20)
+        self.assertGreater(result["games_evaluated"], 20)
+
     def test_leagues_without_enough_history_are_excluded_and_reported(self):
         games, stats = synthetic_league(games=200)
         # A second league with far too little data to ever reach the minimum.
@@ -171,6 +185,23 @@ class CalibrationGateTests(unittest.TestCase):
         self.assertTrue(gate["ready"])
         self.assertEqual(gate["eligible_competitions"], ["NBA"])
         self.assertEqual(gate["permitted_market_types"], ["moneyline"])
+
+
+    def test_zero_evaluated_games_reports_missing_history_not_false_brier_failure(self):
+        result = {
+            "summary": {"games": 0},
+            "by_competition": {},
+            "games_evaluated": 0,
+            "games_considered": 0,
+            "candidate_games_with_complete_scores": 0,
+            "candidate_games_after_league_filter": 0,
+            "timed_out": False,
+        }
+        gate = app_module._assess_calibration_gate(result)
+        self.assertFalse(gate["ready"])
+        self.assertIn("sin_partidos_historicos_evaluables", gate["reasons"])
+        self.assertNotIn("brier_no_supera_la_referencia", gate["reasons"])
+        self.assertNotIn("acierto_global_del_favorito_inferior_al_60pct", gate["reasons"])
 
     def test_history_fingerprint_changes_when_a_result_changes(self):
         games, stats = synthetic_league(games=20)
