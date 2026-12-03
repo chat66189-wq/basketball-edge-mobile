@@ -965,7 +965,8 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                    manual_groups: dict | None = None,
                    overtime_rule: str = "regulation_only",
                    diagnostics: dict | None = None,
-                   relaxed: bool = False) -> tuple[list[dict], str | None]:
+                   relaxed: bool = False,
+                   near_misses: list[dict] | None = None) -> tuple[list[dict], str | None]:
     start_time = _aware_datetime(fixture.get("start_time"), "fixture_start_time")
     history, counters, competition, season, home, away, priors, home_rates, away_rates = _history_scope_for_fixture(
         fixture, all_games, all_stats, start_time
@@ -1084,6 +1085,79 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 BEST_EFFORT_MIN_ESTIMATED_LEG_PROBABILITY
                 if relaxed else MIN_ESTIMATED_LEG_PROBABILITY
             )
+            blended = fair[side] + shrink * (raw_conditional - fair[side])
+            conservative_probability = max(0.0, blended - effective_haircut)
+            quote_options = []
+            for diagnostic_quote in quotes:
+                if side == diagnostic_quote["side_a"]:
+                    diagnostic_price = diagnostic_quote["price_a"]
+                elif side == diagnostic_quote["side_b"]:
+                    diagnostic_price = diagnostic_quote["price_b"]
+                else:
+                    continue
+                quote_options.append((diagnostic_price, diagnostic_quote["bookmaker"]))
+            best_diagnostic_quote = max(quote_options, default=(None, None), key=lambda row: row[0] or 0.0)
+            diagnostic_price, diagnostic_bookmaker = best_diagnostic_quote
+            diagnostic_ev = (
+                conservative_probability * diagnostic_price - 1.0
+                if diagnostic_price is not None else None
+            )
+            diagnostic_edge = conservative_probability - fair[side]
+            failed_filters = []
+            if raw_conditional < raw_minimum:
+                failed_filters.append("probabilidad_modelo_baja")
+            if fair[side] < market_minimum:
+                failed_filters.append("probabilidad_mercado_baja")
+            if model_market_gap > gap_maximum:
+                failed_filters.append("brecha_modelo_mercado_alta")
+            if conservative_probability < conservative_minimum:
+                failed_filters.append("probabilidad_conservadora_baja")
+            if not relaxed and diagnostic_edge <= 0.015:
+                failed_filters.append("ventaja_insuficiente")
+            if not relaxed and (diagnostic_ev is None or diagnostic_ev <= 0.01):
+                failed_filters.append("valor_esperado_insuficiente")
+            if relaxed and (diagnostic_ev is None or diagnostic_ev < BEST_EFFORT_MIN_EXPECTED_VALUE):
+                failed_filters.append("valor_esperado_insuficiente")
+            if near_misses is not None and len(near_misses) < 5000:
+                if side in ("home", "away"):
+                    diagnostic_selection = home if side == "home" else away
+                    if market == "spread":
+                        diagnostic_selection += f" {line:+g}"
+                else:
+                    diagnostic_selection = ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
+                    if market == "home_total":
+                        diagnostic_selection += f" · {home}"
+                    elif market == "away_total":
+                        diagnostic_selection += f" · {away}"
+                near_misses.append({
+                    "event_id": fixture_id,
+                    "game": f"{home} vs {away}",
+                    "competition": competition,
+                    "market": market,
+                    "market_label": {
+                        "moneyline": "Ganador",
+                        "spread": "Hándicap",
+                        "total": "Total del partido",
+                        "home_total": "Total del local",
+                        "away_total": "Total del visitante",
+                    }[market],
+                    "selection": diagnostic_selection,
+                    "side": side,
+                    "line": line,
+                    "bookmaker": diagnostic_bookmaker,
+                    "odds": diagnostic_price,
+                    "raw_model_probability": raw_conditional,
+                    "market_probability": fair[side],
+                    "conservative_probability": conservative_probability,
+                    "model_market_gap_pp": model_market_gap * 100.0,
+                    "edge_percentage_points": diagnostic_edge * 100.0,
+                    "expected_value_per_unit": diagnostic_ev,
+                    "bookmaker_count": bookmaker_count,
+                    "market_dispersion_max_pp": max_dispersion_pp,
+                    "quote_age_max_seconds": max_quote_age_seconds,
+                    "push_probability": push,
+                    "failed_filters": failed_filters,
+                })
             if raw_conditional < raw_minimum:
                 reject("best_effort_model_probability_below_60pct" if relaxed else "model_probability_below_72pct")
                 continue
@@ -1094,8 +1168,6 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 reject("best_effort_model_market_gap_over_15pp" if relaxed else "model_market_gap_over_12pp")
                 continue
 
-            blended = fair[side] + shrink * (raw_conditional - fair[side])
-            conservative_probability = max(0.0, blended - effective_haircut)
             if conservative_probability < conservative_minimum:
                 reject("best_effort_conservative_probability_below_58pct" if relaxed else "conservative_probability_below_70pct")
                 continue
@@ -1771,6 +1843,7 @@ async def recommend_parlay(request: Request):
         history_deficit_examples: list[dict] = []
         team_name_skip_examples: list[str] = []
         filter_diagnostics: dict[str, int] = {}
+        near_miss_markets: list[dict] = []
         analysed = 0
         for fixture in scan_games:
             if not fixture.get("home") or not fixture.get("away"):
@@ -1782,7 +1855,7 @@ async def recommend_parlay(request: Request):
                     _score_fixture,
                     fixture, all_games, all_stats, simulations, minimum_history, now,
                     overtime_rule=overtime_rule, diagnostics=filter_diagnostics,
-                    relaxed=best_effort_requested,
+                    relaxed=best_effort_requested, near_misses=near_miss_markets,
                 )
                 if reason:
                     reason_key = reason.split(":")[0]
@@ -1960,6 +2033,15 @@ async def recommend_parlay(request: Request):
             "modelable_competitions": modelable_competition_labels,
             "competition_history_audit": competition_history_audit,
             "filter_diagnostics": filter_diagnostics,
+            "near_miss_markets": sorted(
+                near_miss_markets,
+                key=lambda item: (
+                    float(item.get("conservative_probability") or 0.0),
+                    float(item.get("raw_model_probability") or 0.0),
+                    float(item.get("expected_value_per_unit") or -999.0),
+                ),
+                reverse=True,
+            )[:20],
             "imported_competitions": sorted({
                 str(g.get("competition") or "").strip()
                 for g in all_games if isinstance(g, dict) and str(g.get("competition") or "").strip()

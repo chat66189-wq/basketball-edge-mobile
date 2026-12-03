@@ -945,6 +945,28 @@ def _fixture_competition_keys(fixture: dict) -> set[str]:
     return {_competition_key(label) for label in labels if _competition_key(label)}
 
 
+def _fixture_matches_preferred_competition(fixture: dict, preferred_keys: set[str]) -> bool:
+    """Match tournament identity, not a generic acronym used by unrelated countries."""
+    matching = _fixture_competition_keys(fixture) & preferred_keys
+    if "nbl" in matching:
+        category = _competition_key(str(fixture.get("categoryName") or ""))
+        tournament_labels = (
+            str(fixture.get("tournamentName") or ""),
+            str(fixture.get("tournamentSlug") or ""),
+        )
+        australian_identity = (
+            category in {"australia", "australian"}
+            or any(
+                "australia" in re.sub(r"[^a-z0-9]+", "", label.casefold())
+                for label in tournament_labels
+            )
+        )
+        trusted_id = str(fixture.get("tournamentId") or "") in TOURNAMENT_IDS_BY_COMPETITION.get("nbl", set())
+        if not australian_identity and not trusted_id:
+            matching.discard("nbl")
+    return bool(matching)
+
+
 def _fixture_competition_label(fixture: dict, preferred_keys: set[str] | None = None) -> str:
     labels = (
         fixture.get("tournamentName"),
@@ -1115,7 +1137,7 @@ def games(
         x for x in upcoming
         if (
             str(x.get("tournamentId") or "") in preferred_tournament_ids
-            or bool(_fixture_competition_keys(x) & preferred_keys)
+            or _fixture_matches_preferred_competition(x, preferred_keys)
         )
     ]
     matching.sort(key=lambda x: str(x.get("startTime") or ""))
