@@ -1622,6 +1622,226 @@ const lineWrap=document.getElementById('analysis-line-wrap');
 function updateMarketControls(){const market=marketSelect.value;const options=(market==='moneyline'||market==='spread')?[['home','Local'],['away','Visitante']]:[['over','Más'],['under','Menos']];sideSelect.innerHTML=options.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');lineWrap.classList.toggle('hidden',market==='moneyline');}
 marketSelect.addEventListener('change',updateMarketControls);updateMarketControls();
 function localDateTimeValue(date){const d=new Date(date.getTime()-date.getTimezoneOffset()*60000);return d.toISOString().slice(0,16);}
+
+// ---------------------------------------------------------------------------
+// Football module: isolated history, provider connection, Poisson model and X3.
+// ---------------------------------------------------------------------------
+const footballProviderStatus=document.getElementById('football-provider-status');
+const footballImportMessage=document.getElementById('football-import-message');
+const footballMessage=document.getElementById('football-message');
+const footballResult=document.getElementById('football-result');
+let lastFootballRecommendation=null;
+
+document.getElementById('football-start').value=localDateTimeValue(new Date());
+document.getElementById('football-end').value=localDateTimeValue(new Date(Date.now()+24*60*60*1000));
+
+async function footballRequest(path,options={}){
+ const base=apiBase();
+ const response=await fetchWithNetworkRetry(base+path,{cache:'no-store',...options});
+ let data;
+ try{data=await response.json();}catch(_){throw new Error('El servidor de fútbol devolvió una respuesta inválida.');}
+ if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
+ return data;
+}
+
+async function renderFootballHistorySummary(){
+ const box=document.getElementById('football-history-summary');
+ if(!box)return;
+ try{
+  const records=await allRecords();
+  const matches=records.filter(r=>r.kind==='dataset'&&r.type==='football_games').map(r=>r.data||{});
+  const byComp=new Map();
+  for(const row of matches){
+   const name=String(row.competition||'Sin competición');
+   if(!byComp.has(name))byComp.set(name,{matches:0,teams:new Set(),seasons:new Set()});
+   const item=byComp.get(name);
+   item.matches++;
+   if(row.home_team)item.teams.add(String(row.home_team));
+   if(row.away_team)item.teams.add(String(row.away_team));
+   if(row.season)item.seasons.add(String(row.season));
+  }
+  if(!matches.length){
+   box.textContent='Historial local de fútbol: 0 partidos. Buscá una liga e importá resultados finalizados.';
+   return;
+  }
+  box.innerHTML='<p><strong>'+matches.length+'</strong> partidos de fútbol guardados en este iPhone · <strong>'+byComp.size+'</strong> competiciones.</p>'+
+   [...byComp.entries()].sort((a,b)=>b[1].matches-a[1].matches).map(([name,item])=>
+    '<p>'+safe(name)+': '+item.matches+' partidos · '+item.teams.size+' equipos · temporadas '+safe([...item.seasons].sort().join(', ')||'no indicadas')+'</p>'
+   ).join('');
+ }catch(error){box.textContent='No se pudo revisar el historial de fútbol: '+error.message;}
+}
+
+document.querySelector('nav button[data-tab="futbol"]').addEventListener('click',()=>{
+ renderFootballHistorySummary();
+});
+
+document.getElementById('football-provider-check').addEventListener('click',async()=>{
+ footballProviderStatus.textContent='Comprobando suscripción a Football API…';
+ try{
+  const data=await footballRequest('/api/football/provider/status');
+  const quota=data.quota||{};
+  const remaining=quota.daily_remaining==null?'saldo no informado':quota.daily_remaining+' solicitudes diarias restantes';
+  footballProviderStatus.textContent='API-Football conectada · '+(data.subscription_active?'suscripción activa':'clave válida; estado de suscripción sin confirmar')+
+   ' · '+remaining+'. La disponibilidad real de ligas y temporadas se verifica al consultarlas.';
+ }catch(error){
+  footballProviderStatus.textContent='API-Football no disponible: '+error.message+
+   ' Revisá en Render API_FOOTBALL_KEY o APISPORTS_KEY y que la suscripción incluya Football API.';
+ }
+});
+
+document.getElementById('football-find-leagues').addEventListener('click',async()=>{
+ const select=document.getElementById('football-league');
+ try{
+  const season=String(document.getElementById('football-season').value||'').trim();
+  if(!/^\\d{4}$/.test(season))throw new Error('La temporada debe ser un año de cuatro cifras, por ejemplo 2026.');
+  footballImportMessage.textContent='Buscando ligas de fútbol para la temporada '+season+'…';
+  const search=document.getElementById('football-league-search').value.trim();
+  const params=new URLSearchParams({season,...(search?{search}:{})});
+  const data=await footballRequest('/api/football/leagues?'+params);
+  select.innerHTML='<option value="">Elegí una competición</option>';
+  for(const item of data.leagues||[]){
+   const league=item.league||{},country=item.country||{};
+   const option=document.createElement('option');
+   option.value=league.id||'';
+   option.dataset.name=league.name||'';
+   option.dataset.country=country.name||'';
+   option.textContent=(league.name||'Liga sin nombre')+' · '+(country.name||'País no informado')+' · '+(league.type||'');
+   select.appendChild(option);
+  }
+  footballImportMessage.textContent=(data.count||0)+' ligas encontradas para '+season+'. La cobertura puede variar por competición.';
+ }catch(error){footballImportMessage.textContent='No se pudieron buscar ligas: '+error.message;}
+});
+
+document.getElementById('football-import-history').addEventListener('click',async()=>{
+ const output=document.getElementById('football-import-message');
+ try{
+  const league=document.getElementById('football-league').value;
+  if(!league)throw new Error('Primero buscá y elegí una liga de fútbol.');
+  const season=String(document.getElementById('football-season').value||'').trim();
+  const limit=Number(document.getElementById('football-history-limit').value||500);
+  output.textContent='Importando resultados finalizados de fútbol. Los registros anteriores no se borran…';
+  const query=new URLSearchParams({league,season,limit:String(limit)});
+  const data=await footballRequest('/api/football/sync?'+query);
+  const stamp=Date.now();
+  const rows=(data.matches||[]).filter(row=>row&&row.event_id&&row.home_team&&row.away_team);
+  for(const row of rows){
+   await putRecord({
+    key:'dataset:football_games:'+String(row.event_id),
+    kind:'dataset',
+    type:'football_games',
+    data:row,
+    created:stamp
+   });
+  }
+  await refresh();
+  await renderFootballHistorySummary();
+  output.textContent='Importación terminada: '+rows.length+' resultados finalizados guardados · '+Number(data.skipped_not_finished_or_invalid||0)+' omitidos por no estar finalizados o tener datos inválidos. Cuota: '+JSON.stringify(data.quota||{})+'. '+(data.warnings||[]).join(' ');
+ }catch(error){output.textContent='No se pudo importar el historial de fútbol: '+error.message;}
+});
+
+function footballPickHtml(candidate){
+ return '<article class="record"><strong>'+safe(candidate.game)+'</strong>'+
+  '<p>'+safe(candidate.competition)+' · '+new Date(candidate.start_time).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'</p>'+
+  '<p><strong>'+safe(candidate.market_label)+' · '+safe(candidate.selection)+'</strong></p>'+
+  '<p>Cuota '+Number(candidate.odds).toFixed(2)+' · '+safe(candidate.bookmaker)+' · Estimación propia exploratoria (no calibrada) '+pct(candidate.probability)+'</p>'+
+  '<p>Mercado sin margen '+pct(candidate.market_probability)+' · Consenso '+Number(candidate.market_consensus_bookmakers||0)+' casas · Dispersión '+Number(candidate.market_dispersion_max_pp||0).toFixed(1)+' pp</p>'+
+  '<p>Goles esperados del modelo: '+Number(candidate.lambda_home).toFixed(2)+'–'+Number(candidate.lambda_away).toFixed(2)+
+  ' · Total '+Number(candidate.expected_total_goals).toFixed(2)+'</p>'+
+  '<p>Ventaja estimada '+Number(candidate.edge_percentage_points).toFixed(1)+' pp · EV teórico '+(Number(candidate.expected_value_per_unit)*100).toFixed(1)+'%</p>'+
+  '<p class="small">Historial usado: '+Number(candidate.historical_games_used)+' partidos de la competición · '+Number(candidate.home_history_games)+' registros del local y '+Number(candidate.away_history_games)+' del visitante.</p>'+
+  '<p class="small">Supera controles de integridad, consenso y valor; sigue sin validación histórica.</p></article>';
+}
+
+document.getElementById('football-build-parlay').addEventListener('click',async()=>{
+ const button=document.getElementById('football-build-parlay');
+ if(button.disabled)return;
+ footballResult.innerHTML='';
+ button.disabled=true;
+ button.textContent='Analizando fútbol…';
+ lastFootballRecommendation=null;
+ try{
+  const start=document.getElementById('football-start').value;
+  const end=document.getElementById('football-end').value;
+  const target=Number(document.getElementById('football-target').value);
+  if(!start||!end)throw new Error('Indicá el horario desde y hasta.');
+  if(!(target>1.01&&target<=100))throw new Error('La cuota objetivo debe estar entre 1,01 y 100.');
+  if(Date.parse(end)<=Date.parse(start))throw new Error('El horario final debe ser posterior al inicial.');
+  if(Date.parse(end)-Date.parse(start)>7*24*60*60*1000)throw new Error('La ventana máxima de búsqueda es de 7 días.');
+  const records=await allRecords();
+  const matches=records.filter(r=>r.kind==='dataset'&&r.type==='football_games').map(r=>r.data||{});
+  if(!matches.length)throw new Error('Todavía no hay historial de fútbol. Importá primero resultados finalizados desde API-Football.');
+  footballMessage.textContent='Enviando '+matches.length+' resultados locales y consultando calendario y cuotas de fútbol…';
+  const data=await footballRequest('/api/football/recommend',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({
+    window_start:new Date(start).toISOString(),
+    window_end:new Date(end).toISOString(),
+    target_odds:target,
+    matches
+   })
+  });
+  lastFootballRecommendation=data;
+  const stats='<p><strong>Calendario OddsPapi:</strong> '+Number(data.matches_in_window||0)+' partidos en la ventana · <strong>Competiciones compatibles:</strong> '+Number(data.matches_matching_imported_competitions||0)+' · <strong>Con cuotas cargadas:</strong> '+Number(data.matches_with_odds_loaded||0)+' · <strong>Analizados:</strong> '+Number(data.matches_analysed||0)+'</p>'+
+   '<p><strong>Candidatos elegibles:</strong> '+Number(data.eligible_market_selections||0)+' mercados en '+Number(data.eligible_games_with_candidates||0)+' partidos distintos. Mínimo de historial: '+Number(data.minimum_league_history||80)+' partidos de liga y '+Number(data.minimum_history_games||12)+' por equipo.</p>'+
+   '<p><strong>Validación:</strong> no aprobada; todas las estimaciones son exploratorias. La selección requiere dos o más casas independientes, dispersión máxima de 4 pp, cuota capturada hace no más de 15 minutos, ventaja positiva y EV positivo.</p>'+
+   '<p><strong>OddsPapi:</strong> '+Number(data.odds_requests_made||0)+' llamadas para la búsqueda · casas consultadas: '+(data.bookmakers_requested||[]).map(safe).join(', ')+' · saldo antes/después: '+safe(data.quota_remaining_before_scan??'—')+' / '+safe(data.quota_remaining_after_scan??'—')+'</p>';
+  const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">Omitidos: '+Object.entries(data.skipped).map(([key,value])=>safe(key)+' ('+Number(value)+')').join(' · ')+'</p>':'';
+  let body='<div class="panel"><div class="row"><h3>Resultado de fútbol</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
+  if(data.top_picks&&data.top_picks.length){
+   body+='<h3>Mejores picks individuales</h3>'+data.top_picks.slice(0,8).map(footballPickHtml).join('');
+  }else{
+   body+='<p class="notice">No se encontró una selección con ventaja y EV positivos entre los mercados disponibles y el historial compatible. No se fuerza un pick.</p>';
+  }
+  if(data.best_parlay){
+   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Mejor X3 exploratoria de fútbol</h3>'+
+    '<p><strong>Casa:</strong> '+safe(data.best_parlay.bookmaker)+'</p>'+
+    '<p><strong>Cuota combinada:</strong> '+Number(data.best_parlay.combined_odds).toFixed(2)+' · objetivo '+Number(target).toFixed(2)+' · rango ±5%</p>'+
+    '<p><strong>Estimación conjunta exploratoria:</strong> '+pct(data.best_parlay.estimated_hit_probability)+' · cálculo multiplicativo con independencia aproximada, no una simulación conjunta de marcadores.</p>'+
+    '<p class="notice">Esta X3 es un ranking basado en el historial, el modelo y las cuotas consultadas. El modelo aún no está calibrado por liga y mercado; no garantiza que se cumplan las tres selecciones.</p>'+
+    (data.best_parlay.legs||[]).map(leg=>'<article class="record"><strong>'+safe(leg.game)+'</strong><p>'+safe(leg.competition)+' · '+safe(leg.market_label)+' · '+safe(leg.selection)+'</p><p>Cuota '+Number(leg.odds).toFixed(2)+' · '+safe(leg.bookmaker)+' · Estimación individual exploratoria '+pct(leg.probability)+'</p></article>').join('')+
+    '<button class="action" type="button" data-football-save-combo="1">Guardar las tres selecciones</button>';
+  }else{
+   body+='<p class="notice">No se encontraron tres partidos distintos de la misma casa que formen una X3 dentro de ±5% de la cuota objetivo y superen los controles de historial, consenso, frescura, ventaja y EV. No se fuerza una combinada.</p>';
+  }
+  if(data.warnings&&data.warnings.length)body+='<h3>Advertencias</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul>';
+  footballResult.innerHTML=body+'</div>';
+  footballMessage.textContent='Análisis de fútbol terminado. '+(data.provider_warning||'No se detectó un error del proveedor.');
+ }catch(error){
+  footballMessage.textContent='No se pudo analizar fútbol: '+error.message;
+ }finally{
+  button.disabled=false;
+  button.textContent='Buscar mejores picks y X3 de fútbol';
+ }
+});
+
+footballResult.addEventListener('click',async event=>{
+ if(event.target.dataset.footballSaveCombo!=='1'||!lastFootballRecommendation?.best_parlay)return;
+ const legs=lastFootballRecommendation.best_parlay.legs||[];
+ if(legs.length!==3)return;
+ const stamp=Date.now();
+ for(let i=0;i<legs.length;i++){
+  const leg=legs[i];
+  await putRecord({
+   key:'pick:'+stamp+':football:'+i,
+   kind:'pick',
+   sport:'football',
+   event:leg.game,
+   competition:leg.competition+' / '+leg.season,
+   market:leg.market_label,
+   selection:leg.selection,
+   odds:String(leg.odds),
+   probability:String((leg.probability*100).toFixed(1)),
+   decision:'exploratory',
+   notes:'FÚTBOL · Operador: '+leg.bookmaker+' · Ventaja estimada '+Number(leg.edge_percentage_points).toFixed(1)+' pp · EXPLORATORY_NOT_VALIDATED; estimación no calibrada y sin garantía de acierto',
+   outcome:'pending',
+   created:stamp
+  });
+ }
+ await refresh();
+ footballMessage.textContent='Se guardaron las tres selecciones de fútbol en el historial general de picks.';
+});
+
 document.getElementById('analysis-asof').value=localDateTimeValue(new Date());
 function num(v){return Number(v).toLocaleString('es-AR',{maximumFractionDigits:3});}
 document.getElementById('analysis-form').addEventListener('submit',async e=>{
