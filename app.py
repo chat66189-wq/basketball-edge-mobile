@@ -1247,67 +1247,67 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 # eligibility now means data-integrity checks + positive edge and EV.
                 passes_strict_filters = True
                 label = {
-                        "moneyline": "Ganador",
-                        "spread": "Hándicap",
-                        "total": "Total del partido",
-                        "home_total": "Total del local",
-                        "away_total": "Total del visitante",
-                    }[market]
-                    if side in ("home", "away"):
-                        selection = home if side == "home" else away
-                        if market == "spread":
-                            selection += f" {line:+g}"
-                    else:
-                        selection = ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
-                        if market == "home_total":
-                            selection += f" · {home}"
-                        elif market == "away_total":
-                            selection += f" · {away}"
-                    output.append({
-                        "event_id": fixture_id,
-                        "game": f"{home} vs {away}",
-                        "competition": competition,
-                        "season": season,
-                        "start_time": fixture.get("start_time"),
-                        "market": market,
-                        "market_label": label,
-                        "side": side,
-                        "line": line,
-                        "selection": selection,
-                        "bookmaker": quote["bookmaker"],
-                        "odds": price,
-                        "probability": conservative_probability,
-                        "passes_strict_filters": passes_strict_filters,
-                        "selection_mode": "strict" if passes_strict_filters else "best_effort",
-                        "raw_model_probability": raw_conditional,
-                        "market_probability": fair[side],
-                        "market_consensus_bookmakers": bookmaker_count,
-                        "market_probability_range_pp": market_ranges_pp[side],
-                        "model_market_gap_pp": model_market_gap * 100.0,
-                        "probability_uncertainty_haircut_pp": effective_haircut * 100.0,
-                        "probability_uncertainty_adjustments_pp": {
-                            key: value * 100.0 for key, value in haircut_adjustments.items()
-                        },
-                        "market_dispersion_max_pp": max_dispersion_pp,
-                        "quote_age_max_seconds": max_quote_age_seconds,
-                        "model_weight": shrink,
-                        "projected_home_points": projection.home_points_mean,
-                        "projected_away_points": projection.away_points_mean,
-                        "projected_total_points": projection.home_points_mean + projection.away_points_mean,
-                        "projected_pace": projection.pace,
-                        "edge_percentage_points": edge * 100.0,
-                        "expected_value_per_unit": ev,
-                        "push_probability": push,
-                        "home_history_games": home_rates.games,
-                        "away_history_games": away_rates.games,
-                        "historical_games_used": counters.get("games_used", 0),
-                        "simulation_count": simulation.simulation_count,
-                        "model_version": projection.model_version,
-                        "rating_method": projection.rating_method,
-                        "odds_captured_at": quote["captured_at"],
-                        "settlement": overtime_rule,
-                        "score": edge * 0.6 + min(ev, 0.5) * 0.4,
-                    })
+                    "moneyline": "Ganador",
+                    "spread": "Hándicap",
+                    "total": "Total del partido",
+                    "home_total": "Total del local",
+                    "away_total": "Total del visitante",
+                }[market]
+                if side in ("home", "away"):
+                    selection = home if side == "home" else away
+                    if market == "spread":
+                        selection += f" {line:+g}"
+                else:
+                    selection = ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
+                    if market == "home_total":
+                        selection += f" · {home}"
+                    elif market == "away_total":
+                        selection += f" · {away}"
+                output.append({
+                    "event_id": fixture_id,
+                    "game": f"{home} vs {away}",
+                    "competition": competition,
+                    "season": season,
+                    "start_time": fixture.get("start_time"),
+                    "market": market,
+                    "market_label": label,
+                    "side": side,
+                    "line": line,
+                    "selection": selection,
+                    "bookmaker": quote["bookmaker"],
+                    "odds": price,
+                    "probability": conservative_probability,
+                    "passes_strict_filters": passes_strict_filters,
+                    "selection_mode": "strict" if passes_strict_filters else "best_effort",
+                    "raw_model_probability": raw_conditional,
+                    "market_probability": fair[side],
+                    "market_consensus_bookmakers": bookmaker_count,
+                    "market_probability_range_pp": market_ranges_pp[side],
+                    "model_market_gap_pp": model_market_gap * 100.0,
+                    "probability_uncertainty_haircut_pp": effective_haircut * 100.0,
+                    "probability_uncertainty_adjustments_pp": {
+                        key: value * 100.0 for key, value in haircut_adjustments.items()
+                    },
+                    "market_dispersion_max_pp": max_dispersion_pp,
+                    "quote_age_max_seconds": max_quote_age_seconds,
+                    "model_weight": shrink,
+                    "projected_home_points": projection.home_points_mean,
+                    "projected_away_points": projection.away_points_mean,
+                    "projected_total_points": projection.home_points_mean + projection.away_points_mean,
+                    "projected_pace": projection.pace,
+                    "edge_percentage_points": edge * 100.0,
+                    "expected_value_per_unit": ev,
+                    "push_probability": push,
+                    "home_history_games": home_rates.games,
+                    "away_history_games": away_rates.games,
+                    "historical_games_used": counters.get("games_used", 0),
+                    "simulation_count": simulation.simulation_count,
+                    "model_version": projection.model_version,
+                    "rating_method": projection.rating_method,
+                    "odds_captured_at": quote["captured_at"],
+                    "settlement": overtime_rule,
+                    "score": edge * 0.6 + min(ev, 0.5) * 0.4,
+                })
                 if diagnostics is not None:
                     diagnostics["selections_passing_all_filters"] = diagnostics.get("selections_passing_all_filters", 0) + 1
     return output, None
