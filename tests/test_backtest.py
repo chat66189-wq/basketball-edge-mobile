@@ -255,12 +255,15 @@ class BacktestHistoryIndexTests(unittest.TestCase):
 
     def test_boxscores_with_impossible_team_ppp_are_excluded(self):
         games, stats = synthetic_league(games=100)
-        # Corrupt both box-score teams on one event so that later priors never use it.
-        stats[0]["possessions"] = 1
-        contexts, diagnostics = app_module._prepare_backtest_history_contexts(games, stats)
+        baseline, _ = app_module._prepare_backtest_history_contexts(games, stats)
+        # One team's impossible PPP invalidates the entire two-team box score.
+        corrupted_stats = [dict(row) for row in stats]
+        corrupted_stats[0]["possessions"] = 1
+        contexts, diagnostics = app_module._prepare_backtest_history_contexts(
+            games, corrupted_stats
+        )
         self.assertEqual(diagnostics["invalid_boxscore_ppp_events_excluded"], 1)
-        context = contexts["nba"]
-        self.assertNotIn(
-            games[0]["event_id"],
-            {item.event_id for _, item in context["history_rows"]},
+        self.assertEqual(
+            len(baseline["nba"]["history_rows"]) - 2,
+            len(contexts["nba"]["history_rows"]),
         )
