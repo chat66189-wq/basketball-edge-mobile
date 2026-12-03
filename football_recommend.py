@@ -204,8 +204,10 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             elif family == "stat_total":
                 metric = str(market.get("metric") or "")
                 maximums = {
-                    "corners": 40.5, "shots": 60.5, "shots_on_target": 30.5,
-                    "fouls": 60.5, "yellow_cards": 20.5, "red_cards": 5.5,
+                    "corners": 40.5, "corners_first_half": 25.5,
+                    "corners_second_half": 25.5, "shots": 60.5,
+                    "shots_on_target": 30.5, "fouls": 60.5,
+                    "yellow_cards": 20.5, "red_cards": 5.5,
                 }
                 valid = metric in maximums and 0.5 <= line <= maximums.get(metric, 0.0) and abs(line % 1.0 - 0.5) <= 1e-8
             elif family == "asian_total":
