@@ -16,6 +16,7 @@ from football_engine import (
     MIN_TEAM_HISTORY,
     de_vig_probabilities,
     fit_goal_model,
+    fit_count_model,
     market_probability,
     market_settlement_probabilities,
     median_absolute_deviation,
@@ -78,10 +79,11 @@ def _market_sides(family: str, market: Mapping[str, Any] | None = None) -> tuple
         "asian_total": ("over", "under"),
         "asian_handicap": ("home", "away"),
         "three_way_handicap": ("home", "draw", "away"),
+        "stat_total": ("over", "under"),
     }[family]
 
 
-def _selection_label(family: str, side: str, line: float | None) -> tuple[str, str]:
+def _selection_label(family: str, side: str, line: float | None, metric: str | None = None) -> tuple[str, str]:
     if family == "one_x_two":
         return "Resultado final 1X2", {"home": "Local", "draw": "Empate", "away": "Visitante"}[side]
     if family == "double_chance":
@@ -119,6 +121,18 @@ def _selection_label(family: str, side: str, line: float | None) -> tuple[str, s
         return "Total asiático de goles", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
     if family == "asian_handicap":
         return f"Hándicap asiático ({line:+g})", {"home": "Local", "away": "Visitante"}[side]
+    if family == "stat_total":
+        names = {
+            "corners": "córners",
+            "shots": "remates",
+            "shots_on_target": "remates al arco",
+            "fouls": "faltas",
+            "yellow_cards": "tarjetas amarillas",
+            "red_cards": "tarjetas rojas",
+        }
+        if metric not in names:
+            raise ValueError("unsupported_stat_metric")
+        return f"Total de {names[metric]}", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
     raise ValueError("unsupported_selection_label")
 
 def _competition_labels(matches: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -137,15 +151,16 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
     event_id = str(fixture.get("event_id") or "").strip()
     if not all((competition, home, away, event_id)) or home.casefold() == away.casefold():
         raise ValueError("fixture_fields_missing_or_conflicting")
-    model = fit_goal_model(
-        history,
-        competition=competition,
-        home_team=home,
-        away_team=away,
-        as_of=kickoff,
-        minimum_team_history=MIN_TEAM_HISTORY,
-        minimum_league_history=MIN_LEAGUE_HISTORY,
-    )
+    goal_model: dict | None = None
+    count_models: dict[str, dict] = {}
+    stat_fields = {
+        "corners": ("home_corners", "away_corners"),
+        "shots": ("home_shots", "away_shots"),
+        "shots_on_target": ("home_target", "away_target"),
+        "fouls": ("home_fouls", "away_fouls"),
+        "yellow_cards": ("home_yellow", "away_yellow"),
+        "red_cards": ("home_red", "away_red"),
+    }
     candidates: list[dict] = []
     diagnostics = {
         "groups_seen": 0,
@@ -160,7 +175,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
 
     line_families = {
         "total", "team_total_home", "team_total_away", "asian_total",
-        "asian_handicap", "three_way_handicap",
+        "asian_handicap", "three_way_handicap", "stat_total",
     }
     for market in fixture.get("markets") or []:
         if not isinstance(market, dict):
@@ -178,6 +193,13 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                 continue
             if family in {"total", "team_total_home", "team_total_away"}:
                 valid = 0.5 <= line <= 8.5 and abs(line % 1.0 - 0.5) <= 1e-8
+            elif family == "stat_total":
+                metric = str(market.get("metric") or "")
+                maximums = {
+                    "corners": 40.5, "shots": 60.5, "shots_on_target": 30.5,
+                    "fouls": 60.5, "yellow_cards": 20.5, "red_cards": 5.5,
+                }
+                valid = metric in maximums and 0.5 <= line <= maximums.get(metric, 0.0) and abs(line % 1.0 - 0.5) <= 1e-8
             elif family == "asian_total":
                 valid = 0.5 <= line <= 8.5 and round(line % 1.0, 8) in {0.0, 0.5}
             elif family == "asian_handicap":
@@ -240,12 +262,44 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             continue
 
         try:
+            metric = str(market.get("metric") or "") if family == "stat_total" else None
+            if family == "stat_total":
+                if metric not in stat_fields:
+                    raise ValueError("unsupported_stat_metric")
+                if metric not in count_models:
+                    home_field, away_field = stat_fields[metric]
+                    count_models[metric] = fit_count_model(
+                        history,
+                        competition=competition,
+                        home_team=home,
+                        away_team=away,
+                        home_metric_field=home_field,
+                        away_metric_field=away_field,
+                        as_of=kickoff,
+                        minimum_team_history=8,
+                        minimum_league_history=40,
+                    )
+                model = count_models[metric]
+                model_family = "count_total"
+            else:
+                if goal_model is None:
+                    goal_model = fit_goal_model(
+                        history,
+                        competition=competition,
+                        home_team=home,
+                        away_team=away,
+                        as_of=kickoff,
+                        minimum_team_history=MIN_TEAM_HISTORY,
+                        minimum_league_history=MIN_LEAGUE_HISTORY,
+                    )
+                model = goal_model
+                model_family = family
             model_prices = {
-                side: market_probability(model, family, side, line, market)
+                side: market_probability(model, model_family, side, line, market)
                 for side in sides
             }
             settlements = {
-                side: market_settlement_probabilities(model, family, side, line, market)
+                side: market_settlement_probabilities(model, model_family, side, line, market)
                 for side in sides
             }
         except (ValueError, KeyError, TypeError):
@@ -276,7 +330,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                 if expected_value <= 0.0:
                     diagnostics["expected_value_not_positive"] += 1
                     continue
-                label, selection = _selection_label(family, side, line)
+                label, selection = _selection_label(family, side, line, metric)
                 captured = str(market.get("captured_at") or fixture.get("captured_at") or "")
                 try:
                     captured_at = _time(captured)
@@ -294,6 +348,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "season": str(fixture.get("season_id") or ""),
                     "start_time": fixture.get("start_time"),
                     "market": family,
+                    "stat_metric": metric,
                     "market_label": label,
                     "side": side,
                     "line": line,
@@ -322,7 +377,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "historical_games_used": model["historical_matches"],
                     "lambda_home": model["lambda_home"],
                     "lambda_away": model["lambda_away"],
-                    "expected_total_goals": model["expected_total_goals"],
+                    "expected_total_goals": model.get("expected_total_goals", model["lambda_home"] + model["lambda_away"]),
+                    "model_distribution": model.get("distribution", "independent_poisson_goals"),
                     "simulation_count": 0,
                     "odds_captured_at": captured,
                     "score": conservative_probability * 0.5 + edge * 0.3 + min(expected_value, 0.5) * 0.2,
