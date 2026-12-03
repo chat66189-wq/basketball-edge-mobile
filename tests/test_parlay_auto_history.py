@@ -93,7 +93,7 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         manual_flow = HTML.split("document.getElementById('build-bookmaker-parlay')", 1)[1].split(
             "let lastLocalPreview=", 1
         )[0]
-        self.assertIn("fetch(base+'/api/backtest'", manual_flow)
+        self.assertIn("fetchWithNetworkRetry(base+'/api/backtest'", manual_flow)
         self.assertIn("if(!calibration.calibration_gate?.ready)", manual_flow)
         self.assertIn("calibration_id:calibration.calibration_id", manual_flow)
         self.assertIn("r.house==='GanamosVIP'||r.house==='Azar247'", manual_flow)
