@@ -62,7 +62,6 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
             "const showCalibrationBlock=", 1
         )[0]
         self.assertIn("fixtureRows.filter", backtest_flow)
-        self.assertIn("startTime", backtest_flow) if False else None
         self.assertIn("inWindow.slice(0,12)", backtest_flow)
         self.assertIn("const compAudit=byCompetition.get(autoCompetitionKey(competition))", backtest_flow)
         self.assertIn("autoTopUpHistoryForFixtures({", backtest_flow)
