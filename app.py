@@ -2155,6 +2155,8 @@ async def recommend_parlay(request: Request):
             "market_catalogue_audit": feed.get("market_catalogue_audit") if provider_name == "OddsPapi" else None,
             "odds_data_audit": feed.get("odds_data_audit") if provider_name == "OddsPapi" else None,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
