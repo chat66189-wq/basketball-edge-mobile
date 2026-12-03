@@ -697,9 +697,9 @@ def _modelable_competition_labels(
         if not isinstance(row, dict):
             continue
         event_id = str(row.get("event_id") or "").strip()
-        team = str(row.get("team") or "").strip()
-        if event_id and team:
-            stats_by_event.setdefault(event_id, {})[team] = row
+        team_key = _normalise_team_label(row.get("team"))
+        if event_id and team_key:
+            stats_by_event.setdefault(event_id, {})[team_key] = row
 
     by_competition: dict[str, dict[str, Any]] = {}
     for game in all_games:
@@ -718,14 +718,15 @@ def _modelable_competition_labels(
         event_id = str(game.get("event_id") or "").strip()
         home = str(game.get("home_team") or "").strip()
         away = str(game.get("away_team") or "").strip()
-        if not event_id or not home or not away or home == away:
+        home_key, away_key = _normalise_team_label(home), _normalise_team_label(away)
+        if not event_id or not home_key or not away_key or home_key == away_key:
             continue
         try:
             played = _historical_datetime(game.get("event_time"), "event_time")
             if played < lookback_start or played + timedelta(hours=24) >= as_of:
                 continue
             per_team = stats_by_event.get(event_id, {})
-            home_row, away_row = per_team.get(home), per_team.get(away)
+            home_row, away_row = per_team.get(home_key), per_team.get(away_key)
             if not home_row or not away_row:
                 continue
             _number(home_row.get("points"), "home_points")
@@ -736,8 +737,8 @@ def _modelable_competition_labels(
             continue
 
         bucket["complete_games"] += 1
-        bucket["team_events"].setdefault(home, set()).add(event_id)
-        bucket["team_events"].setdefault(away, set()).add(event_id)
+        bucket["team_events"].setdefault(home_key, set()).add(event_id)
+        bucket["team_events"].setdefault(away_key, set()).add(event_id)
 
     eligible_labels: list[str] = []
     audit: dict[str, dict[str, int]] = {}
