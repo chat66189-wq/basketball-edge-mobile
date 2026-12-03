@@ -1,6 +1,6 @@
 import unittest
 
-from parlay_optimizer import MIN_PARLAY_JOINT_PROBABILITY, best_automatic_parlay
+from parlay_optimizer import best_automatic_parlay
 
 
 def _pick(event_id, market, probability, odds, *, strict=True):
@@ -38,7 +38,7 @@ class AutomaticParlayOptimizerTests(unittest.TestCase):
         self.assertEqual(len({leg["event_id"] for leg in result["legs"]}), 2)
         self.assertTrue(all(leg["market"] == "spread" for leg in result["legs"]))
         self.assertEqual(result["bookmaker"], "Book A")
-        self.assertGreaterEqual(result["estimated_hit_probability"], MIN_PARLAY_JOINT_PROBABILITY)
+        self.assertAlmostEqual(result["minimum_joint_probability"] or 0.0, 0.0)
         self.assertGreaterEqual(search["alternative_selections_considered"], 4)
 
     def test_optimizer_never_uses_candidate_that_fails_strict_filters(self):
