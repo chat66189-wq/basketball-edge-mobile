@@ -55,13 +55,17 @@ def _is_finished(row: Mapping[str, Any]) -> bool:
 
 
 def _valid_score(row: Mapping[str, Any]) -> tuple[int, int] | None:
-    try:
-        home = int(row.get("home_goals"))
-        away = int(row.get("away_goals"))
-    except (TypeError, ValueError):
-        return None
     if isinstance(row.get("home_goals"), bool) or isinstance(row.get("away_goals"), bool):
         return None
+    try:
+        home_float = float(row.get("home_goals"))
+        away_float = float(row.get("away_goals"))
+    except (TypeError, ValueError):
+        return None
+    if (not math.isfinite(home_float) or not math.isfinite(away_float)
+            or not home_float.is_integer() or not away_float.is_integer()):
+        return None
+    home, away = int(home_float), int(away_float)
     if not (0 <= home <= 30 and 0 <= away <= 30):
         return None
     return home, away
