@@ -377,7 +377,11 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "historical_games_used": model["historical_matches"],
                     "lambda_home": model["lambda_home"],
                     "lambda_away": model["lambda_away"],
-                    "expected_total_goals": model.get("expected_total_goals", model["lambda_home"] + model["lambda_away"]),
+                    "expected_total_goals": model.get("expected_total_goals"),
+                    "expected_total_stat": (
+                        model["lambda_home"] + model["lambda_away"]
+                        if family == "stat_total" else None
+                    ),
                     "model_distribution": model.get("distribution", "independent_poisson_goals"),
                     "simulation_count": 0,
                     "odds_captured_at": captured,
@@ -479,12 +483,12 @@ def recommend_football_parlay(
     )[:12]
     best_parlay, search = best_automatic_parlay(candidates, target_odds, required_legs=3)
     warnings = [
-        "Modelo propio de goles Poisson ataque/defensa, con ponderación temporal y regularización; no utiliza porcentajes predictivos de terceros.",
+        "Modelo propio de goles Poisson ataque/defensa y modelos independientes de conteos para estadísticas FT; usa ponderación temporal y regularización, no porcentajes predictivos de terceros.",
         "MODO EXPLORATORIO: no hay validación walk-forward por liga/mercado integrada todavía. Las probabilidades no están calibradas ni garantizan resultados.",
         "La probabilidad conjunta de la X3 se aproxima multiplicando las probabilidades marginales de tres partidos diferentes; no es un modelo de dependencia entre partidos.",
         "La cobertura histórica depende de los datasets públicos OpenFootball disponibles; las cuotas en vivo dependen del plan de OddsPapi y de los mercados publicados por sus casas.",
         "Cada pierna automática exige al menos 65% de probabilidad estimada conservadora; esto es un filtro, no una tasa de acierto validada ni una garantía.",
-        "El escáner admite los mercados FT que el catálogo de OddsPapi identifica de forma completa: 1X2, doble oportunidad, BTTS, totales, totales por equipo, portería a cero, ganar sin recibir goles, par/impar, marcador correcto y hándicap europeo. DNB y líneas asiáticas enteras se evalúan con devolución y quedan fuera de X3.",
+        "El escáner admite los mercados FT que OddsPapi identifica de forma completa: 1X2, doble oportunidad, BTTS, totales y totales por equipo, portería a cero, ganar sin recibir goles, par/impar, marcador correcto y hándicap europeo. También estima totales de córners, remates, tiros al arco, faltas y tarjetas cuando hay al menos 40 partidos con ese dato en la liga y 8 por equipo. DNB y líneas asiáticas con devolución quedan fuera de X3.",
     ]
     if feed.get("provider_warning"):
         warnings.append(str(feed["provider_warning"]))
