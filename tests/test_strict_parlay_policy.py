@@ -87,7 +87,7 @@ class StrictParlayPolicyTests(unittest.TestCase):
     def test_one_tap_runs_backtest_before_odds_lookup(self):
         self.assertIn("requestCalibration(games,teamStats)", HTML)
         self.assertLess(HTML.index("let calibration=await requestCalibration(games,teamStats)"), HTML.index("let data=await requestRecommendation(games,teamStats,calibration.calibration_id)"))
-        self.assertIn("simulations:500", HTML)
+        self.assertIn("simulations:1000", HTML)
 
 
     def test_zero_backtest_history_triggers_automatic_espn_top_up_before_gate(self):
