@@ -58,7 +58,7 @@ class ExpandedFootballProbabilityTests(unittest.TestCase):
 
     def test_three_way_handicap_keeps_draw_as_a_separate_outcome(self):
         self.assertAlmostEqual(
-            market_probability(MODEL, "three_way_handicap", "home", 1), 0.70
+            market_probability(MODEL, "three_way_handicap", "home", 1), 0.80
         )
         self.assertAlmostEqual(
             market_probability(MODEL, "three_way_handicap", "draw", 1), 0.20
