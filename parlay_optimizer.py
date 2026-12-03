@@ -21,7 +21,7 @@ def _parlay_rank(hit_probability: float, combined_odds: float,
 
 def best_automatic_parlay(source: list[dict], target_odds: float,
                           required_legs: int | None = None) -> tuple[dict | None, dict]:
-    """Search strict picks while preserving multiple market alternatives per event."""
+    """Search exploratory X3s while preserving alternatives and integrity checks per event."""
     if required_legs is not None and not 1 <= int(required_legs) <= 8:
         raise ValueError("required_legs_must_be_between_1_and_8")
     counts_to_search = [int(required_legs)] if required_legs is not None else range(1, 9)
@@ -40,7 +40,11 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
         )
 
     for item in source:
-        if not isinstance(item, dict) or not item.get("passes_strict_filters", False):
+        if not isinstance(item, dict):
+            continue
+        # New API uses the explicit data-quality flag. The legacy flag remains
+        # accepted for older callers, but neither flag implies calibration.
+        if not item.get("passes_data_quality_filters", item.get("passes_strict_filters", False)):
             continue
         bookmaker = str(item.get("bookmaker") or "").strip()
         event_id = str(item.get("event_id") or "").strip()
@@ -49,11 +53,21 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
         try:
             odds = float(item.get("odds"))
             probability = float(item.get("probability"))
+            edge = float(item.get("edge_percentage_points"))
+            expected_value = float(item.get("expected_value_per_unit"))
+            consensus = int(item.get("market_consensus_bookmakers") or 0)
+            quote_age = float(item.get("quote_age_max_seconds"))
+            push_probability = float(item.get("push_probability") or 0.0)
         except (TypeError, ValueError):
             continue
         if (
-            not math.isfinite(odds) or not math.isfinite(probability)
+            not all(math.isfinite(value) for value in (
+                odds, probability, edge, expected_value, quote_age, push_probability
+            ))
             or odds <= 1.0 or odds > target_max or not 0.0 < probability <= 1.0
+            or edge <= 0.0 or expected_value <= 0.0
+            or consensus < 2 or quote_age < 0.0 or quote_age > 15 * 60
+            or push_probability > 0.005
         ):
             continue
         selection_key = (
