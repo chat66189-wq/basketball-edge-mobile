@@ -928,7 +928,7 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
         raise ValueError(
             "fixture_team_names_do_not_match_imported_history:"
             f"fixture_home={fixture_home_name!r}:fixture_away={fixture_away_name!r}:"
-            f"imported_team_names={imported_team_names[:40]!r}:history_window_days=400"
+            f"imported_team_names={imported_team_names[:40]!r}:history_window_days={HISTORY_LOOKBACK_DAYS}"
         )
 
     scoped_ids = set(event_teams)
@@ -1473,7 +1473,7 @@ async def preview_parlay(request: Request):
             "LOCAL_ONLY_PREVIEW: esta ejecución no consulta HoopsAPI ni obtiene cuotas.",
             "Las probabilidades proceden de simulaciones exploratorias y no están calibradas ni validadas.",
             "Las proyecciones y probabilidades usan el historial local disponible y la muestra indicada por equipo.",
-            "El historial usa una ventana móvil de hasta 400 días de la misma competición e incluye temporadas anteriores; los cambios de plantel no están modelados.",
+            "El historial usa una ventana móvil de hasta 800 días de la misma competición e incluye temporadas anteriores; los cambios de plantel no están modelados.",
             "El umbral 100+ equivale a superar 99,5 puntos en tiempo reglamentario; no incluye prórroga.",
             "Esta vista no genera una combinada ni calcula valor esperado: eso requiere cuotas actuales y comparables.",
         ]
@@ -1746,7 +1746,7 @@ async def recommend_bookmaker_parlay(request: Request):
             "La combinada se busca dentro de una banda de +/-5% de la cuota objetivo; se admite quedar ligeramente por debajo o por encima, pero no fuera de ese rango.",
             "La probabilidad combinada multiplica las probabilidades de las piernas y supone independencia aproximada entre partidos.",
             "Las cuotas manuales deben haberse capturado en los últimos 15 minutos y pueden cambiar antes de apostar.",
-            "El historial usa una ventana móvil de hasta 400 días de la misma competición; los cambios de plantel no están modelados.",
+            "El historial usa una ventana móvil de hasta 800 días de la misma competición; los cambios de plantel no están modelados.",
         ]
         if unconfirmed_settlement_quotes:
             warnings.append(
@@ -2079,7 +2079,7 @@ async def recommend_parlay(request: Request):
             "El motor actual no incorpora de forma fiable lesiones, titulares confirmados, minutos esperados, descanso ni viajes; los cambios de plantel no están modelados.",
             "El motor se apoya principalmente en puntos y posesiones; todavía no aprovecha de forma completa tiro, rebotes, pérdidas ni métricas de jugadores.",
             "Solo se analizan competiciones y equipos con estadísticas históricas locales suficientes; no se inventan datos faltantes.",
-            "El historial usa una ventana móvil de hasta 400 días de la misma competición e incluye temporadas anteriores.",
+            "El historial usa una ventana móvil de hasta 800 días de la misma competición e incluye temporadas anteriores.",
             "Las cuotas de terceros pueden cambiar antes de apostar.",
         ]
         if best_effort_fallback_attempted:
