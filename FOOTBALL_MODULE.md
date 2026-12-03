@@ -16,13 +16,16 @@ El escáner de picks conserva **OddsPapi únicamente para calendario/cuotas actu
 
 El modelo actual es una distribución Poisson independiente de goles con tasas de ataque/defensa local/visitante, ponderación temporal y regularización. Requiere al menos 80 resultados previos de la competición exacta y 12 partidos anteriores de cada equipo, aplica una ventana histórica de 900 días y exige que los resultados lleven más de 24 horas disponibles antes del inicio estimado.
 
-El escáner de cuotas puede analizar:
-- Resultado final 1X2.
-- Doble oportunidad 1X / 12 / X2.
-- Ambos equipos marcan (BTTS).
-- Totales FT con líneas de medio gol (.5), sin devolución.
+El escáner de cuotas puede analizar, siempre que el catálogo de OddsPapi identifique el mercado y las casas publiquen el conjunto completo de precios:
+- Resultado final 1X2 y doble oportunidad 1X / 12 / X2.
+- Ambos equipos marcan (BTTS) y totales FT de medio gol.
+- Total de goles del local y del visitante con líneas de medio gol.
+- Portería a cero, ganar sin recibir goles y total de goles par/impar.
+- Marcador correcto, solo con marcadores exactos y tres grupos residuales completos.
+- Hándicap europeo de tres resultados con líneas enteras.
+- Empate no válido y hándicap/total asiático con líneas enteras o de medio gol, modelando ganar/devolver/perder. Las selecciones con devolución quedan fuera de X3.
 
-Líneas asiáticas, hándicaps, córners, tarjetas, remates, mitades, secuencias de gol y props de jugadores no se fuerzan. Algunos mercados de resultado (marcador exacto, clean sheet, win to nil y paridad) son derivables de la matriz de goles, pero todavía no están conectados al escáner y al catálogo real de cuotas.
+No se aceptan líneas asiáticas de cuarto (.25/.75), ni se infieren mercados de mitades, secuencia de goles, córners, tarjetas, remates o jugadores a partir del marcador final. Esos mercados requieren resultados por tiempo, eventos, estadísticas de partido, alineaciones o distribuciones individuales que las fuentes actuales no entregan.
 
 ## Catálogo de mercados
 
