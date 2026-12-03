@@ -127,6 +127,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
 
         fair_by_book: dict[str, dict[str, float]] = {}
         raw_by_book: dict[str, dict[str, float]] = {}
+        display_book_by_identity: dict[str, str] = {}
         for bookmaker, raw_prices in (market.get("bookmakers") or {}).items():
             if not isinstance(raw_prices, dict):
                 continue
@@ -146,6 +147,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             if identity not in fair_by_book:
                 fair_by_book[identity] = fair
                 raw_by_book[identity] = prices  # type: ignore[assignment]
+                display_book_by_identity[identity] = str(bookmaker)
 
         if len(fair_by_book) < 2:
             continue
@@ -211,7 +213,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "side": side,
                     "line": line,
                     "selection": selection,
-                    "bookmaker": bookmaker,
+                    "bookmaker": display_book_by_identity.get(bookmaker, bookmaker),
                     "odds": raw_price,
                     "probability": conservative_probability,
                     "raw_model_probability": raw_probability,
