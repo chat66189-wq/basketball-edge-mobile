@@ -237,6 +237,11 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
                 "provider_warning": "Primero importá historial de al menos una liga de fútbol."}
 
     account = account_status(force_refresh=True)
+    if account.get("football_included") is False:
+        raise OddsPapiError(
+            "La suscripción actual de OddsPapi no incluye fútbol (sportId=10). Verificá la cobertura del plan antes de buscar cuotas.",
+            422,
+        )
     available = account.get("bookmakers_available_in_plan") or []
     selected = _select_bookmakers(available)[:MAX_BOOKMAKERS_PER_SCAN]
     if len(selected) < 2:
