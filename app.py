@@ -2228,16 +2228,19 @@ def _assess_calibration_gate(result: dict) -> dict:
     reasons = []
     if result.get("timed_out"):
         reasons.append("backtest_incompleto_por_tiempo")
-    if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
-        reasons.append("menos_de_100_partidos_fuera_de_muestra")
-    if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
-        reasons.append("acierto_global_del_favorito_inferior_al_60pct")
-    if not summary.get("brier_beats_baseline", False):
-        reasons.append("brier_no_supera_la_referencia")
-    if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-        reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
-    if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-        reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+    if global_n == 0:
+        reasons.append("sin_partidos_historicos_evaluables")
+    else:
+        if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+            reasons.append("menos_de_100_partidos_fuera_de_muestra")
+        if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
+            reasons.append("acierto_global_del_favorito_inferior_al_60pct")
+        if not summary.get("brier_beats_baseline", False):
+            reasons.append("brier_no_supera_la_referencia")
+        if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+            reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+        if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+            reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
 
     qualified = []
     league_audit = {}
@@ -2288,6 +2291,9 @@ def _assess_calibration_gate(result: dict) -> dict:
             "high_confidence_hit_rate": global_high.get("hit_rate"),
             "high_confidence_95pct_lower_bound": high_lower,
             "backtest_timed_out": bool(result.get("timed_out")),
+            "games_considered": int(result.get("games_considered") or 0),
+            "candidate_games_with_complete_scores": int(result.get("candidate_games_with_complete_scores") or 0),
+            "candidate_games_after_league_filter": int(result.get("candidate_games_after_league_filter") or 0),
         },
         "competition_audit": league_audit,
         "requirements": {
@@ -2556,6 +2562,21 @@ async def backtest(request: Request):
         )
         result["local_games_count"] = len(all_games)
         result["local_team_stats_count"] = len(all_stats)
+        parseable_times = []
+        for game in all_games:
+            if not isinstance(game, dict):
+                continue
+            try:
+                parseable_times.append(_historical_datetime(game.get("event_time"), "event_time"))
+            except (TypeError, ValueError):
+                continue
+        audit_as_of = (max(parseable_times) + timedelta(hours=25)) if parseable_times else datetime.now(timezone.utc)
+        coverage_labels, coverage_audit = _modelable_competition_labels(
+            all_games, all_stats, minimum_history, audit_as_of
+        )
+        result["history_modelable_competitions"] = coverage_labels
+        result["history_coverage_audit"] = coverage_audit
+        result["history_coverage_as_of"] = audit_as_of.isoformat()
         gate = _assess_calibration_gate(result)
         calibration_id = f"{random.getrandbits(128):032x}"
         CALIBRATION_REPORT_CACHE[calibration_id] = {
