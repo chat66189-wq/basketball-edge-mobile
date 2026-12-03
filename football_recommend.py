@@ -157,6 +157,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
     count_models: dict[str, dict] = {}
     stat_fields = {
         "corners": ("home_corners", "away_corners"),
+        "corners_home": ("home_corners", "away_corners"),
+        "corners_away": ("home_corners", "away_corners"),
         "corners_first_half": ("home_corners_1h", "away_corners_1h"),
         "corners_second_half": ("home_corners_2h", "away_corners_2h"),
         "shots": ("home_shots", "away_shots"),
@@ -204,7 +206,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             elif family == "stat_total":
                 metric = str(market.get("metric") or "")
                 maximums = {
-                    "corners": 40.5, "corners_first_half": 25.5,
+                    "corners": 40.5, "corners_home": 40.5, "corners_away": 40.5,
+                    "corners_first_half": 25.5,
                     "corners_second_half": 25.5, "shots": 60.5,
                     "shots_on_target": 30.5, "fouls": 60.5,
                     "yellow_cards": 20.5, "red_cards": 5.5,
@@ -291,7 +294,11 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                         minimum_league_history=40,
                     )
                 model = count_models[count_key]
-                model_family = "count_total"
+                model_family = (
+                    "count_team_home" if metric == "corners_home"
+                    else "count_team_away" if metric == "corners_away"
+                    else "count_total"
+                )
             elif period in {"first_half", "second_half"}:
                 period_fields = {
                     "first_half": ("ht_home", "ht_away"),
@@ -416,9 +423,10 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "lambda_away": model["lambda_away"],
                     "expected_total_goals": model.get("expected_total_goals"),
                     "expected_total_stat": (
-                        model["lambda_home"] + model["lambda_away"]
-                        if family == "stat_total" else None
-                    ),
+                        model["lambda_home"] if metric == "corners_home"
+                        else model["lambda_away"] if metric == "corners_away"
+                        else model["lambda_home"] + model["lambda_away"]
+                    ) if family == "stat_total" else None,
                     "model_distribution": model.get("distribution", "independent_poisson_goals"),
                     "simulation_count": 0,
                     "odds_captured_at": captured,
