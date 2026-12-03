@@ -92,6 +92,78 @@ class BacktestTests(unittest.TestCase):
         self.assertTrue(0.60 < low < 0.70)
 
 
+@unittest.skipIf(app_module is None, "fastapi is not installed")
+class MarketFamilyCalibrationTests(unittest.TestCase):
+    def test_distribution_reference_lines_are_derived_before_outcome_and_at_least_70pct(self):
+        from types import SimpleNamespace
+
+        home_scores = [100 + (i % 17) for i in range(1000)]
+        away_scores = [95 + (i % 13) for i in range(1000)]
+        simulation = SimpleNamespace(home_scores=home_scores, away_scores=away_scores)
+        forecasts = app_module._market_reference_forecasts(
+            simulation, "walk-forward-event-1", actual_home=109, actual_away=101
+        )
+        self.assertEqual(
+            set(forecasts),
+            {"spread", "total", "home_total", "away_total"},
+        )
+        for market, forecast in forecasts.items():
+            self.assertGreaterEqual(forecast["probability"], 0.70)
+            self.assertIn(forecast["side"], {"home", "away", "over", "under"})
+            self.assertAlmostEqual(forecast["reference_line"] * 2 % 1, 0.0)
+            self.assertIsInstance(forecast["hit"], bool)
+
+    def test_market_calibration_requires_100_global_and_60_per_competition(self):
+        rows = [
+            {"probability": 0.70 + (i % 4) * 0.01, "hit": i < 92, "side": "over"}
+            for i in range(120)
+        ]
+        summary = app_module._summarise_market_backtest(rows)
+        by_comp = {"NBA": app_module._summarise_market_backtest(rows[:80])}
+        passed = app_module._assess_market_family(summary, by_comp, False)
+        self.assertTrue(passed["global_ready"])
+        self.assertEqual(passed["eligible_competitions"], ["NBA"])
+
+        small_summary = app_module._summarise_market_backtest(rows[:49])
+        blocked = app_module._assess_market_family(small_summary, {"NBA": by_comp["NBA"]}, False)
+        self.assertFalse(blocked["global_ready"])
+        self.assertEqual(blocked["eligible_competitions"], [])
+
+    def test_market_brier_baseline_is_direction_blind_and_not_leaked_from_test_outcomes(self):
+        rows = [
+            {"probability": 0.70, "hit": i < 80, "side": "over" if i % 2 else "under"}
+            for i in range(100)
+        ]
+        summary = app_module._summarise_market_backtest(rows)
+        self.assertTrue(summary["brier_beats_baseline"])
+        self.assertEqual(summary["games"], 100)
+        self.assertEqual(summary["direction_counts"]["over"], 50)
+        self.assertEqual(summary["direction_counts"]["under"], 50)
+
+    def test_market_permission_is_independent_of_moneyline_permission(self):
+        market_rows = [
+            {"probability": 0.72, "hit": i < 95, "side": "over"}
+            for i in range(120)
+        ]
+        comp_rows = market_rows[:80]
+        result = {
+            "summary": {"games": 0},
+            "by_competition": {},
+            "market_backtests": {
+                "total": {
+                    "summary": app_module._summarise_market_backtest(market_rows),
+                    "by_competition": {"NBA": app_module._summarise_market_backtest(comp_rows)},
+                }
+            },
+            "timed_out": False,
+        }
+        gate = app_module._assess_calibration_gate(result)
+        self.assertTrue(gate["ready"])
+        self.assertIn("total", gate["permitted_market_types"])
+        self.assertNotIn("moneyline", gate["permitted_market_types"])
+        self.assertEqual(gate["market_eligible_competitions"]["total"], ["NBA"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
