@@ -1225,7 +1225,11 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    menos_de_50_pronosticos_fuera_de_muestra_del_70pct:'hay menos de 50 pronósticos históricos del 70% o más',
    limite_inferior_95pct_del_grupo_70pct_menor_al_70pct:'el límite inferior de confianza del grupo 70% es menor al 70%',
    ninguna_competicion_supera_la_validacion_individual:'ninguna competición superó la validación por separado',
-   sin_partidos_historicos_evaluables:'no se encontraron partidos históricos utilizables; hay que revisar o completar el historial local'
+   sin_partidos_historicos_evaluables:'no se encontraron partidos históricos utilizables; hay que revisar o completar el historial local',
+   mercado_spread_sin_validacion_walk_forward:'el mercado de hándicap todavía no supera su validación histórica independiente',
+   mercado_total_sin_validacion_walk_forward:'el total del partido todavía no supera su validación histórica independiente',
+   mercado_home_total_sin_validacion_walk_forward:'el total del equipo local todavía no supera su validación histórica independiente',
+   mercado_away_total_sin_validacion_walk_forward:'el total del equipo visitante todavía no supera su validación histórica independiente'
   };
   let calibrationSyncSummary='';
   // Calibration must evaluate the locally stored historical sample as-is.
