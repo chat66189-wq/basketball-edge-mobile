@@ -939,22 +939,24 @@ async function autoBackfillHistoryForCalibration(report){
   nba:'NBA',
   nbagleague:'NBA G League',
   nbl:'NBL',
-  wnba:'WNBA'
+  wnba:'WNBA',
+  ncaadivision1men:"NCAA Division I Men's Basketball",
+  ncaadivision1women:"NCAA Division I Women's Basketball"
  };
  const audit=report.history_coverage_audit||{};
- const candidates=(report.history_modelable_competitions||[])
-  .map(label=>{
-   const key=autoCompetitionKey(label);
+ // Include NCAA even when it does not yet pass the 12-game league screen:
+ // its partial box scores may be exactly what the extended backtest needs.
+ const candidates=Object.entries(audit)
+  .map(([key,info])=>{
    const canonical=supported[key];
    if(!canonical)return null;
-   const info=audit[key]||{};
    const cooldownKey='bea-v20-espn-history:backtest-older-window:'+key;
    const last=Number(localStorage.getItem(cooldownKey)||0);
    if(last&&Date.now()-last<24*60*60*1000)return null;
    return {
     label:canonical,key,cooldownKeys:[cooldownKey],
-    completeGames:Number(info.complete_games||0),
-    teamsWithHistory:Number(info.teams_with_minimum_history||0)
+    completeGames:Number(info?.complete_games||0),
+    teamsWithHistory:Number(info?.teams_with_minimum_history||0)
    };
   })
   .filter(item=>item&&item.completeGames>0)
