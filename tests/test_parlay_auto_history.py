@@ -81,6 +81,15 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         )[0]
         self.assertNotIn("runSavedHistorySyncJob()", pending_job_flow)
 
+    def test_manual_bookmaker_ui_runs_calibration_and_sends_calibration_id(self):
+        manual_flow = HTML.split("document.getElementById('build-bookmaker-parlay')", 1)[1].split(
+            "let lastLocalPreview=", 1
+        )[0]
+        self.assertIn("fetch(base+'/api/backtest'", manual_flow)
+        self.assertIn("if(!calibration.calibration_gate?.ready)", manual_flow)
+        self.assertIn("calibration_id:calibration.calibration_id", manual_flow)
+        self.assertIn("no se consultaron las cuotas de '+house", manual_flow)
+
     def test_calibration_discovers_upcoming_espn_fixtures_without_odds_provider(self):
         refresh_flow = HTML.split("const refreshHistoryBeforeCalibration=async report=>{", 1)[1].split(
             "const showCalibrationBlock=", 1
