@@ -88,6 +88,11 @@ class ExpandedFootballProbabilityTests(unittest.TestCase):
         self.assertAlmostEqual(handicap["loss"], 0.20)
         self.assertAlmostEqual(handicap["conditional_win"], 0.60)
 
+        mirrored = market_settlement_probabilities(MODEL, "asian_handicap", "away", 0)
+        self.assertAlmostEqual(mirrored["win"], 0.20)
+        self.assertAlmostEqual(mirrored["push"], 0.50)
+        self.assertAlmostEqual(mirrored["loss"], 0.30)
+
     def test_quarter_asian_lines_are_rejected_instead_of_mispriced(self):
         with self.assertRaisesRegex(ValueError, "quarter_asian_lines_not_supported"):
             market_probability(MODEL, "asian_total", "over", 2.25)
