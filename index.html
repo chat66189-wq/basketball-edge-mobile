@@ -890,7 +890,7 @@ async function runSavedHistorySyncJob(){
    completed.teamStatsRows+' registros de equipo nuevos · '+completed.completedChunks+' lotes completados.';
   if(completed.earlyStoppedCompetitions.length)summary+=' Se dejaron de consultar períodos anteriores cuando los equipos objetivo alcanzaron '+Number(job.minimumHistoryGames||12)+' partidos: '+completed.earlyStoppedCompetitions.join(', ')+'.';
   if(completed.noDataStoppedCompetitions.length)summary+=' Se detuvo antes la importación sin datos nuevos para: '+completed.noDataStoppedCompetitions.join(', ')+'.';
-  if(completed.warnings.lengthsummary+=' '+completed.warnings.join(' ');
+  if(completed.warnings.length)summary+=' '+completed.warnings.join(' ');
   return {...completed,summary};
  }catch(error){
   job.lastError=String(error?.message||error||'Error desconocido');
