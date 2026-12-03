@@ -33,8 +33,17 @@ class ExploratoryBestAvailablePolicyTests(unittest.TestCase):
             '@app.get("/api/hoopsapi/status")', 1
         )[0]
         self.assertNotIn('raise HTTPException(status_code=412', route)
+        self.assertNotIn("permitted_markets_by_competition", route)
         self.assertIn('candidate.get("passes_strict_filters", False)', route)
         self.assertIn("MIN_AUTOMATIC_BOOKMAKER_CONSENSUS", route)
+
+    def test_automatic_response_defines_calibration_types_for_diagnostics_only(self):
+        route = APP.split('@app.post("/api/parlay/recommend")', 1)[1].split(
+            '@app.get("/api/parlay/recommendations")', 1
+        )[0]
+        self.assertIn('permitted_market_types = sorted(gate.get("permitted_market_types") or [])', route)
+        self.assertIn('"validated_market_types": permitted_market_types', route)
+        self.assertIn('all_candidates.extend(candidates)', route)
 
     def test_candidates_still_require_positive_edge_and_positive_expected_value(self):
         start = APP.index("def _score_fixture(")
