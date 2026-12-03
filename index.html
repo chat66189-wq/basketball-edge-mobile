@@ -1190,6 +1190,43 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    ninguna_competicion_supera_la_validacion_individual:'ninguna competición superó la validación por separado',
    sin_partidos_historicos_evaluables:'no se encontraron partidos históricos utilizables; hay que revisar o completar el historial local'
   };
+  let calibrationSyncSummary='';
+  const refreshHistoryBeforeCalibration=async report=>{
+   const evaluated=Number(report.games_evaluated||0);
+   const considered=Number(report.games_considered||0);
+   const complete=Number(report.candidate_games_with_complete_scores||0);
+   const afterLeague=Number(report.candidate_games_after_league_filter||0);
+   const skippedHistory=Number(report.skipped?.historial_insuficiente||0);
+   const shouldRefresh=!report.timed_out&&(evaluated<100)&&(
+    evaluated===0||skippedHistory>0||considered<100||afterLeague===0||complete===0
+   );
+   if(!shouldRefresh)return report;
+   const fixtureRows=records.filter(r=>r.kind==='dataset'&&r.type==='fixtures').map(r=>r.data||{});
+   const fromWindow=fixtureRows.filter(item=>{
+    const value=item.start_time||item.event_time;
+    const time=Date.parse(value||'');
+    return Number.isFinite(time)&&time>=Date.parse(start)&&time<=Date.parse(end);
+   }).map(item=>String(item.competition||'').trim()).filter(Boolean);
+   const labels=[...new Set(fromWindow.length?fromWindow:games.map(game=>String(game.competition||'').trim()).filter(Boolean))];
+   const fallbackHistoryShort=evaluated===0&&(complete>0||considered===0);
+   const analysis={
+    fixture_competitions_in_window:labels,
+    modelable_competitions:report.history_modelable_competitions||[],
+    history_deficit_examples:report.history_deficit_examples||[],
+    skipped:{...(report.skipped||{}),historial_insuficiente:Math.max(skippedHistory,fallbackHistoryShort?1:0)},
+    competition_history_audit:report.history_coverage_audit||{},
+    minimum_history_games:12
+   };
+   parlayMessage.textContent='El backtest encontró poco historial utilizable. Buscando y sincronizando automáticamente más partidos históricos compatibles con ESPN…';
+   const update=await autoTopUpHistoryForFixtures(analysis);
+   calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
+   if(Number(update.teamStatsRows||0)<=0&&Number(update.gamesAdded||0)<=0)return report;
+   records=await allRecords();
+   games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
+   teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
+   parlayMessage.textContent=calibrationSyncSummary+' Volviendo a ejecutar el backtest con el historial actualizado…';
+   return await requestCalibration(games,teamStats);
+  };
   const showCalibrationBlock=report=>{
    const gate=report.calibration_gate||{};
    const g=gate.global||{};
@@ -1208,6 +1245,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     '<p>Partidos completos con resultado y box score: '+Number(report.candidate_games_with_complete_scores||0)+' · Después del filtro de ligas: '+Number(report.candidate_games_after_league_filter||0)+' · Considerados: '+Number(report.games_considered||0)+' · Evaluados: '+Number(report.games_evaluated||0)+'</p>'+
     '<p>Competiciones con historial elegible: '+(report.history_modelable_competitions||[]).map(safe).join(', ')+'</p>'+
     (skipped?'<p>Descartes durante el backtest: '+skipped+'</p>':'')+
+    (calibrationSyncSummary?'<p><strong>Actualización automática:</strong> '+safe(calibrationSyncSummary)+'</p>':'')+
     (historyAudit?'<table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Juegos completos</th><th>Equipos con 12+</th><th>Máximo por equipo</th><th>Juegos estimados faltantes</th></tr></thead><tbody>'+historyAudit+'</tbody></table>':'<p>No se pudo formar una auditoría por competición; revisá si el CSV/importación contiene fecha, estado final, nombres de equipos y estadísticas completas.</p>')+
     (report.excluded_competitions?.length?'<p>Ligas descartadas por cobertura: '+report.excluded_competitions.map(safe).join(', ')+'</p>':'')+
     '</details>';
@@ -1222,6 +1260,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    parlayMessage.textContent='Validación terminada. No se consultaron cuotas: el diagnóstico del historial muestra qué falta completar.';
   };
   let calibration=await requestCalibration(games,teamStats);
+  calibration=await refreshHistoryBeforeCalibration(calibration);
   if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
   parlayMessage.textContent='Validación aprobada. Consultando cuotas solo para competiciones calibradas…';
   let data=await requestRecommendation(games,teamStats,calibration.calibration_id);
