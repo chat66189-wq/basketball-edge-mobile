@@ -48,7 +48,7 @@ from scripts.edge_v15.team_model import (  # noqa: E402
 from scripts.edge_v15.market_pricing import price_game_market, ev_per_unit  # noqa: E402
 
 app = FastAPI(
-    title="Basketball Edge Analyst v20 API",
+    title="Basketball & Football Edge Analyst v20 API",
     description="API de análisis exploratorio de básquet y fútbol. Las probabilidades no se consideran validadas ni garantizan resultados.",
     version="20.7.0-football-exploratory",
 )
@@ -299,6 +299,9 @@ def capabilities():
         "status": "ready",
         "engine_version": "v20 source package with v15 projection and simulation modules",
         "supported_markets": sorted(SUPPORTED_MARKETS),
+        "supported_sports": ["basketball", "football"],
+        "football_supported_markets": ["one_x_two", "btts", "total_half_goal_lines"],
+        "football_validation_status": "EXPLORATORY_NOT_VALIDATED",
         "stateless_requests": True,
         "persistent_server_storage": False,
         "validation_status": "EXPLORATORY_NOT_VALIDATED",
