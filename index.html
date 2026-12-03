@@ -1837,20 +1837,28 @@ document.getElementById('football-import-history').addEventListener('click',asyn
   await refresh();
   await renderFootballHistorySummary();
   const seasons=(data.seasons||[]).map(item=>item.season+': '+item.completed_imported+' resultados').join(' · ');
-  output.textContent='Importación '+(data.provider||'de fuente pública')+' terminada: '+rows.length+' resultados FT agregados/actualizados · '+Number(data.invalid_rows_skipped||0)+' filas inválidas omitidas · '+seasons+'. No se borró el historial de básquet ni el de fútbol anterior. '+(data.warnings||[]).join(' ');
+  const coverageLabels={half_time_scores:'marcador al descanso',second_half_goals:'goles del 2º tiempo',corners:'córners FT',first_half_corners:'córners 1T',second_half_corners:'córners 2T',shots:'remates',shots_on_target:'remates al arco',fouls:'faltas',yellow_cards:'amarillas',red_cards:'rojas'};
+  const coverageSummary=Object.entries(data.stat_coverage||{}).map(([key,item])=>safe(coverageLabels[key]||key)+': '+Number(item.matches_with_both_team_values||0)+' ('+Number(item.percentage_of_imported_matches||0)+'%)').join(' · ');
+  output.textContent='Importación '+(data.provider||'de fuente pública')+' terminada: '+rows.length+' resultados FT agregados/actualizados · '+Number(data.invalid_rows_skipped||0)+' filas inválidas omitidas · '+seasons+'. '+(coverageSummary?'Cobertura de estadísticas: '+coverageSummary+'. ':'')+'No se borró el historial de básquet ni el de fútbol anterior. '+(data.warnings||[]).join(' ');
  }catch(error){output.textContent='No se pudo importar la fuente pública: '+error.message;}
 });
 
 function footballPickHtml(candidate,index){
+ const isStat=candidate.market==='stat_total';
+ const metricLabels={corners:'córners',corners_first_half:'córners del 1T',corners_second_half:'córners del 2T',shots:'remates',shots_on_target:'remates al arco',fouls:'faltas',yellow_cards:'tarjetas amarillas',red_cards:'tarjetas rojas'};
+ const periodLabel=candidate.period==='first_half'?'primer tiempo':candidate.period==='second_half'?'segundo tiempo':'partido completo';
+ const meanHome=Number(candidate.lambda_home||0),meanAway=Number(candidate.lambda_away||0);
+ const projectionText=isStat
+  ?'Media esperada de '+safe(metricLabels[candidate.stat_metric]||'estadística')+': local '+meanHome.toFixed(2)+' · visitante '+meanAway.toFixed(2)+' · total '+Number(candidate.expected_total_stat??(meanHome+meanAway)).toFixed(2)
+  :'Goles esperados ('+periodLabel+'): local '+meanHome.toFixed(2)+' · visitante '+meanAway.toFixed(2)+' · total '+(meanHome+meanAway).toFixed(2);
  return '<article class="record"><strong>'+safe(candidate.game)+'</strong>'+
   '<p>'+safe(candidate.competition)+' · '+new Date(candidate.start_time).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'</p>'+
   '<p><strong>'+safe(candidate.market_label)+' · '+safe(candidate.selection)+'</strong></p>'+
   '<p>Cuota '+Number(candidate.odds).toFixed(2)+' · '+safe(candidate.bookmaker)+' · Estimación propia exploratoria (no calibrada) '+pct(candidate.probability)+'</p>'+
   '<p>Mercado sin margen '+pct(candidate.market_probability)+' · Consenso '+Number(candidate.market_consensus_bookmakers||0)+' casas · Dispersión '+Number(candidate.market_dispersion_max_pp||0).toFixed(1)+' pp</p>'+
-  '<p>Goles esperados del modelo: '+Number(candidate.lambda_home).toFixed(2)+'–'+Number(candidate.lambda_away).toFixed(2)+
-  ' · Total '+Number(candidate.expected_total_goals).toFixed(2)+'</p>'+
+  '<p>'+projectionText+'</p>'+
   '<p>Ventaja estimada '+Number(candidate.edge_percentage_points).toFixed(1)+' pp · EV teórico '+(Number(candidate.expected_value_per_unit)*100).toFixed(1)+'%</p>'+
-  '<p class="small">Historial usado: '+Number(candidate.historical_games_used)+' partidos de la competición · '+Number(candidate.home_history_games)+' registros del local y '+Number(candidate.away_history_games)+' del visitante.</p>'+
+  '<p class="small">Historial usado: '+Number(candidate.historical_games_used)+' partidos con datos compatibles · '+Number(candidate.home_history_games)+' registros del local y '+Number(candidate.away_history_games)+' del visitante.</p>'+
   '<p class="small">Supera controles de integridad, consenso y valor; sigue sin validación histórica.</p>'+
   '<button class="action secondary" type="button" data-football-save-index="'+index+'">Guardar este pick</button></article>';
 }
