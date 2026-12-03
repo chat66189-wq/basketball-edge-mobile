@@ -2147,7 +2147,7 @@ async def recommend_parlay(request: Request):
         if total_in_window > 200:
             warnings.append("La ventana contiene más de 200 partidos; se procesan primero los partidos con historial compatible.")
         return {
-            "status": "BEST_EFFORT_NOT_VALIDATED" if best_effort_fallback_attempted else "EXPLORATORY_NOT_VALIDATED",
+            "status": "BEST_EFFORT_NOT_VALIDATED" if best_effort_fallback_attempted else "CALIBRATED_MARKETS_NOT_GUARANTEED",
             "window": {"start": start_time.isoformat(), "end": end_time.isoformat()},
             "target_odds": target_odds,
             "target_odds_band": {
