@@ -73,6 +73,9 @@ MIN_AUTOMATIC_BOOKMAKER_CONSENSUS = 2
 MAX_MARKET_DISPERSION = 0.04
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 MIN_HISTORICAL_GAMES = 12
+MAX_SPREAD_REFERENCE_LINE_DEVIATION = 1.0
+MAX_TOTAL_REFERENCE_LINE_DEVIATION = 6.0
+MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION = 4.0
 PROBABILITY_UNCERTAINTY_HAIRCUT = 0.02
 MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT = 0.005
 MIN_PARLAY_JOINT_PROBABILITY = 0.30
@@ -1059,6 +1062,24 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
     # Limit the influence of an unvalidated local model; anchor it to market consensus.
     shrink = min(0.35, min(home_rates.games, away_rates.games) / 40.0)
     for (market, line), quotes in groups.items():
+        # Production lines must stay close to the reference lines actually
+        # evaluated out-of-sample; do not extrapolate a market pass to arbitrary
+        # spreads or totals that the backtest did not cover.
+        if market == "spread" and (
+            line is None or abs(abs(float(line)) - 3.5) > MAX_SPREAD_REFERENCE_LINE_DEVIATION
+        ):
+            reject("market_line_outside_validation_reference_band")
+            continue
+        if market == "total":
+            reference_line = 2.0 * float(priors.pace) * float(priors.points_per_possession)
+            if line is None or abs(float(line) - reference_line) > MAX_TOTAL_REFERENCE_LINE_DEVIATION:
+                reject("market_line_outside_validation_reference_band")
+                continue
+        if market in ("home_total", "away_total"):
+            reference_line = float(priors.pace) * float(priors.points_per_possession)
+            if line is None or abs(float(line) - reference_line) > MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION:
+                reject("market_line_outside_validation_reference_band")
+                continue
         fair_samples = []
         for quote in quotes:
             inv_a, inv_b = 1.0 / quote["price_a"], 1.0 / quote["price_b"]
