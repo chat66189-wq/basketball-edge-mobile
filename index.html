@@ -855,7 +855,7 @@ async function runSavedHistorySyncJob(){
     job.chunkIndex=chunksForCompetition;
     job.noGrowthChunks=0;
     job.noDataStoppedCompetitions=[...new Set([...(job.noDataStoppedCompetitions||[]),competition.label])];
-    job.warnings=[...new Set([...(job.warnings||[]),'ESPN no agregó partidos ni estadísticas completas en dos lotes consecutivos; se detuvo esa competición para evitar solicitudes vacías.'])];
+    job.warnings=[...new Set([...(job.warnings||[]),'ESPN no agregó partidos ni estadísticas completas en '+Number(job.noGrowthStopAfter||2)+' lotes consecutivos; se detuvo esa competición para evitar solicitudes vacías.'])];
    }
    localStorage.setItem(ESPN_SYNC_JOB_KEY,JSON.stringify(job));
    renderEspnSyncProgress(job);
