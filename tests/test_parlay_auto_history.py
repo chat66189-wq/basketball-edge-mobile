@@ -4,6 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "index.html").read_text(encoding="utf-8")
+APP_SOURCE = (ROOT / "app.py").read_text(encoding="utf-8")
 
 
 class ParlayAutomaticHistoryTests(unittest.TestCase):
