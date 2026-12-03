@@ -51,7 +51,7 @@ def _parse_time(value: Any) -> datetime:
 
 def _is_finished(row: Mapping[str, Any]) -> bool:
     status = str(row.get("status") or row.get("status_short") or "").strip().casefold()
-    return status in {"finished", "final", "ft", "aet", "pen", "awd", "complete", "completed", "ended"}
+    return status in {"finished", "final", "ft", "complete", "completed", "ended"}
 
 
 def _valid_score(row: Mapping[str, Any]) -> tuple[int, int] | None:
@@ -112,6 +112,7 @@ def fit_goal_model(
     if not comp_key or not home_key or not away_key or home_key == away_key:
         raise ValueError("competition_and_two_distinct_teams_required")
     rows = []
+    seen_events: dict[str, tuple] = {}
     lower = cutoff - timedelta(days=lookback_days)
     for raw in matches:
         if not isinstance(raw, Mapping):
@@ -131,6 +132,17 @@ def fit_goal_model(
             played_at = _parse_time(raw.get("date") or raw.get("event_time") or raw.get("kickoff_at"))
         except ValueError:
             continue
+        event_id = str(raw.get("event_id") or "").strip()
+        fingerprint = (
+            comp_key, played_at, _team_key(h_name), _team_key(a_name), score[0], score[1]
+        )
+        dedupe_key = event_id or "|".join(map(str, fingerprint))
+        previous = seen_events.get(dedupe_key)
+        if previous is not None:
+            if previous != fingerprint:
+                raise ValueError("conflicting_duplicate_football_event_id")
+            continue
+        seen_events[dedupe_key] = fingerprint
         # Strict cutoff: a match on the same timestamp/day is not presumed available.
         # Keep a full 24-hour result-availability buffer before the forecast.
         if played_at + timedelta(hours=24) >= cutoff or played_at < lower:
