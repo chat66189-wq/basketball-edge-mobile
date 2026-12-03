@@ -124,6 +124,8 @@ def _selection_label(family: str, side: str, line: float | None, metric: str | N
     if family == "stat_total":
         names = {
             "corners": "córners",
+            "corners_first_half": "córners del primer tiempo",
+            "corners_second_half": "córners del segundo tiempo",
             "shots": "remates",
             "shots_on_target": "remates al arco",
             "fouls": "faltas",
@@ -155,6 +157,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
     count_models: dict[str, dict] = {}
     stat_fields = {
         "corners": ("home_corners", "away_corners"),
+        "corners_first_half": ("home_corners_1h", "away_corners_1h"),
+        "corners_second_half": ("home_corners_2h", "away_corners_2h"),
         "shots": ("home_shots", "away_shots"),
         "shots_on_target": ("home_target", "away_target"),
         "fouls": ("home_fouls", "away_fouls"),
@@ -181,6 +185,10 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
         if not isinstance(market, dict):
             continue
         family = str(market.get("market") or "")
+        period = str(market.get("period") or "full_time")
+        if period not in {"full_time", "first_half", "second_half"}:
+            diagnostics["unsupported_market"] += 1
+            continue
         if family not in SUPPORTED_MARKETS:
             diagnostics["unsupported_market"] += 1
             continue
@@ -266,9 +274,10 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             if family == "stat_total":
                 if metric not in stat_fields:
                     raise ValueError("unsupported_stat_metric")
-                if metric not in count_models:
+                count_key = f"{metric}:{period}"
+                if count_key not in count_models:
                     home_field, away_field = stat_fields[metric]
-                    count_models[metric] = fit_count_model(
+                    count_models[count_key] = fit_count_model(
                         history,
                         competition=competition,
                         home_team=home,
@@ -279,8 +288,29 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                         minimum_team_history=8,
                         minimum_league_history=40,
                     )
-                model = count_models[metric]
+                model = count_models[count_key]
                 model_family = "count_total"
+            elif period in {"first_half", "second_half"}:
+                period_fields = {
+                    "first_half": ("ht_home", "ht_away"),
+                    "second_half": ("second_half_home_goals", "second_half_away_goals"),
+                }
+                count_key = f"goals:{period}"
+                if count_key not in count_models:
+                    home_field, away_field = period_fields[period]
+                    count_models[count_key] = fit_count_model(
+                        history,
+                        competition=competition,
+                        home_team=home,
+                        away_team=away,
+                        home_metric_field=home_field,
+                        away_metric_field=away_field,
+                        as_of=kickoff,
+                        minimum_team_history=8,
+                        minimum_league_history=40,
+                    )
+                model = count_models[count_key]
+                model_family = f"{period}_{family}"
             else:
                 if goal_model is None:
                     goal_model = fit_goal_model(
@@ -331,6 +361,10 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     diagnostics["expected_value_not_positive"] += 1
                     continue
                 label, selection = _selection_label(family, side, line, metric)
+                if period == "first_half":
+                    label += " (1er tiempo)"
+                elif period == "second_half":
+                    label += " (2º tiempo)"
                 captured = str(market.get("captured_at") or fixture.get("captured_at") or "")
                 try:
                     captured_at = _time(captured)
@@ -349,6 +383,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "start_time": fixture.get("start_time"),
                     "market": family,
                     "stat_metric": metric,
+                    "period": period,
                     "market_label": label,
                     "side": side,
                     "line": line,
