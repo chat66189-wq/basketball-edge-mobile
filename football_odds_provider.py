@@ -255,6 +255,7 @@ def _fixture_rows(payload: Any) -> list[dict]:
 def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], captured_at: str) -> dict:
     groups: dict[tuple[str, float | None], dict[str, dict[str, float]]] = {}
     quote_sources: dict[tuple[str, float | None], dict[str, dict[str, str]]] = {}
+    outcome_keys_by_market: dict[tuple[str, float | None], set[str]] = {}
     for bookmaker, board in (boards or {}).items():
         if not isinstance(board, dict) or not board.get("bookmakerIsActive", True) or board.get("suspended"):
             continue
@@ -265,6 +266,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
             family = metadata["family"]
             line = metadata["handicap"]
             key = (family, line)
+            outcome_keys_by_market.setdefault(key, set(metadata["outcome_keys"]))
             prices: dict[str, float] = {}
             changed: dict[str, str] = {}
             for outcome_id, outcome in (market.get("outcomes") or {}).items():
@@ -319,7 +321,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 "correct_score": "Marcador correcto",
             }[family],
             "line": line,
-            "outcome_keys": sorted(set(next((set(catalogue[mid]["outcome_keys"]) for mid in boards.get(bookmaker, {}).get("markets", {}) if str(mid) in catalogue and catalogue[str(mid)]["family"] == family), set()))),
+            "outcome_keys": sorted(outcome_keys_by_market.get((family, line), set())),
             "bookmakers": bookmakers,
             "source_changed_at": quote_sources.get((family, line), {}),
             "captured_at": captured_at,
