@@ -93,6 +93,23 @@ class ExpandedFootballProbabilityTests(unittest.TestCase):
         self.assertAlmostEqual(mirrored["push"], 0.50)
         self.assertAlmostEqual(mirrored["loss"], 0.30)
 
+    def test_period_models_are_separate_and_convert_count_matrix_to_scorelines(self):
+        period_model = {"count_matrix": MODEL["score_matrix"]}
+        self.assertAlmostEqual(
+            market_probability(period_model, "first_half_one_x_two", "home"), 0.30
+        )
+        self.assertAlmostEqual(
+            market_probability(period_model, "first_half_btts", "yes"), 0.40
+        )
+        self.assertAlmostEqual(
+            market_probability(period_model, "second_half_total", "over", 0.5), 0.90
+        )
+        settled = market_settlement_probabilities(
+            period_model, "first_half_one_x_two", "draw"
+        )
+        self.assertAlmostEqual(settled["win"], 0.50)
+        self.assertAlmostEqual(settled["push"], 0.0)
+
     def test_quarter_asian_lines_are_rejected_instead_of_mispriced(self):
         with self.assertRaisesRegex(ValueError, "quarter_asian_lines_not_supported"):
             market_probability(MODEL, "asian_total", "over", 2.25)
