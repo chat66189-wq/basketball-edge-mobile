@@ -1,0 +1,366 @@
+"""OddsPapi soccer adapter (sportId=10) with exact market/outcome grouping.
+
+Only full-time 1X2, BTTS and half-goal match totals are normalized. Market IDs,
+outcome IDs and lines are taken from OddsPapi's live catalogue, never guessed.
+"""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from statistics import median
+from typing import Any
+
+from oddspapi_provider import (
+    OddsPapiError, _get, _odds_by_tournament_rows, _select_bookmakers,
+    _bookmaker_identity, account_status,
+)
+
+SPORT_ID_FOOTBALL = 10
+MAX_FIXTURE_WINDOW_DAYS = 7
+MAX_TOURNAMENTS_PER_SCAN = 9
+MAX_BOOKMAKERS_PER_SCAN = 3
+MAX_TOURNAMENT_IDS_PER_CALL = 3
+MAX_FIXTURES_TO_RETURN = 120
+MAX_QUOTE_AGE_SECONDS = 15 * 60
+
+
+def _key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def _period_is_fulltime(value: Any) -> bool:
+    return _key(value) in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}
+
+
+def _outcome_key(value: Any, family: str) -> str | None:
+    label = _key(value)
+    if family == "one_x_two":
+        return {"1": "home", "home": "home", "participant1": "home", "team1": "home",
+                "x": "draw", "draw": "draw", "tie": "draw",
+                "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
+    if family == "btts":
+        return {"yes": "yes", "no": "no"}.get(label)
+    if family == "total":
+        return {"over": "over", "o": "over", "under": "under", "u": "under"}.get(label)
+    return None
+
+
+def _family(row: dict) -> str | None:
+    name = _key(row.get("marketName"))
+    kind = _key(row.get("marketType"))
+    if kind == "1x2" or name in {"fulltimeresult", "matchresult", "fulltime1x2", "1x2"}:
+        return "one_x_two"
+    if "bothteamstoscore" in name or name in {"btts", "bothteamsscore"}:
+        return "btts"
+    if "overunderfulltime" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
+        return "total"
+    return None
+
+
+def _catalogue() -> dict[str, dict]:
+    rows = _get("markets", {"language": "en"}, ttl=86400)
+    if not isinstance(rows, list):
+        raise OddsPapiError("OddsPapi devolvió un catálogo de mercados inesperado.")
+    result: dict[str, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("sportId") or "") != str(SPORT_ID_FOOTBALL):
+            continue
+        if row.get("playerProp") is not False or not _period_is_fulltime(row.get("period")):
+            continue
+        family = _family(row)
+        if not family:
+            continue
+        expected = {
+            "one_x_two": {"home", "draw", "away"},
+            "btts": {"yes", "no"},
+            "total": {"over", "under"},
+        }[family]
+        raw = row.get("outcomes") or []
+        outcomes = {}
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict) and item.get("outcomeId") is not None:
+                    side = _outcome_key(item.get("outcomeName"), family)
+                    if side:
+                        outcomes[str(item["outcomeId"])] = side
+        elif isinstance(raw, dict):
+            for outcome_id, item in raw.items():
+                label = item.get("outcomeName") if isinstance(item, dict) else item
+                side = _outcome_key(label, family)
+                if side:
+                    outcomes[str(outcome_id)] = side
+        if set(outcomes.values()) != expected:
+            continue
+        try:
+            market_length = int(row.get("marketLength") or 0)
+        except (TypeError, ValueError):
+            continue
+        if market_length != len(expected):
+            continue
+        handicap = None
+        if family == "total":
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            # Totals with an integer or quarter line need a push/Asian settlement
+            # distribution. This v1 adapter only admits half-goal binary settlement.
+            if not (0.5 <= handicap <= 8.5) or abs(handicap % 1.0 - 0.5) > 1e-8:
+                continue
+        result[str(row.get("marketId"))] = {
+            "market_id": str(row.get("marketId")),
+            "family": family,
+            "market_name": str(row.get("marketName") or family),
+            "handicap": handicap,
+            "outcomes": outcomes,
+            "market_type": str(row.get("marketType") or ""),
+        }
+    return result
+
+
+def _fixture_competition(fixture: dict) -> str:
+    for field in ("tournamentName", "tournamentSlug", "categoryName"):
+        value = str(fixture.get(field) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _competition_match(label: str, known: set[str]) -> bool:
+    key = _key(label)
+    if not key:
+        return False
+    if key in known:
+        return True
+    # Safe aliases only for well-known display-name differences.
+    aliases = {
+        "englishpremierleague": "premierleague",
+        "spainlaliga": "laliga",
+        "italyseriea": "seriea",
+        "germanybundesliga": "bundesliga",
+        "franceligue1": "ligue1",
+        "uefachampionsleague": "uefachampionsleague",
+    }
+    return aliases.get(key, "") in known
+
+
+def _fixture_rows(payload: Any) -> list[dict]:
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    return _odds_by_tournament_rows(payload)
+
+
+def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], captured_at: str) -> dict:
+    groups: dict[tuple[str, float | None], dict[str, dict[str, float]]] = {}
+    quote_sources: dict[tuple[str, float | None], dict[str, dict[str, str]]] = {}
+    for bookmaker, board in (boards or {}).items():
+        if not isinstance(board, dict) or not board.get("bookmakerIsActive", True) or board.get("suspended"):
+            continue
+        for market_id, market in (board.get("markets") or {}).items():
+            metadata = catalogue.get(str(market_id))
+            if not metadata or not isinstance(market, dict) or not market.get("marketActive", True):
+                continue
+            family = metadata["family"]
+            line = metadata["handicap"]
+            key = (family, line)
+            prices: dict[str, float] = {}
+            changed: dict[str, str] = {}
+            for outcome_id, outcome in (market.get("outcomes") or {}).items():
+                side = metadata["outcomes"].get(str(outcome_id))
+                if not side or not isinstance(outcome, dict):
+                    continue
+                players = outcome.get("players") or {}
+                player = players.get("0") if isinstance(players, dict) else None
+                if not isinstance(player, dict) or not player.get("active", True) or player.get("playerName"):
+                    continue
+                try:
+                    price = float(player.get("price"))
+                except (TypeError, ValueError):
+                    continue
+                if not 1.0001 < price < 1000:
+                    continue
+                prices[side] = price
+                changed[side] = str(player.get("changedAt") or player.get("bookmakerChangedAt") or "")
+            expected = {
+                "one_x_two": {"home", "draw", "away"},
+                "btts": {"yes", "no"},
+                "total": {"over", "under"},
+            }[family]
+            if set(prices) != expected:
+                continue
+            group = groups.setdefault(key, {})
+            previous = group.get(str(bookmaker))
+            if previous is None:
+                group[str(bookmaker)] = prices
+                quote_sources.setdefault(key, {})[str(bookmaker)] = changed
+
+    markets = []
+    for (family, line), bookmakers in groups.items():
+        identities = {_bookmaker_identity(book) for book in bookmakers}
+        identities.discard(None)
+        if len(identities) < 2:
+            continue
+        markets.append({
+            "market": family,
+            "market_label": {
+                "one_x_two": "Resultado final 1X2",
+                "btts": "Ambos equipos marcan",
+                "total": "Total de goles",
+            }[family],
+            "line": line,
+            "bookmakers": bookmakers,
+            "source_changed_at": quote_sources.get((family, line), {}),
+            "captured_at": captured_at,
+            "market_identities": len(identities),
+        })
+    return {
+        "event_id": str(fixture.get("fixtureId") or ""),
+        "competition": _fixture_competition(fixture),
+        "tournament_id": str(fixture.get("tournamentId") or ""),
+        "season_id": str(fixture.get("seasonId") or ""),
+        "start_time": str(fixture.get("startTime") or ""),
+        "home_team": str(fixture.get("participant1Name") or ""),
+        "away_team": str(fixture.get("participant2Name") or ""),
+        "markets": markets,
+    }
+
+
+def games(window_start: datetime, window_end: datetime, preferred_competitions: list[str]) -> dict:
+    if window_end <= window_start:
+        raise OddsPapiError("La ventana de fútbol debe tener un final posterior al inicio.", 422)
+    if window_end - window_start > timedelta(days=MAX_FIXTURE_WINDOW_DAYS):
+        raise OddsPapiError("La ventana máxima de fútbol es de 7 días.", 422)
+    known = {_key(value) for value in preferred_competitions if _key(value)}
+    if not known:
+        return {"games": [], "count": 0, "matching_fixture_count": 0,
+                "provider_warning": "Primero importá historial de al menos una liga de fútbol."}
+
+    account = account_status(force_refresh=True)
+    available = account.get("bookmakers_available_in_plan") or []
+    selected = _select_bookmakers(available)[:MAX_BOOKMAKERS_PER_SCAN]
+    if len(selected) < 2:
+        raise OddsPapiError("OddsPapi no ofrece al menos dos casas independientes para fútbol en este plan.", 422)
+
+    # GET /fixtures with sportId alone accepts short date ranges. Query in <=24h chunks
+    # so a 7-day user window stays within the provider's documented range.
+    fixtures_by_id: dict[str, dict] = {}
+    cursor = window_start.astimezone(timezone.utc)
+    fixture_calls = 0
+    while cursor < window_end.astimezone(timezone.utc):
+        chunk_end = min(cursor + timedelta(hours=24), window_end.astimezone(timezone.utc))
+        params = {
+            "sportId": SPORT_ID_FOOTBALL,
+            "from": cursor.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "to": chunk_end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            "statusId": 0,
+            "hasOdds": "true",
+            "bookmakers": ",".join(selected),
+            "language": "en",
+        }
+        result = _get("fixtures", params, ttl=90)
+        fixture_calls += 1
+        for fixture in _fixture_rows(result):
+            if str(fixture.get("sportId") or "") != str(SPORT_ID_FOOTBALL):
+                continue
+            fixture_id = str(fixture.get("fixtureId") or "").strip()
+            if not fixture_id:
+                continue
+            start_raw = str(fixture.get("startTime") or "")
+            if not start_raw:
+                continue
+            label = _fixture_competition(fixture)
+            if not _competition_match(label, known):
+                continue
+            fixtures_by_id[fixture_id] = fixture
+        cursor = chunk_end
+
+    matching = list(fixtures_by_id.values())
+    matching.sort(key=lambda x: str(x.get("startTime") or ""))
+    if not matching:
+        remaining = int(account.get("requests_remaining") or 0)
+        return {
+            "games": [], "count": 0, "matching_fixture_count": 0,
+            "odds_requests_made": fixture_calls,
+            "quota_remaining_before_scan": account.get("requests_remaining"),
+            "quota_remaining_after_scan": remaining,
+            "bookmakers_requested": selected,
+            "provider_warning": "No hay partidos de las competiciones con historial local dentro de esa ventana y con cuotas en OddsPapi.",
+        }
+
+    # Spend odds calls only on tournaments that match imported history. Cap to the
+    # nine busiest tournament IDs to avoid burning the monthly quota.
+    counts: dict[str, int] = {}
+    for fixture in matching:
+        tid = str(fixture.get("tournamentId") or "")
+        if tid:
+            counts[tid] = counts.get(tid, 0) + 1
+    chosen_tournaments = [
+        tid for tid, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ][:MAX_TOURNAMENTS_PER_SCAN]
+    groups = [chosen_tournaments[i:i + MAX_TOURNAMENT_IDS_PER_CALL]
+              for i in range(0, len(chosen_tournaments), MAX_TOURNAMENT_IDS_PER_CALL)]
+    if not groups:
+        return {
+            "games": [], "count": len(matching), "matching_fixture_count": len(matching),
+            "provider_warning": "Los fixtures de OddsPapi no incluyeron tournamentId; no es posible consultar cuotas en bloque.",
+        }
+
+    refreshed = account_status(force_refresh=True)
+    remaining = int(refreshed.get("requests_remaining") or 0)
+    markets_cached = False
+    # Cache state is held by the shared provider module; a quota check reserves one market call
+    # only when it is necessary. We require at least two bookies for each selected tournament group.
+    estimated = fixture_calls + 1 + len(groups) * 2
+    if remaining < 1 + len(groups) * 2:
+        raise OddsPapiError(
+            f"Cuota mensual de OddsPapi insuficiente para consenso: quedan {remaining} llamadas y se requieren al menos {1 + len(groups) * 2}.",
+            429,
+        )
+    catalogue = _catalogue()
+    boards_by_fixture: dict[str, dict] = {}
+    requests_made = fixture_calls
+    for bookmaker in selected:
+        for group in groups:
+            payload = _get(
+                "odds-by-tournaments",
+                {"tournamentIds": ",".join(group), "bookmaker": bookmaker, "language": "en", "verbosity": 3},
+                ttl=30,
+            )
+            requests_made += 1
+            if requests_made > fixture_calls + 1:
+                time.sleep(1.05)
+            for row in _fixture_rows(payload):
+                fixture_id = str(row.get("fixtureId") or "")
+                if fixture_id not in fixtures_by_id:
+                    continue
+                boards = row.get("bookmakerOdds") or {}
+                if not isinstance(boards, dict):
+                    continue
+                dest = boards_by_fixture.setdefault(fixture_id, {})
+                if bookmaker in boards:
+                    dest[bookmaker] = boards[bookmaker]
+
+    captured = datetime.now(timezone.utc).isoformat()
+    games_out = []
+    for fixture in matching[:MAX_FIXTURES_TO_RETURN]:
+        fixture_id = str(fixture.get("fixtureId") or "")
+        row = _normalise_fixture(fixture, boards_by_fixture.get(fixture_id) or {}, catalogue, captured)
+        if row["markets"]:
+            games_out.append(row)
+    final_account = account_status(force_refresh=True)
+    return {
+        "games": games_out,
+        "count": len(matching),
+        "matching_fixture_count": len(matching),
+        "matches_with_odds": len(games_out),
+        "odds_requests_made": requests_made,
+        "fixture_requests_made": fixture_calls,
+        "quota_remaining_before_scan": account.get("requests_remaining"),
+        "quota_remaining_after_scan": final_account.get("requests_remaining"),
+        "bookmakers_requested": selected,
+        "bookmaker_count": len(selected),
+        "tournaments_queried": chosen_tournaments,
+        "market_catalogue_size": len(catalogue),
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hubo mercados full-time 1X2, BTTS o totales que cumplieran los controles de catálogo y consenso.",
+    }
