@@ -1209,7 +1209,7 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   if(data.top_picks&&data.top_picks.length){
    body+='<h3>Mejores picks individuales encontrados</h3>'+data.top_picks.slice(0,8).map((c,i)=>parlayCandidateHtml(c,i)).join('');
   }else{
-   body+='<p class="notice">No se encontró una selección con ventaja estimada positiva entre las cuotas compatibles y el historial disponible. No se fuerza una recomendación.</p>';
+   body+='<p class="notice">No se encontró una selección con ventaja estimada y valor esperado positivos entre las cuotas compatibles y el historial disponible. No se fuerza una recomendación.</p>';
   }
   if(data.best_parlay){
    body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Mejor X3 exploratoria · '+safe(house)+'</h3>'+
@@ -1455,18 +1455,20 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    parlayResult.innerHTML='<div class="panel"><h3>Control de calibración del modelo</h3><p><strong>Estado:</strong> '+safe(gate.validation_status||'Sin validar')+'</p>'+
     '<p>Partidos fuera de muestra: '+Number(g.evaluated_games||0)+' · Acierto del favorito: '+pctValue(g.favourite_accuracy)+' · Pronósticos ≥70%: '+Number(g.high_confidence_games||0)+' · Acierto del grupo: '+pctValue(g.high_confidence_hit_rate)+' · Límite inferior 95%: '+pctValue(g.high_confidence_95pct_lower_bound)+'</p>'+
     '<p>Brier de ganador mejor que la referencia: '+brierText+' · Límite de tiempo agotado: '+(g.backtest_timed_out?'Sí':'No')+'</p>'+
-    (reasons?'<p><strong>Motivos por los que no se habilitan picks:</strong></p><ul>'+reasons+'</ul>':'')+
+    (reasons?'<p><strong>Motivos por los que la calibración sigue sin aprobar:</strong></p><ul>'+reasons+'</ul>':'')+
     marketTable+
     diagnostics+
     (leagues?'<details><summary>Validación por competición</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Eval.</th><th>≥70%</th><th>Acierto</th><th>Límite 95%</th><th>Estado</th></tr></thead><tbody>'+leagues+'</tbody></table></details>':'')+
-    '<p class="notice">No se consultaron cuotas de OddsPapi y no se generó ninguna combinada. El sistema necesita historial evaluable y evidencia real; los filtros de probabilidad no se relajan.</p></div>';
+    '<p class="notice">Este informe describe la calibración histórica. Aunque no esté aprobado, la búsqueda automática puede continuar en modo exploratorio y mostrar los mejores candidatos disponibles; sus probabilidades no están validadas ni garantizan aciertos.</p></div>';
    lastRecommendation=null;
-   parlayMessage.textContent='Validación terminada. No se consultaron cuotas: el diagnóstico del historial muestra qué falta completar.';
+   parlayMessage.textContent='Diagnóstico de calibración terminado. La búsqueda puede continuar en modo exploratorio.';
   };
   let calibration=await requestCalibration(games,teamStats);
   calibration=await refreshHistoryBeforeCalibration(calibration);
-  if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
-  parlayMessage.textContent='Validación aprobada. Consultando cuotas solo para competiciones calibradas…';
+  const calibrationReady=Boolean(calibration.calibration_gate?.ready);
+  parlayMessage.textContent=calibrationReady
+   ?'Validación aprobada. Consultando cuotas y ordenando los mejores candidatos…'
+   :'Calibración no aprobada: sigo en modo exploratorio, sin tratar las probabilidades como calibradas. Consultando cuotas y ordenando candidatos…';
   let data=await requestRecommendation(games,teamStats,calibration.calibration_id);
   let autoHistorySummary='';
   const modelableKeysForTopUp=new Set((data.modelable_competitions||[]).map(autoCompetitionKey));
@@ -1486,7 +1488,10 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
      teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
      parlayMessage.textContent=autoHistorySummary+' Volviendo a consultar cuotas y analizar los equipos…';
      calibration=await requestCalibration(games,teamStats);
-     if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
+     const refreshedCalibrationReady=Boolean(calibration.calibration_gate?.ready);
+     parlayMessage.textContent=refreshedCalibrationReady
+      ?'Historial actualizado. Volviendo a consultar cuotas…'
+      :'Historial actualizado. La calibración sigue bloqueada; continúo con ranking exploratorio…';
      data=await requestRecommendation(games,teamStats,calibration.calibration_id);
     }
    }catch(historyError){
