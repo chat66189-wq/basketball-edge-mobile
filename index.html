@@ -465,7 +465,22 @@ document.getElementById('save-api-url').addEventListener('click',()=>{try{const 
 document.getElementById('test-api').addEventListener('click',async()=>{try{const base=apiBase();localStorage.setItem('bea-v20-api-url',base);apiMessage.textContent='Conectando…';const response=await fetch(base+'/api/health',{cache:'no-store'});if(!response.ok)throw new Error('El servidor respondió HTTP '+response.status);const data=await response.json();if(data.status!=='ok')throw new Error('Respuesta de salud no reconocida.');apiMessage.textContent='Conexión correcta · '+data.service+' · '+data.version;}catch(e){apiMessage.textContent='No se pudo conectar: '+e.message+'. Revisá la URL y el estado del despliegue.';}});
 
 const providerMessage=document.getElementById('provider-message');
-async function providerRequest(path){const base=apiBase();const r=await fetch(base+path,{cache:'no-store'});let d;try{d=await r.json()}catch(_){throw new Error('Respuesta inválida del servidor.')}if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));return d;}
+async function fetchWithNetworkRetry(url,options={},maxAttempts=3){
+ let lastError=null;
+ for(let attempt=0;attempt<maxAttempts;attempt++){
+  try{
+   const response=await fetch(url,options);
+   if(![502,503,504].includes(response.status)||attempt===maxAttempts-1)return response;
+   lastError=new Error('Servidor temporalmente no disponible (HTTP '+response.status+').');
+  }catch(error){
+   lastError=error;
+   if(attempt===maxAttempts-1)throw new Error('Conexión interrumpida con el servidor: '+String(error?.message||error)+'. Se puede reintentar sin perder los lotes ya guardados.');
+  }
+  await new Promise(resolve=>setTimeout(resolve,1200*(attempt+1)));
+ }
+ throw lastError||new Error('No se pudo completar la solicitud.');
+}
+async function providerRequest(path){const base=apiBase();const r=await fetchWithNetworkRetry(base+path,{cache:'no-store'});let d;try{d=await r.json()}catch(_){throw new Error('Respuesta inválida del servidor.')}if(!r.ok)throw new Error(d.detail||('HTTP '+r.status));return d;}
 document.getElementById('provider-check').addEventListener('click',async()=>{try{providerMessage.textContent='Comprobando…';const d=await providerRequest('/api/provider/status');providerMessage.textContent='Clave válida. Plan: '+(d.subscription?.plan||'ver panel API-Sports')+'. Solicitudes: '+JSON.stringify(d.requests||{});}catch(e){providerMessage.textContent=e.message;}});
 document.getElementById('provider-find').addEventListener('click',async()=>{try{providerMessage.textContent='Buscando…';const season=document.getElementById('provider-season').value.trim(),search=document.getElementById('provider-search').value.trim();const d=await providerRequest('/api/provider/leagues?'+new URLSearchParams({season,...(search?{search}:{})}));const select=document.getElementById('provider-league');select.innerHTML='<option value="">Elegí una competición</option>';for(const league of d.leagues||[]){const o=document.createElement('option');o.value=league.id;o.textContent=league.name+' · '+(league.country?.name||'')+' · '+(league.type||'');select.appendChild(o);}providerMessage.textContent=(d.count||d.leagues?.length||0)+' competiciones encontradas. La cobertura varía según liga y temporada.';}catch(e){providerMessage.textContent=e.message;}});
 document.getElementById('provider-import').addEventListener('click',async()=>{const out=document.getElementById('provider-result');try{const league=document.getElementById('provider-league').value;if(!league)throw new Error('Elegí una competición.');const season=document.getElementById('provider-season').value.trim(),date=document.getElementById('provider-date').value,limit=document.getElementById('provider-limit').value;out.textContent='Descargando…';const d=await providerRequest('/api/provider/sync?'+new URLSearchParams({league,season,limit,...(date?{date}:{})}));for(const row of d.games||[])await putRecord({key:'dataset:games:'+row.event_id,kind:'dataset',type:'games',data:row,created:Date.now()});for(const row of d.team_stats||[])await putRecord({key:'dataset:team_stats:'+row.event_id+':'+row.team,kind:'dataset',type:'team_stats',data:row,created:Date.now()});await refresh();out.textContent='Importado: '+d.games_received+' partidos; '+d.completed_games+' finalizados; '+d.team_stats_rows+' registros de estadísticas de equipo. '+(d.warnings||[]).join(' ');}catch(e){out.textContent='Error: '+e.message;}});
@@ -1280,7 +1295,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   let teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
   if(!games.length||!teamStats.length)throw new Error('Primero necesitás al menos algo de historial y estadísticas locales. La búsqueda automática intentará ampliar las ligas compatibles con ESPN público; las ligas sin cobertura requieren CSV u otra fuente.');
   const requestRecommendation=async(historyGames,historyStats,calibrationId)=>{
-   const response=await fetch(base+'/api/parlay/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   const response=await fetchWithNetworkRetry(base+'/api/parlay/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),target_odds:target,
     simulations:25000,minimum_history_games:12,best_effort:false,calibration_id:calibrationId,
     games:historyGames,team_stats:historyStats
@@ -1291,7 +1306,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   };
   const requestCalibration=async(historyGames,historyStats)=>{
    parlayMessage.textContent='Validando el modelo con partidos históricos fuera de muestra antes de consultar cuotas…';
-   const response=await fetch(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   const response=await fetchWithNetworkRetry(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     games:historyGames,team_stats:historyStats,simulations:1000,minimum_history_games:12,max_games:600,only_eligible_leagues:true
    })});
    let result;try{result=await response.json();}catch(_){throw new Error('El servidor devolvió un informe de validación no válido.');}
