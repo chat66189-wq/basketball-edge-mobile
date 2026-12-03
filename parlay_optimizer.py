@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import math
 
-MIN_ESTIMATED_LEG_PROBABILITY = 0.70
-MIN_PARLAY_JOINT_PROBABILITY = 0.30
 PARLAY_ODDS_TOLERANCE_FRACTION = 0.05
 
 
@@ -56,7 +54,6 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
         if (
             not math.isfinite(odds) or not math.isfinite(probability)
             or odds <= 1.0 or odds > target_max or not 0.0 < probability <= 1.0
-            or probability < MIN_ESTIMATED_LEG_PROBABILITY
         ):
             continue
         selection_key = (
@@ -150,8 +147,6 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
                 if not minimum_log <= log_odds <= maximum_log:
                     continue
                 hit_probability = math.exp(log_probability)
-                if hit_probability < MIN_PARLAY_JOINT_PROBABILITY:
-                    continue
                 combined_odds = math.exp(log_odds)
                 rank = _parlay_rank(hit_probability, combined_odds, target_odds, count)
                 if best is None or rank > best["rank"]:
@@ -165,9 +160,9 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
                         "odds_deviation": combined_odds - target_odds,
                         "odds_deviation_percent": ((combined_odds / target_odds) - 1.0) * 100.0,
                         "estimated_hit_probability": hit_probability,
-                        "minimum_leg_probability": MIN_ESTIMATED_LEG_PROBABILITY,
-                        "minimum_joint_probability": MIN_PARLAY_JOINT_PROBABILITY,
-                        "probability_scope": "each_leg_minimum_and_separate_joint_floor",
+                        "minimum_leg_probability": None,
+                        "minimum_joint_probability": None,
+                        "probability_scope": "ranking_only_no_probability_floor",
                         "joint_probability_method": "product_of_leg_estimates_assuming_approximate_independence",
                         "optimization_method": "grouped_log_odds_dynamic_programming",
                         "legs": list(legs),
