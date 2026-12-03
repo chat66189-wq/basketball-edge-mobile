@@ -51,6 +51,25 @@ class BacktestTests(unittest.TestCase):
         self.assertTrue(summary["brier_beats_baseline"])
         self.assertGreater(summary["favourite_accuracy"], 0.55)
 
+    def test_backtest_reports_separate_distributional_market_families(self):
+        games, stats = synthetic_league(seed=15, teams=8, games=180)
+        result = app_module._run_backtest(
+            games, stats, 1000, 8, 120, "", 60.0, False
+        )
+        self.assertEqual(
+            set(result["market_backtests"]),
+            {"spread", "total", "home_total", "away_total"},
+        )
+        self.assertEqual(
+            result["market_backtests"]["total"]["summary"]["games"],
+            result["games_evaluated"],
+        )
+        self.assertIn("skipped_by_competition", result)
+        self.assertEqual(
+            result["market_backtests"]["total"]["reference_probability"],
+            0.70,
+        )
+
     def test_future_results_do_not_change_past_predictions(self):
         games, stats = synthetic_league()
         cutoff = 200
