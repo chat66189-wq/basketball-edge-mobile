@@ -1845,7 +1845,7 @@ document.getElementById('football-import-history').addEventListener('click',asyn
 
 function footballPickHtml(candidate,index){
  const isStat=candidate.market==='stat_total';
- const metricLabels={corners:'córners',corners_first_half:'córners del 1T',corners_second_half:'córners del 2T',shots:'remates',shots_on_target:'remates al arco',fouls:'faltas',yellow_cards:'tarjetas amarillas',red_cards:'tarjetas rojas'};
+ const metricLabels={corners:'córners',corners_home:'córners del local',corners_away:'córners del visitante',corners_first_half:'córners del 1T',corners_second_half:'córners del 2T',shots:'remates',shots_on_target:'remates al arco',fouls:'faltas',yellow_cards:'tarjetas amarillas',red_cards:'tarjetas rojas'};
  const periodLabel=candidate.period==='first_half'?'primer tiempo':candidate.period==='second_half'?'segundo tiempo':'partido completo';
  const meanHome=Number(candidate.lambda_home||0),meanAway=Number(candidate.lambda_away||0);
  const projectionText=isStat
