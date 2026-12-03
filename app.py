@@ -50,7 +50,7 @@ from scripts.edge_v15.market_pricing import price_game_market, ev_per_unit  # no
 app = FastAPI(
     title="Basketball Edge Analyst v20 API",
     description="Adaptador web para el motor de proyección y simulación BEA. Las salidas son exploratorias, no picks validados.",
-    version="20.5.0-batched-history-correct-fixture-scope",
+    version="20.6.0-exploratory-integrity-diagnostics",
 )
 
 frontend_origin = os.environ.get("FRONTEND_ORIGIN", "https://chat66189-wq.github.io")
@@ -1243,8 +1243,10 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 if ev <= 0.0:
                     reject("expected_value_not_positive")
                     continue
-                # "Strict" is retained as a compatibility field for existing clients;
-                # eligibility now means data-integrity checks + positive edge and EV.
+                # Legacy clients still read passes_strict_filters. New clients must
+                # interpret this as data/market integrity eligibility only; it does
+                # not mean that the probability model or market is calibrated.
+                passes_data_quality_filters = True
                 passes_strict_filters = True
                 label = {
                     "moneyline": "Ganador",
@@ -1277,8 +1279,11 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                     "bookmaker": quote["bookmaker"],
                     "odds": price,
                     "probability": conservative_probability,
-                    "passes_strict_filters": passes_strict_filters,
-                    "selection_mode": "strict" if passes_strict_filters else "best_effort",
+                    "passes_data_quality_filters": passes_data_quality_filters,
+                    "passes_strict_filters": passes_strict_filters,  # backward compatibility only
+                    "selection_mode": "exploratory",
+                    "validation_status": "EXPLORATORY_NOT_VALIDATED",
+                    "probability_is_calibrated": False,
                     "raw_model_probability": raw_conditional,
                     "market_probability": fair[side],
                     "market_consensus_bookmakers": bookmaker_count,
@@ -1806,9 +1811,9 @@ async def recommend_parlay(request: Request):
         if not 8 <= minimum_history <= 30:
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
         minimum_history = max(MIN_HISTORICAL_GAMES, minimum_history)
-        # Automatic parlay requests always enforce the strict 70% policy.
-        # Ignore legacy clients that still send best_effort=true.
-        best_effort_requested = False
+        # Candidate selection has no fixed individual or joint probability floor.
+        # Ignore legacy best_effort flags: data integrity, market consensus,
+        # positive model edge and positive EV remain mandatory.
         all_games = payload.get("games")
         all_stats = payload.get("team_stats")
         if not isinstance(all_games, list) or not isinstance(all_stats, list):
@@ -2113,6 +2118,12 @@ async def recommend_parlay(request: Request):
             "history_deficit_examples": history_deficit_examples,
             "team_name_skip_examples": team_name_skip_examples,
             "eligible_market_selections": len(strict_candidates),
+            "eligible_games_with_candidates": len({
+                str(x.get("event_id") or "") for x in strict_candidates if x.get("event_id")
+            }),
+            "candidate_eligibility_scope": "data_quality_consensus_positive_edge_and_positive_ev_only",
+            "model_validation_status": calibration_record["gate"].get("validation_status"),
+            "markets_validated_by_backtest": permitted_market_types,
             "active_market_selections": len(active_candidates),
             "relaxed_candidate_count": max(0, len(all_candidates) - len(strict_candidates)),
             "candidates_before_probability_filter": candidates_before_probability_filter,
