@@ -360,10 +360,12 @@ def market_probability(
         else:
             if selection not in {"home", "away"}:
                 raise ValueError("invalid_asian_handicap_selection")
+            # OddsPapi's handicap value is the home-side line; the away
+            # selection receives the mirrored line.
             if selection == "home":
                 margin = lambda hg, ag: hg - ag + value
             else:
-                margin = lambda hg, ag: ag - hg + value
+                margin = lambda hg, ag: ag - hg - value
             wins = total(lambda hg, ag: margin(hg, ag) > 0)
             pushes = total(lambda hg, ag: margin(hg, ag) == 0)
         losses = max(0.0, 1.0 - wins - pushes)
@@ -452,10 +454,11 @@ def market_settlement_probabilities(
         value = float(line)
         if selection not in {"home", "away"}:
             raise ValueError("invalid_asian_handicap_selection")
+        # Catalogue handicap is the home-side line; mirror it for away.
         if selection == "home":
             margin = lambda hg, ag: hg - ag + value
         else:
-            margin = lambda hg, ag: ag - hg + value
+            margin = lambda hg, ag: ag - hg - value
         win = total(lambda hg, ag: margin(hg, ag) > 0)
         loss = total(lambda hg, ag: margin(hg, ag) < 0)
         push = total(lambda hg, ag: margin(hg, ag) == 0)
