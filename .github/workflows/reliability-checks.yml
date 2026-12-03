@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile backend modules
-        run: python -m compileall -q app.py oddspapi_provider.py parlay_optimizer.py
+        run: python -m compileall -q app.py oddspapi_provider.py parlay_optimizer.py football_engine.py football_provider_api.py football_odds_provider.py football_recommend.py
       - name: Run reliability regression tests
         run: python -m unittest discover -s . -p 'test_*.py' -v
       - name: Set up Node.js
