@@ -1243,6 +1243,28 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     evaluated<100||skippedHistory>0||considered<100||afterLeague===0||complete===0
    );
    if(!shouldRefresh)return report;
+   // Discover supported upcoming schedules from public ESPN JSON first.
+   // This is cached by ESPN and does not spend OddsPapi requests.
+   try{
+    const scheduleQuery=new URLSearchParams({
+     competitions:"NBA,NBA G League,NBL,WNBA,NCAA Division I Men's Basketball,NCAA Division I Women's Basketball",
+     start_date:String(start).slice(0,10),
+     end_date:String(end).slice(0,10),
+     max_fixtures_per_competition:"120"
+    });
+    const schedule=await providerRequest('/api/espn/fixtures?'+scheduleQuery);
+    for(const fixture of schedule.fixtures||[]){
+     const fixtureId=String(fixture.fixture_id||'').trim();
+     if(!fixtureId)continue;
+     await putRecord({
+      key:'dataset:fixtures:'+fixtureId,kind:'dataset',type:'fixtures',
+      data:fixture,created:Date.now()
+     });
+    }
+    records=await allRecords();
+   }catch(scheduleError){
+    calibrationSyncSummary='No se pudo actualizar el calendario ESPN; se usarán solo los fixtures locales: '+scheduleError.message;
+   }
    const fixtureRows=records.filter(r=>r.kind==='dataset'&&r.type==='fixtures').map(r=>r.data||{});
    const inWindow=fixtureRows.filter(item=>{
     const time=Date.parse(item.start_time||item.event_time||'');
