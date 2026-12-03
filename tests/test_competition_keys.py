@@ -20,6 +20,25 @@ class CompetitionKeyTests(unittest.TestCase):
             self.assertNotEqual(key(label), "nba", label)
         self.assertNotEqual(key("NBA G League"), "nba")
 
+    def test_nbl_fixture_matching_requires_australian_competition_context(self):
+        matches = oddspapi_provider._fixture_matches_preferred_competition
+        self.assertTrue(matches(
+            {"tournamentName": "NBL", "categoryName": "Australia"},
+            {"nbl"},
+        ))
+        self.assertFalse(matches(
+            {"tournamentName": "NBL", "categoryName": "Bulgaria"},
+            {"nbl"},
+        ))
+        self.assertFalse(matches(
+            {"tournamentName": "NBL", "categoryName": "Czech Republic"},
+            {"nbl"},
+        ))
+        self.assertFalse(matches(
+            {"tournamentName": "NBL"},
+            {"nbl"},
+        ))
+
     @unittest.skipIf(app_module is None, "fastapi is not installed")
     def test_laketown_squadron_reuses_birmingham_franchise_history(self):
         normalise = app_module._normalise_team_label
