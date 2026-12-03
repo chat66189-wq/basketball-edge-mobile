@@ -64,6 +64,15 @@ class FootballCountMarketTests(unittest.TestCase):
         self.assertAlmostEqual(settlement["push"], 0.0)
         self.assertAlmostEqual(settlement["win"] + settlement["loss"], 1.0, places=10)
 
+        home_over = market_probability(model, "count_team_home", "over", 3.5)
+        away_over = market_probability(model, "count_team_away", "over", 3.5)
+        self.assertGreaterEqual(home_over, 0.0)
+        self.assertLessEqual(home_over, 1.0)
+        self.assertGreaterEqual(away_over, 0.0)
+        self.assertLessEqual(away_over, 1.0)
+        home_settlement = market_settlement_probabilities(model, "count_team_home", "over", 3.5)
+        self.assertAlmostEqual(home_settlement["push"], 0.0)
+
     def test_count_model_abstains_when_stat_coverage_is_too_low(self):
         with self.assertRaisesRegex(ValueError, "insufficient_stat_competition_history"):
             fit_count_model(
