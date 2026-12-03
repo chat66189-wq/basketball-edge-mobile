@@ -207,5 +207,14 @@ class ESPNProviderTests(unittest.TestCase):
         self.assertEqual(result["competitions_supported"], [])
 
 
+class ESPNFixtureRouteTests(unittest.TestCase):
+    def test_api_exposes_fixture_discovery_endpoint(self):
+        from pathlib import Path
+        app_source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+        self.assertIn('@app.get("/api/espn/fixtures")', app_source)
+        self.assertIn("return await run_in_threadpool(", app_source)
+        self.assertIn("fixtures, competitions, start_date, end_date, max_fixtures_per_competition", app_source)
+
+
 if __name__ == "__main__":
     unittest.main()
