@@ -90,5 +90,27 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("simulations:500", HTML)
 
 
+    def test_zero_backtest_history_triggers_automatic_espn_top_up_before_gate(self):
+        self.assertIn("refreshHistoryBeforeCalibration", HTML)
+        self.assertLess(
+            HTML.index("calibration=await refreshHistoryBeforeCalibration(calibration)"),
+            HTML.index("let data=await requestRecommendation(games,teamStats,calibration.calibration_id)")
+        )
+        self.assertIn("autoTopUpHistoryForFixtures(analysis)", HTML)
+        self.assertIn("candidate_games_with_complete_scores", HTML)
+        self.assertIn("history_coverage_audit", HTML)
+
+    def test_backtest_uses_normalized_team_matching_but_keeps_12_game_forecast_minimum(self):
+        self.assertIn('team_key = _normalise_team_label(row.get("team"))', APP)
+        self.assertIn('home_key, away_key = _normalise_team_label(home), _normalise_team_label(away)', APP)
+        self.assertIn('if h_rates.games < minimum_history or a_rates.games < minimum_history:', APP)
+        self.assertIn("eligibility_minimum_history = max(8, minimum_history - 4)", APP)
+
+    def test_backtest_ui_explains_zero_sample_with_coverage_diagnostics(self):
+        self.assertIn("Diagnóstico del historial utilizado", HTML)
+        self.assertIn("candidate_games_after_league_filter", HTML)
+        self.assertIn("No calculable: 0 partidos", HTML)
+
+
 if __name__ == "__main__":
     unittest.main()
