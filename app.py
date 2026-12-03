@@ -2696,8 +2696,16 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
     )
     rows: list[dict] = []
     per_competition: dict[str, list[dict]] = {}
+    market_rows: dict[str, list[dict]] = {market: [] for market in MARKET_DISTRIBUTION_TYPES}
+    market_rows_by_competition: dict[str, dict[str, list[dict]]] = {}
     skipped: dict[str, int] = {}
+    skipped_by_competition: dict[str, dict[str, int]] = {}
     timed_out = False
+
+    def record_skip(competition: str, reason: str) -> None:
+        skipped[reason] = skipped.get(reason, 0) + 1
+        bucket = skipped_by_competition.setdefault(competition or "unknown", {})
+        bucket[reason] = bucket.get(reason, 0) + 1
     # Newest first: if the time budget runs out, the oldest games are the ones dropped.
     for played, game in reversed(candidates):
         if _time.monotonic() - started > time_budget_seconds:
@@ -2708,8 +2716,9 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         away = str(game.get("away_team")).strip()
         actual_home = points_by_event[event_id][_normalise_team_label(home)]
         actual_away = points_by_event[event_id][_normalise_team_label(away)]
+        competition_label = str(game.get("competition") or "unknown")
         if actual_home == actual_away:
-            skipped["tied_final_score"] = skipped.get("tied_final_score", 0) + 1
+            record_skip(competition_label, "tied_final_score")
             continue
         fixture = {
             "competition": game.get("competition"),
@@ -2720,13 +2729,13 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         try:
             context = history_contexts.get(_normalise_competition(game.get("competition")))
             if context is None:
-                skipped["history_context_unavailable"] = skipped.get("history_context_unavailable", 0) + 1
+                record_skip(competition_label, "history_context_unavailable")
                 continue
             history, _, comp, _, h_name, a_name, priors, h_rates, a_rates = (
                 _backtest_history_scope_from_context(fixture, context, played)
             )
             if h_rates.games < minimum_history or a_rates.games < minimum_history:
-                skipped["historial_insuficiente"] = skipped.get("historial_insuficiente", 0) + 1
+                record_skip(competition_label, "historial_insuficiente")
                 continue
             try:
                 adjusted = fit_opponent_adjusted_ratings(
@@ -2742,7 +2751,7 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             )
         except (ValueError, TypeError, RuntimeError) as exc:
             key = str(exc).split(":")[0][:60]
-            skipped[key] = skipped.get(key, 0) + 1
+            record_skip(competition_label, key)
             continue
         wins = sum(1 for h, a in zip(simulation.home_scores, simulation.away_scores) if h > a)
         row = {
@@ -2755,12 +2764,42 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         }
         rows.append(row)
         per_competition.setdefault(str(comp), []).append(row)
+        try:
+            market_forecasts = _market_reference_forecasts(
+                simulation, event_id, actual_home, actual_away
+            )
+            for market, forecast in market_forecasts.items():
+                market_row = {
+                    "event_id": event_id,
+                    "probability": forecast["probability"],
+                    "hit": forecast["hit"],
+                    "side": forecast["side"],
+                    "reference_line": forecast["reference_line"],
+                }
+                market_rows[market].append(market_row)
+                market_rows_by_competition.setdefault(market, {}).setdefault(str(comp), []).append(market_row)
+        except (ValueError, TypeError, IndexError) as exc:
+            record_skip(competition_label, str(exc).split(":")[0][:80])
 
     summary = _summarise_backtest(rows)
+    market_backtests = {
+        market: {
+            "summary": _summarise_market_backtest(items),
+            "by_competition": {
+                name: _summarise_market_backtest(comp_items)
+                for name, comp_items in sorted(market_rows_by_competition.get(market, {}).items())
+            },
+            "reference_probability": MARKET_REFERENCE_PROBABILITY,
+            "reference_line_method": "walk-forward simulation quantile with half-point line; one deterministic direction per game",
+        }
+        for market, items in market_rows.items()
+    }
     return {
         "status": "WALK_FORWARD_BACKTEST",
         "summary": summary,
+        "market_backtests": market_backtests,
         "by_competition": {name: _summarise_backtest(items) for name, items in sorted(per_competition.items())},
+        "skipped_by_competition": skipped_by_competition,
         "games_considered": len(candidates),
         "candidate_games_with_complete_scores": candidate_games_with_complete_scores,
         "candidate_games_after_league_filter": candidate_games_after_league_filter,
