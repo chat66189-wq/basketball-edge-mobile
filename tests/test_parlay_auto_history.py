@@ -62,11 +62,20 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
             "const showCalibrationBlock=", 1
         )[0]
         self.assertIn("fixtureRows.filter", backtest_flow)
-        self.assertIn("inWindow.slice(0,12)", backtest_flow)
+        self.assertIn("inWindow.slice(0,40)", backtest_flow)
+        self.assertIn("if(deficits.length>=12)break", backtest_flow)
         self.assertIn("const compAudit=byCompetition.get(autoCompetitionKey(competition))", backtest_flow)
         self.assertIn("autoTopUpHistoryForFixtures({", backtest_flow)
         self.assertIn("history_deficit_examples:deficits", backtest_flow)
         self.assertNotIn("Object.entries(audit).flatMap", backtest_flow)
+
+    def test_saved_legacy_sync_is_not_resumed_automatically(self):
+        auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
+            "const sportApiFixturesMessage=", 1
+        )[0]
+        self.assertIn("if(existingJob){", auto_function)
+        self.assertIn("No se reanudó automáticamente", auto_function)
+        self.assertNotIn("await runSavedHistorySyncJob()", auto_function)
 
     def test_automatic_history_sync_is_one_competition_and_stops_empty_batches(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
