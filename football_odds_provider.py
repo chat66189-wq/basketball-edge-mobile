@@ -87,35 +87,40 @@ def _stat_metric(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
     period = _period_key(row.get("period"))
+
     if "corner" in name:
-        home_side = any(token in name for token in ("hometeam", "participant1", "team1"))
-        away_side = any(token in name for token in ("awayteam", "participant2", "team2"))
-        if home_side and away_side:
-            return None
-        if home_side:
-            metric = "corners_home"
-        elif away_side:
-            metric = "corners_away"
-        else:
-            metric = (
-                "corners_first_half" if period == "first_half"
-                else "corners_second_half" if period == "second_half"
-                else "corners"
-            )
-    elif any(token in name for token in ("hometeam", "awayteam", "participant1", "participant2")):
-        return None
+        base = "corners"
     elif "yellowcard" in name or "yellowcards" in name:
-        metric = "yellow_cards"
+        base = "yellow_cards"
     elif "redcard" in name or "redcards" in name:
-        metric = "red_cards"
+        base = "red_cards"
     elif "shotontarget" in name or "shotsontarget" in name or "ontarget" in name:
-        metric = "shots_on_target"
+        base = "shots_on_target"
     elif "shot" in name:
-        metric = "shots"
+        base = "shots"
     elif "foul" in name:
-        metric = "fouls"
+        base = "fouls"
     else:
         return None
+
+    home_side = any(token in name for token in ("hometeam", "participant1", "team1")) or name.startswith("home")
+    away_side = any(token in name for token in ("awayteam", "participant2", "team2")) or name.startswith("away")
+    if home_side and away_side:
+        return None
+    if home_side or away_side:
+        if period != "full_time":
+            return None
+        return f"{base}_{'home' if home_side else 'away'}"
+
+    if base == "corners" and period == "first_half":
+        metric = "corners_first_half"
+    elif base == "corners" and period == "second_half":
+        metric = "corners_second_half"
+    elif period in {"first_half", "second_half"}:
+        return None
+    else:
+        metric = base
+
     if not (
         "total" in name or "overunder" in name
         or kind in {"total", "totals", "overunder", "totalpoints"}
@@ -265,9 +270,12 @@ def _catalogue() -> dict[str, dict]:
             metric = _stat_metric(row)
             maximums = {
                 "corners": 40.5, "corners_home": 40.5, "corners_away": 40.5,
-            "corners_first_half": 25.5, "corners_second_half": 25.5,
-                "shots": 60.5, "shots_on_target": 30.5, "fouls": 60.5,
-                "yellow_cards": 20.5, "red_cards": 5.5,
+                "corners_first_half": 25.5, "corners_second_half": 25.5,
+                "shots": 60.5, "shots_home": 60.5, "shots_away": 60.5,
+                "shots_on_target": 30.5, "shots_on_target_home": 30.5, "shots_on_target_away": 30.5,
+                "fouls": 60.5, "fouls_home": 60.5, "fouls_away": 60.5,
+                "yellow_cards": 20.5, "yellow_cards_home": 20.5, "yellow_cards_away": 20.5,
+                "red_cards": 5.5, "red_cards_home": 5.5, "red_cards_away": 5.5,
             }
             if metric not in maximums or not (0.5 <= handicap <= maximums[metric]):
                 continue
