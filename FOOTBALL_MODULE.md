@@ -6,7 +6,9 @@ El módulo de fútbol utiliza **OpenFootball / football.json**, un archivo públ
 
 La importación añade hasta seis temporadas publicadas de una competición y utiliza IDs estables; repetir la importación actualiza esos registros y no borra el historial de básquet ni los picks. La lista de ligas no es universal y la cobertura varía. El índice de OpenFootball se actualiza diariamente, pero los archivos upstream no tienen garantía de actualización en tiempo real.
 
-La fuente ofrece principalmente **fecha calendario, equipos y marcador final**. En algunos casos no publica hora exacta de inicio, goles por tiempo, alineaciones, xG, lesiones, estadísticas de jugadores, córners, tarjetas ni cuotas. El importador marca la precisión de fecha como `calendar_day_only`, ubica el resultado al final del día y aplica un buffer adicional de 24 horas para reducir el riesgo de fuga temporal. Los datos retroimportados no incluyen marcas históricas completas de publicación.
+OpenFootball aporta principalmente **fecha calendario, equipos y marcador final**. La fuente adicional open-matchday agrega, cuando hay cobertura, **marcadores al descanso, remates, tiros al arco, faltas, córners FT y por mitad, tarjetas y minutos de gol**. Esa cobertura es desigual: el propio proyecto informa alrededor de 20% de partidos con HT, 19% con estadísticas/córners y 8% con minutos de gol; los córners por mitad están disponibles en las diez ligas principales. Un campo vacío significa dato no disponible, nunca cero. <https://github.com/oladeeayo/open-matchday>
+
+El importador conserva esos campos opcionales y deriva goles del segundo tiempo solo cuando HT y FT son válidos (FT−HT). La fecha sigue marcada como `calendar_day_only`, ubicada al final del día con buffer adicional de 24 horas para reducir fuga temporal. Los datos retroimportados no incluyen marcas históricas completas de publicación. open-matchday es para uso personal/no comercial, requiere atribución y conserva los términos de los proveedores originales.
 
 ## Cuotas y calendario
 
@@ -14,7 +16,9 @@ El escáner de picks conserva **OddsPapi únicamente para calendario/cuotas actu
 
 ## Modelo de fútbol
 
-El modelo actual es una distribución Poisson independiente de goles con tasas de ataque/defensa local/visitante, ponderación temporal y regularización. Requiere al menos 80 resultados previos de la competición exacta y 12 partidos anteriores de cada equipo, aplica una ventana histórica de 900 días y exige que los resultados lleven más de 24 horas disponibles antes del inicio estimado.
+El modelo FT de goles es una distribución Poisson independiente con tasas de ataque/defensa local/visitante, ponderación temporal y regularización. Requiere al menos 80 resultados previos de la competición exacta y 12 partidos anteriores de cada equipo, aplica una ventana histórica de 900 días y exige que los resultados lleven más de 24 horas disponibles antes del inicio estimado.
+
+Para estadísticas de conteo y períodos (córners, remates, tiros al arco, faltas, amarillas/rojas, goles del primer/segundo tiempo y córners por mitad) se utiliza un **modelo Poisson de conteos separado**, nunca el promedio de goles FT. Exige al menos 40 partidos de competición con la estadística y 8 observaciones por equipo; si la cobertura no llega, el mercado no es analizable. Cada campo faltante se excluye, nunca se convierte en cero. El modelo es exploratorio y no está calibrado; los mercados raros como tarjetas rojas pueden abstenerse por falta de frecuencia o datos.
 
 El escáner de cuotas puede analizar, siempre que el catálogo de OddsPapi identifique el mercado y las casas publiquen el conjunto completo de precios:
 - Resultado final 1X2 y doble oportunidad 1X / 12 / X2.
@@ -24,8 +28,11 @@ El escáner de cuotas puede analizar, siempre que el catálogo de OddsPapi ident
 - Marcador correcto, solo con marcadores exactos y tres grupos residuales completos.
 - Hándicap europeo de tres resultados con líneas enteras.
 - Empate no válido y hándicap/total asiático con líneas enteras o de medio gol, modelando ganar/devolver/perder. Las selecciones con devolución quedan fuera de X3.
-
-No se aceptan líneas asiáticas de cuarto (.25/.75), ni se infieren mercados de mitades, secuencia de goles, córners, tarjetas, remates o jugadores a partir del marcador final. Esos mercados requieren resultados por tiempo, eventos, estadísticas de partido, alineaciones o distribuciones individuales que las fuentes actuales no entregan.
+- 1X2, doble oportunidad, BTTS, totales .5 y, si están publicados, totales de equipo del primer y segundo tiempo. Se estiman con muestras HT o FT−HT separadas.
+- Totales FT de córners, remates, tiros al arco, faltas, tarjetas amarillas y rojas.
+- Totales de córners de primer y segundo tiempo, solo donde existen esas columnas.
+ 
+No se aceptan líneas asiáticas de cuarto (.25/.75). Permanecen bloqueados HT/FT (resultado combinado entre tiempos), secuencia/tiempo y equipo del primer gol, próximos goles, offsides, penalti, corners por equipo/hándicap, puntos de tarjeta y props de jugadores: requieren datos de eventos ligados al equipo, reglas específicas o minutos/alineaciones y modelos adicionales.
 
 ## Catálogo de mercados
 
