@@ -1372,13 +1372,14 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
    }
    // A short out-of-sample sample cannot be fixed by scanning current fixtures
-   // alone. Fetch the preceding 400-day block for one already modelable ESPN
-   // competition, then re-run calibration over the now 800-day point-in-time set.
-   if(Number(update.teamStatsRows||0)<=0&&Number(report.games_evaluated||0)<100){
+   // alone. Fetch the preceding 400-day block for one ESPN competition, in the
+   // same attempt, whether or not current-fixture top-up added some rows.
+   if(!report.timed_out&&Number(report.games_evaluated||0)<100){
     const backfill=await autoBackfillHistoryForCalibration(report);
     if(Number(backfill.teamStatsRows||0)>0){
-     update=backfill;
-     calibrationSyncSummary=backfill.summary||'Se amplió el historial anterior.';
+     update.teamStatsRows=Number(update.teamStatsRows||0)+Number(backfill.teamStatsRows||0);
+     update.gamesAdded=Number(update.gamesAdded||0)+Number(backfill.gamesAdded||0);
+     calibrationSyncSummary=[calibrationSyncSummary,backfill.summary].filter(Boolean).join(' ');
     }else if(!calibrationSyncSummary){
      calibrationSyncSummary=backfill.summary||'No hay una ampliación histórica automática disponible.';
     }
