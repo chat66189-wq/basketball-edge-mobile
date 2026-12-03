@@ -41,16 +41,70 @@ def _outcome_key(value: Any, family: str) -> str | None:
                 "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
     if family == "double_chance":
         return {"1x": "1x", "12": "12", "x2": "x2", "homedraw": "1x", "homeaway": "12", "drawaway": "x2"}.get(label)
-    if family == "btts":
+    if family in {"btts", "clean_sheet_home", "clean_sheet_away",
+                  "win_to_nil_home", "win_to_nil_away"}:
         return {"yes": "yes", "no": "no"}.get(label)
-    if family == "total":
+    if family in {"total", "team_total_home", "team_total_away", "asian_total"}:
         return {"over": "over", "o": "over", "under": "under", "u": "under"}.get(label)
+    if family == "odd_even":
+        return {"odd": "odd", "even": "even", "oddnumber": "odd", "evennumber": "even"}.get(label)
+    if family in {"draw_no_bet", "asian_handicap"}:
+        return {"1": "home", "home": "home", "participant1": "home", "team1": "home",
+                "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
+    if family == "three_way_handicap":
+        return {"1": "home", "home": "home", "participant1": "home", "team1": "home",
+                "x": "draw", "draw": "draw", "tie": "draw",
+                "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
+    if family == "correct_score":
+        import re
+        score = re.fullmatch(r"(\d+)\s*[:\-]\s*(\d+)", str(value or "").strip())
+        if score:
+            return f"score_{int(score.group(1))}_{int(score.group(2))}"
+        aliases = {
+            "anyotherhomewin": "other_home_win",
+            "otherhomewin": "other_home_win",
+            "anyotherdraw": "other_draw",
+            "otherdraw": "other_draw",
+            "anyotherawaywin": "other_away_win",
+            "otherawaywin": "other_away_win",
+        }
+        return aliases.get(label)
     return None
 
 
 def _family(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
+    try:
+        handicap = float(row.get("handicap"))
+    except (TypeError, ValueError):
+        handicap = 0.0
+
+    if "hometeamtotal" in name or "hometeamgoals" in name or "totalgoalshome" in name:
+        return "team_total_home"
+    if "awayteamtotal" in name or "awayteamgoals" in name or "totalgoalsaway" in name:
+        return "team_total_away"
+    if "cleansheet" in name:
+        if any(token in name for token in ("home", "participant1", "team1")):
+            return "clean_sheet_home"
+        if any(token in name for token in ("away", "participant2", "team2")):
+            return "clean_sheet_away"
+    if "wintonil" in name or "wintosnil" in name:
+        if any(token in name for token in ("home", "participant1", "team1")):
+            return "win_to_nil_home"
+        if any(token in name for token in ("away", "participant2", "team2")):
+            return "win_to_nil_away"
+    if "oddeven" in name or name in {"oddoreven", "totalgoalsparimpar"}:
+        return "odd_even"
+    if "drawnobet" in name:
+        return "draw_no_bet"
+    if "correctscore" in name or "exactscore" in name:
+        return "correct_score"
+    if "europeanhandicap" in name or "threewayhandicap" in name or kind in {"europeanhandicap", "handicap3way"}:
+        return "three_way_handicap"
+    if "asianhandicap" in name or kind in {"asianhandicap", "handicap2way"}:
+        return "asian_handicap"
+
     if kind == "1x2" or name in {"fulltimeresult", "matchresult", "fulltime1x2", "1x2"}:
         return "one_x_two"
     if "doublechance" in name or "doublechance" in kind:
@@ -58,6 +112,8 @@ def _family(row: dict) -> str | None:
     if "bothteamstoscore" in name or name in {"btts", "bothteamsscore"}:
         return "btts"
     if "overunderfulltime" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
+        if abs(handicap % 1.0) < 1e-8:
+            return "asian_total"
         return "total"
     return None
 
@@ -67,6 +123,23 @@ def _catalogue() -> dict[str, dict]:
     if not isinstance(rows, list):
         raise OddsPapiError("OddsPapi devolvió un catálogo de mercados inesperado.")
     result: dict[str, dict] = {}
+    fixed_sides = {
+        "one_x_two": {"home", "draw", "away"},
+        "double_chance": {"1x", "12", "x2"},
+        "btts": {"yes", "no"},
+        "total": {"over", "under"},
+        "team_total_home": {"over", "under"},
+        "team_total_away": {"over", "under"},
+        "clean_sheet_home": {"yes", "no"},
+        "clean_sheet_away": {"yes", "no"},
+        "win_to_nil_home": {"yes", "no"},
+        "win_to_nil_away": {"yes", "no"},
+        "odd_even": {"odd", "even"},
+        "draw_no_bet": {"home", "away"},
+        "asian_total": {"over", "under"},
+        "asian_handicap": {"home", "away"},
+        "three_way_handicap": {"home", "draw", "away"},
+    }
     for row in rows:
         if not isinstance(row, dict) or str(row.get("sportId") or "") != str(SPORT_ID_FOOTBALL):
             continue
@@ -75,54 +148,77 @@ def _catalogue() -> dict[str, dict]:
         family = _family(row)
         if not family:
             continue
-        expected = {
-            "one_x_two": {"home", "draw", "away"},
-            "double_chance": {"1x", "12", "x2"},
-            "btts": {"yes", "no"},
-            "total": {"over", "under"},
-        }[family]
         raw = row.get("outcomes") or []
-        outcomes = {}
+        outcomes: dict[str, str] = {}
         if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict) and item.get("outcomeId") is not None:
-                    side = _outcome_key(item.get("outcomeName"), family)
-                    if side:
-                        outcomes[str(item["outcomeId"])] = side
+            iterable = ((item.get("outcomeId"), item.get("outcomeName"))
+                        for item in raw if isinstance(item, dict))
         elif isinstance(raw, dict):
-            for outcome_id, item in raw.items():
-                label = item.get("outcomeName") if isinstance(item, dict) else item
-                side = _outcome_key(label, family)
-                if side:
-                    outcomes[str(outcome_id)] = side
-        if set(outcomes.values()) != expected:
+            iterable = ((outcome_id, item.get("outcomeName") if isinstance(item, dict) else item)
+                        for outcome_id, item in raw.items())
+        else:
+            continue
+        for outcome_id, outcome_name in iterable:
+            if outcome_id is None:
+                continue
+            side = _outcome_key(outcome_name, family)
+            if side:
+                outcomes[str(outcome_id)] = side
+        if len(outcomes) != len(set(outcomes.values())):
             continue
         try:
             market_length = int(row.get("marketLength") or 0)
         except (TypeError, ValueError):
             continue
-        if market_length != len(expected):
+        if market_length != len(outcomes):
             continue
+        side_keys = set(outcomes.values())
+        if family == "correct_score":
+            exact_scores = {key for key in side_keys if key.startswith("score_")}
+            required_other = {"other_home_win", "other_draw", "other_away_win"}
+            if len(exact_scores) < 4 or not required_other.issubset(side_keys):
+                continue
+        elif side_keys != fixed_sides.get(family):
+            continue
+
         handicap = None
-        if family == "total":
+        if family in {"total", "team_total_home", "team_total_away"}:
             try:
                 handicap = float(row.get("handicap"))
             except (TypeError, ValueError):
                 continue
-            # Totals with an integer or quarter line need a push/Asian settlement
-            # distribution. This v1 adapter only admits half-goal binary settlement.
             if not (0.5 <= handicap <= 8.5) or abs(handicap % 1.0 - 0.5) > 1e-8:
                 continue
+        elif family == "asian_total":
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            if not (0.5 <= handicap <= 8.5) or round(handicap % 1.0, 8) not in {0.0, 0.5}:
+                continue
+        elif family in {"asian_handicap", "three_way_handicap"}:
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            if family == "asian_handicap":
+                if not (-4.0 <= handicap <= 4.0) or round(handicap % 1.0, 8) not in {0.0, 0.5}:
+                    continue
+            elif not (-3.0 <= handicap <= 3.0) or not handicap.is_integer() or handicap == 0:
+                continue
+        else:
+            handicap = None
+
         result[str(row.get("marketId"))] = {
             "market_id": str(row.get("marketId")),
             "family": family,
             "market_name": str(row.get("marketName") or family),
             "handicap": handicap,
             "outcomes": outcomes,
+            "outcome_keys": sorted(side_keys),
             "market_type": str(row.get("marketType") or ""),
         }
     return result
-
 
 def _fixture_competition(fixture: dict) -> str:
     for field in ("tournamentName", "tournamentSlug", "categoryName"):
@@ -187,12 +283,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                     continue
                 prices[side] = price
                 changed[side] = str(player.get("changedAt") or player.get("bookmakerChangedAt") or "")
-            expected = {
-                "one_x_two": {"home", "draw", "away"},
-                "double_chance": {"1x", "12", "x2"},
-                "btts": {"yes", "no"},
-                "total": {"over", "under"},
-            }[family]
+            expected = set(metadata["outcome_keys"])
             if set(prices) != expected:
                 continue
             group = groups.setdefault(key, {})
@@ -214,8 +305,21 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 "double_chance": "Doble oportunidad",
                 "btts": "Ambos equipos marcan",
                 "total": "Total de goles",
+                "team_total_home": "Total de goles del local",
+                "team_total_away": "Total de goles del visitante",
+                "clean_sheet_home": "Local mantiene la portería a cero",
+                "clean_sheet_away": "Visitante mantiene la portería a cero",
+                "win_to_nil_home": "Local gana sin recibir goles",
+                "win_to_nil_away": "Visitante gana sin recibir goles",
+                "odd_even": "Total de goles par/impar",
+                "draw_no_bet": "Empate no válido",
+                "asian_total": "Total asiático de goles",
+                "asian_handicap": "Hándicap asiático",
+                "three_way_handicap": "Hándicap europeo",
+                "correct_score": "Marcador correcto",
             }[family],
             "line": line,
+            "outcome_keys": sorted(set(next((set(catalogue[mid]["outcome_keys"]) for mid in boards.get(bookmaker, {}).get("markets", {}) if str(mid) in catalogue and catalogue[str(mid)]["family"] == family), set()))),
             "bookmakers": bookmakers,
             "source_changed_at": quote_sources.get((family, line), {}),
             "captured_at": captured_at,
