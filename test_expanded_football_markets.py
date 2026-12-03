@@ -49,7 +49,7 @@ class ExpandedFootballProbabilityTests(unittest.TestCase):
             market_probability(MODEL, "win_to_nil_home", "yes"), 0.30
         )
         self.assertAlmostEqual(
-            market_probability(MODEL, "win_to_nil_away", "yes"), 0.0
+            market_probability(MODEL, "win_to_nil_away", "yes"), 0.20
         )
 
     def test_total_goals_odd_even(self):
