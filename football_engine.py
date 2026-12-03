@@ -302,7 +302,7 @@ def market_probability(
             raise ValueError("invalid_total_market")
         value = float(line)
         if abs(value % 1.0 - 0.5) > 1e-8:
-            raise ValueError("half_goal_total_required")
+            raise ValueError("only_half_goal_totals_supported_without_push")
         over = total(lambda hg, ag: hg + ag > value)
         return float(over if selection == "over" else 1.0 - over)
     if market in {"team_total_home", "team_total_away"}:
