@@ -127,10 +127,20 @@ def _selection_label(family: str, side: str, line: float | None, metric: str | N
             "corners_first_half": "córners del primer tiempo",
             "corners_second_half": "córners del segundo tiempo",
             "shots": "remates",
+            "shots_home": "remates del local",
+            "shots_away": "remates del visitante",
             "shots_on_target": "remates al arco",
+            "shots_on_target_home": "remates al arco del local",
+            "shots_on_target_away": "remates al arco del visitante",
             "fouls": "faltas",
+            "fouls_home": "faltas del local",
+            "fouls_away": "faltas del visitante",
             "yellow_cards": "tarjetas amarillas",
+            "yellow_cards_home": "amarillas del local",
+            "yellow_cards_away": "amarillas del visitante",
             "red_cards": "tarjetas rojas",
+            "red_cards_home": "rojas del local",
+            "red_cards_away": "rojas del visitante",
         }
         if metric not in names:
             raise ValueError("unsupported_stat_metric")
@@ -162,10 +172,20 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
         "corners_first_half": ("home_corners_1h", "away_corners_1h"),
         "corners_second_half": ("home_corners_2h", "away_corners_2h"),
         "shots": ("home_shots", "away_shots"),
+        "shots_home": ("home_shots", "away_shots"),
+        "shots_away": ("home_shots", "away_shots"),
         "shots_on_target": ("home_target", "away_target"),
+        "shots_on_target_home": ("home_target", "away_target"),
+        "shots_on_target_away": ("home_target", "away_target"),
         "fouls": ("home_fouls", "away_fouls"),
+        "fouls_home": ("home_fouls", "away_fouls"),
+        "fouls_away": ("home_fouls", "away_fouls"),
         "yellow_cards": ("home_yellow", "away_yellow"),
+        "yellow_cards_home": ("home_yellow", "away_yellow"),
+        "yellow_cards_away": ("home_yellow", "away_yellow"),
         "red_cards": ("home_red", "away_red"),
+        "red_cards_home": ("home_red", "away_red"),
+        "red_cards_away": ("home_red", "away_red"),
     }
     candidates: list[dict] = []
     diagnostics = {
@@ -209,8 +229,13 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "corners": 40.5, "corners_home": 40.5, "corners_away": 40.5,
                     "corners_first_half": 25.5,
                     "corners_second_half": 25.5, "shots": 60.5,
-                    "shots_on_target": 30.5, "fouls": 60.5,
-                    "yellow_cards": 20.5, "red_cards": 5.5,
+                    "shots_home": 60.5, "shots_away": 60.5,
+                    "shots_on_target": 30.5,
+                    "shots_on_target_home": 30.5, "shots_on_target_away": 30.5,
+                    "fouls": 60.5, "fouls_home": 60.5, "fouls_away": 60.5,
+                    "yellow_cards": 20.5, "yellow_cards_home": 20.5,
+                    "yellow_cards_away": 20.5,
+                    "red_cards": 5.5, "red_cards_home": 5.5, "red_cards_away": 5.5,
                 }
                 valid = metric in maximums and 0.5 <= line <= maximums.get(metric, 0.0) and abs(line % 1.0 - 0.5) <= 1e-8
             elif family == "asian_total":
@@ -295,8 +320,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     )
                 model = count_models[count_key]
                 model_family = (
-                    "count_team_home" if metric == "corners_home"
-                    else "count_team_away" if metric == "corners_away"
+                    "count_team_home" if metric and metric.endswith("_home")
+                    else "count_team_away" if metric and metric.endswith("_away")
                     else "count_total"
                 )
             elif period in {"first_half", "second_half"}:
@@ -423,8 +448,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "lambda_away": model["lambda_away"],
                     "expected_total_goals": model.get("expected_total_goals"),
                     "expected_total_stat": (
-                        model["lambda_home"] if metric == "corners_home"
-                        else model["lambda_away"] if metric == "corners_away"
+                        model["lambda_home"] if metric and metric.endswith("_home")
+                        else model["lambda_away"] if metric and metric.endswith("_away")
                         else model["lambda_home"] + model["lambda_away"]
                     ) if family == "stat_total" else None,
                     "model_distribution": model.get("distribution", "independent_poisson_goals"),
