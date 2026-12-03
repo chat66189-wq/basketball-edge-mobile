@@ -345,7 +345,8 @@ def account_status(force_refresh: bool = False) -> dict:
         "request_count": active.get("request_count"),
         "requests_remaining": max(0, int(active.get("request_limit") or 0) - int(active.get("request_count") or 0)),
         "bookmakers_available_in_plan": sorted(bookmakers.keys()) if isinstance(bookmakers, dict) else [],
-        "basketball_included": SPORT_ID_BASKETBALL in (active.get("sport_ids") or []),
+        "basketball_included": any(str(value) == str(SPORT_ID_BASKETBALL) for value in (active.get("sport_ids") or [])),
+        "football_included": any(str(value) == "10" for value in (active.get("sport_ids") or [])),
         "note": "La API Key no se muestra. /account no consume cuota; fixtures, markets y odds sí consumen solicitudes.",
     }
 

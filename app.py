@@ -48,9 +48,9 @@ from scripts.edge_v15.team_model import (  # noqa: E402
 from scripts.edge_v15.market_pricing import price_game_market, ev_per_unit  # noqa: E402
 
 app = FastAPI(
-    title="Basketball Edge Analyst v20 API",
-    description="Adaptador web para el motor de proyección y simulación BEA. Las salidas son exploratorias, no picks validados.",
-    version="20.6.0-exploratory-integrity-diagnostics",
+    title="Basketball & Football Edge Analyst v20 API",
+    description="API de análisis exploratorio de básquet y fútbol. Las probabilidades no se consideran validadas ni garantizan resultados.",
+    version="20.7.0-football-exploratory",
 )
 
 frontend_origin = os.environ.get("FRONTEND_ORIGIN", "https://chat66189-wq.github.io")
@@ -299,6 +299,9 @@ def capabilities():
         "status": "ready",
         "engine_version": "v20 source package with v15 projection and simulation modules",
         "supported_markets": sorted(SUPPORTED_MARKETS),
+        "supported_sports": ["basketball", "football"],
+        "football_supported_markets": ["one_x_two", "btts", "total_half_goal_lines"],
+        "football_validation_status": "EXPLORATORY_NOT_VALIDATED",
         "stateless_requests": True,
         "persistent_server_storage": False,
         "validation_status": "EXPLORATORY_NOT_VALIDATED",
@@ -490,6 +493,119 @@ def sportapi_fixtures(league: str, date: str, limit: int = 80):
         if isinstance(exc, SportAPIError):
             raise HTTPException(status_code=exc.status, detail=str(exc))
         raise HTTPException(status_code=500, detail="sportapi_fixtures_failed")
+
+@app.get("/api/football/provider/status")
+def football_provider_status():
+    try:
+        from football_provider_api import status
+        return status()
+    except Exception as exc:
+        from football_provider_api import FootballProviderError
+        if isinstance(exc, FootballProviderError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_provider_status_failed") from exc
+
+
+@app.get("/api/football/leagues")
+def football_leagues(season: str, search: str | None = None):
+    try:
+        from football_provider_api import leagues
+        return leagues(season, search)
+    except Exception as exc:
+        from football_provider_api import FootballProviderError
+        if isinstance(exc, FootballProviderError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_leagues_failed") from exc
+
+
+@app.get("/api/football/sync")
+def football_sync(
+    league: int,
+    season: int,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    limit: int = 500,
+):
+    try:
+        from football_provider_api import sync
+        return sync(league, season, start_date, end_date, limit)
+    except Exception as exc:
+        from football_provider_api import FootballProviderError
+        if isinstance(exc, FootballProviderError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_history_sync_failed") from exc
+
+
+@app.post("/api/football/recommend")
+async def football_recommend(request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("request_body_must_be_object")
+        start_time = _aware_datetime(payload.get("window_start"), "window_start")
+        end_time = _aware_datetime(payload.get("window_end"), "window_end")
+        if end_time <= start_time:
+            raise ValueError("window_end_must_be_after_window_start")
+        if end_time - start_time > timedelta(days=7):
+            raise ValueError("football_window_maximum_is_7_days")
+        target_odds = _number(payload.get("target_odds"), "target_odds", 1.01)
+        matches = payload.get("matches")
+        if not isinstance(matches, list):
+            raise ValueError("football_matches_must_be_an_array")
+        if not matches or len(matches) > 15000:
+            raise ValueError("football_history_rows_must_be_between_1_and_15000")
+        if not all(isinstance(row, dict) for row in matches):
+            raise ValueError("football_match_rows_must_be_objects")
+        from football_recommend import recommend_football_parlay
+        return await run_in_threadpool(
+            recommend_football_parlay,
+            matches=matches,
+            window_start=start_time,
+            window_end=end_time,
+            target_odds=target_odds,
+        )
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        from oddspapi_provider import OddsPapiError
+        if isinstance(exc, OddsPapiError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=500,
+            detail=f"football_recommendation_failed:{type(exc).__name__}",
+        ) from exc
+
+
+@app.post("/api/football/backtest")
+async def football_backtest(request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("request_body_must_be_object")
+        matches = payload.get("matches")
+        if not isinstance(matches, list) or not matches or len(matches) > 15000:
+            raise ValueError("football_history_rows_must_be_between_1_and_15000")
+        if not all(isinstance(row, dict) for row in matches):
+            raise ValueError("football_match_rows_must_be_objects")
+        max_forecasts = int(payload.get("max_forecasts", 200))
+        from football_backtest import run_football_backtest
+        return await run_in_threadpool(
+            run_football_backtest,
+            matches,
+            max_forecasts=max_forecasts,
+        )
+    except HTTPException:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"football_backtest_failed:{type(exc).__name__}",
+        ) from exc
+
 
 @app.get("/api/espn/status")
 def espn_status():

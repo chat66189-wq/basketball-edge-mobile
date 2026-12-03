@@ -1,0 +1,375 @@
+"""Football X3 recommendation service.
+
+The probabilities are exploratory Poisson model outputs. Eligibility additionally
+requires exact full-time market mapping, independent bookmaker consensus, fresh
+captured prices, positive model-vs-market edge and positive expected value.
+"""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timedelta, timezone
+from statistics import median
+from typing import Any, Mapping, Sequence
+
+from football_engine import (
+    MIN_LEAGUE_HISTORY,
+    MIN_TEAM_HISTORY,
+    de_vig_probabilities,
+    fit_goal_model,
+    market_probability,
+    median_absolute_deviation,
+)
+from parlay_optimizer import best_automatic_parlay
+
+
+SUPPORTED_MARKETS = {"one_x_two", "btts", "total"}
+MAX_MARKET_DISPERSION_PP = 4.0
+MAX_QUOTE_AGE_SECONDS = 15 * 60
+PROBABILITY_HAIRCUT = 0.03
+MAX_FIXTURES_TO_ANALYSE = 120
+
+
+def _time(value: Any) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("fixture_start_time_missing")
+    parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError("fixture_start_time_requires_timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _finite_price(value: Any) -> float | None:
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    return price if math.isfinite(price) and 1.0001 < price < 1000 else None
+
+
+def _brand_key(value: str) -> str:
+    # Mirror the provider's alias handling for the bet365 family.
+    key = "".join(ch for ch in str(value).casefold() if ch.isalnum())
+    return "bet365" if key.startswith("bet365") else key
+
+
+def _market_sides(family: str) -> tuple[str, ...]:
+    return {
+        "one_x_two": ("home", "draw", "away"),
+        "btts": ("yes", "no"),
+        "total": ("over", "under"),
+    }[family]
+
+
+def _selection_label(family: str, side: str, line: float | None) -> tuple[str, str]:
+    if family == "one_x_two":
+        return "Resultado final 1X2", {"home": "Local", "draw": "Empate", "away": "Visitante"}[side]
+    if family == "btts":
+        return "Ambos equipos marcan", {"yes": "Sí", "no": "No"}[side]
+    return "Total de goles", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
+
+
+def _competition_labels(matches: Sequence[Mapping[str, Any]]) -> list[str]:
+    return sorted({
+        str(row.get("competition") or "").strip()
+        for row in matches
+        if isinstance(row, Mapping) and str(row.get("competition") or "").strip()
+    })
+
+
+def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple[list[dict], dict]:
+    kickoff = _time(fixture.get("start_time"))
+    competition = str(fixture.get("competition") or "").strip()
+    home = str(fixture.get("home_team") or "").strip()
+    away = str(fixture.get("away_team") or "").strip()
+    event_id = str(fixture.get("event_id") or "").strip()
+    if not all((competition, home, away, event_id)) or home.casefold() == away.casefold():
+        raise ValueError("fixture_fields_missing_or_conflicting")
+    model = fit_goal_model(
+        history,
+        competition=competition,
+        home_team=home,
+        away_team=away,
+        as_of=kickoff,
+        minimum_team_history=MIN_TEAM_HISTORY,
+        minimum_league_history=MIN_LEAGUE_HISTORY,
+    )
+    candidates: list[dict] = []
+    diagnostics = {
+        "groups_seen": 0,
+        "groups_with_consensus": 0,
+        "model_edge_not_positive": 0,
+        "expected_value_not_positive": 0,
+        "dispersion_over_4pp": 0,
+        "unsupported_market": 0,
+        "invalid_prices": 0,
+    }
+
+    for market in fixture.get("markets") or []:
+        if not isinstance(market, dict):
+            continue
+        family = str(market.get("market") or "")
+        if family not in SUPPORTED_MARKETS:
+            diagnostics["unsupported_market"] += 1
+            continue
+        line = market.get("line")
+        if family == "total":
+            try:
+                line = float(line)
+            except (TypeError, ValueError):
+                diagnostics["unsupported_market"] += 1
+                continue
+            if not (0.5 <= line <= 8.5) or abs(line % 1.0 - 0.5) > 1e-8:
+                diagnostics["unsupported_market"] += 1
+                continue
+        else:
+            line = None
+        diagnostics["groups_seen"] += 1
+
+        fair_by_book: dict[str, dict[str, float]] = {}
+        raw_by_book: dict[str, dict[str, float]] = {}
+        display_book_by_identity: dict[str, str] = {}
+        for bookmaker, raw_prices in (market.get("bookmakers") or {}).items():
+            if not isinstance(raw_prices, dict):
+                continue
+            prices = {side: _finite_price(raw_prices.get(side)) for side in _market_sides(family)}
+            if any(value is None for value in prices.values()):
+                diagnostics["invalid_prices"] += 1
+                continue
+            identity = _brand_key(str(bookmaker))
+            if not identity:
+                continue
+            try:
+                fair = de_vig_probabilities(prices)  # type: ignore[arg-type]
+            except ValueError:
+                diagnostics["invalid_prices"] += 1
+                continue
+            # Same brand under multiple regional aliases is one independent operator.
+            if identity not in fair_by_book:
+                fair_by_book[identity] = fair
+                raw_by_book[identity] = prices  # type: ignore[assignment]
+                display_book_by_identity[identity] = str(bookmaker)
+
+        if len(fair_by_book) < 2:
+            continue
+        diagnostics["groups_with_consensus"] += 1
+
+        sides = _market_sides(family)
+        consensus = {side: median([fair[side] for fair in fair_by_book.values()]) for side in sides}
+        ranges_pp = {
+            side: (max(fair[side] for fair in fair_by_book.values()) -
+                   min(fair[side] for fair in fair_by_book.values())) * 100.0
+            for side in sides
+        }
+        market_dispersion = max(ranges_pp.values())
+        if market_dispersion > MAX_MARKET_DISPERSION_PP:
+            diagnostics["dispersion_over_4pp"] += 1
+            continue
+
+        model_prices = {}
+        try:
+            for side in sides:
+                model_prices[side] = market_probability(model, family, side, line)
+        except ValueError:
+            diagnostics["unsupported_market"] += 1
+            continue
+
+        for side in sides:
+            raw_probability = float(model_prices[side])
+            conservative_probability = max(0.001, min(0.999, raw_probability - PROBABILITY_HAIRCUT))
+            market_probability_no_vig = float(consensus[side])
+            edge = conservative_probability - market_probability_no_vig
+            if edge <= 0.0:
+                diagnostics["model_edge_not_positive"] += 1
+                continue
+            for bookmaker, fair in fair_by_book.items():
+                # A quote is eligible only if the same exact market has a price
+                # at the selected bookmaker and at least two independent peers.
+                raw_price = raw_by_book[bookmaker].get(side)
+                if raw_price is None:
+                    continue
+                expected_value = conservative_probability * raw_price - 1.0
+                if expected_value <= 0.0:
+                    diagnostics["expected_value_not_positive"] += 1
+                    continue
+                label, selection = _selection_label(family, side, line)
+                captured = str(market.get("captured_at") or fixture.get("captured_at") or "")
+                try:
+                    captured_at = _time(captured)
+                except ValueError:
+                    diagnostics["invalid_prices"] += 1
+                    continue
+                quote_age = (now - captured_at).total_seconds()
+                if quote_age < -300 or quote_age > MAX_QUOTE_AGE_SECONDS:
+                    diagnostics["invalid_prices"] += 1
+                    continue
+                candidates.append({
+                    "event_id": event_id,
+                    "game": f"{home} vs {away}",
+                    "competition": competition,
+                    "season": str(fixture.get("season_id") or ""),
+                    "start_time": fixture.get("start_time"),
+                    "market": family,
+                    "market_label": label,
+                    "side": side,
+                    "line": line,
+                    "selection": selection,
+                    "bookmaker": display_book_by_identity.get(bookmaker, bookmaker),
+                    "odds": raw_price,
+                    "probability": conservative_probability,
+                    "raw_model_probability": raw_probability,
+                    "market_probability": market_probability_no_vig,
+                    "market_consensus_bookmakers": len(fair_by_book),
+                    "market_probability_range_pp": ranges_pp[side],
+                    "market_dispersion_max_pp": market_dispersion,
+                    "edge_percentage_points": edge * 100.0,
+                    "expected_value_per_unit": expected_value,
+                    "quote_age_max_seconds": quote_age,
+                    "push_probability": 0.0,
+                    "passes_data_quality_filters": True,
+                    "passes_strict_filters": True,  # compatibility with older pick renderer
+                    "selection_mode": "exploratory",
+                    "validation_status": "EXPLORATORY_NOT_VALIDATED",
+                    "probability_is_calibrated": False,
+                    "home_history_games": model["home_history"],
+                    "away_history_games": model["away_history"],
+                    "historical_games_used": model["historical_matches"],
+                    "lambda_home": model["lambda_home"],
+                    "lambda_away": model["lambda_away"],
+                    "expected_total_goals": model["expected_total_goals"],
+                    "simulation_count": 0,
+                    "odds_captured_at": captured,
+                    "score": conservative_probability * 0.5 + edge * 0.3 + min(expected_value, 0.5) * 0.2,
+                    "joint_probability_note": "Not applicable to an individual selection.",
+                })
+    return candidates, diagnostics
+
+
+def recommend_football_parlay(
+    *,
+    matches: list[dict],
+    window_start: datetime,
+    window_end: datetime,
+    target_odds: float,
+    now: datetime | None = None,
+) -> dict:
+    if not matches:
+        raise ValueError("football_history_required")
+    if len(matches) > 15000:
+        raise ValueError("too_many_football_history_rows")
+    if window_end <= window_start or window_end - window_start > timedelta(days=7):
+        raise ValueError("football_window_must_be_between_0_and_7_days")
+    if not math.isfinite(target_odds) or not 1.01 <= target_odds <= 100.0:
+        raise ValueError("target_odds_must_be_between_1_01_and_100")
+    current = now
+    competitions = _competition_labels(matches)
+    if not competitions:
+        raise ValueError("football_history_competition_missing")
+
+    from football_odds_provider import _competition_match, _key, games as fetch_football_odds
+    feed = fetch_football_odds(window_start, window_end, competitions)
+    # Provider capture timestamps are created after the request batch, so only
+    # measure quote age against a clock sampled after receiving the batch.
+    if current is None:
+        current = datetime.now(timezone.utc)
+    fixtures = []
+    for fixture in feed.get("games") or []:
+        try:
+            kickoff = _time(fixture.get("start_time"))
+        except ValueError:
+            continue
+        if window_start <= kickoff <= window_end:
+            fixtures.append(fixture)
+    fixtures.sort(key=lambda row: str(row.get("start_time") or ""))
+    fixtures = fixtures[:MAX_FIXTURES_TO_ANALYSE]
+
+    all_candidates: list[dict] = []
+    skipped: dict[str, int] = {}
+    per_fixture_diagnostics: dict[str, int] = {}
+    analysed = 0
+    history_by_comp: dict[str, list[dict]] = {}
+    original_competition_labels: dict[str, str] = {}
+    for row in matches:
+        label = str(row.get("competition") or "").strip()
+        key = _key(label)
+        if not key:
+            continue
+        history_by_comp.setdefault(key, []).append(row)
+        original_competition_labels[key] = label
+
+    for fixture in fixtures:
+        fixture_competition = str(fixture.get("competition") or "").strip()
+        matching_key = next((
+            key for key in history_by_comp
+            if _competition_match(fixture_competition, {key})
+        ), None)
+        history = history_by_comp.get(matching_key) if matching_key else None
+        if not history:
+            skipped["no_exact_history_for_competition"] = skipped.get("no_exact_history_for_competition", 0) + 1
+            continue
+        try:
+            candidates, diagnostics = _analyse_fixture(fixture, history, current)
+            analysed += 1
+            all_candidates.extend(candidates)
+            for key, value in diagnostics.items():
+                per_fixture_diagnostics[key] = per_fixture_diagnostics.get(key, 0) + int(value)
+        except ValueError as exc:
+            key = str(exc).split(":")[0]
+            skipped[key] = skipped.get(key, 0) + 1
+
+    candidates = [
+        item for item in all_candidates
+        if item.get("passes_data_quality_filters")
+    ]
+    by_event = {str(item.get("event_id")) for item in candidates if item.get("event_id")}
+    top_picks = sorted(
+        candidates,
+        key=lambda item: (
+            float(item.get("probability") or 0),
+            float(item.get("edge_percentage_points") or 0),
+            float(item.get("expected_value_per_unit") or 0),
+        ),
+        reverse=True,
+    )[:12]
+    best_parlay, search = best_automatic_parlay(candidates, target_odds, required_legs=3)
+    warnings = [
+        "Modelo propio de goles Poisson ataque/defensa, con ponderación temporal y regularización; no utiliza porcentajes predictivos de terceros.",
+        "MODO EXPLORATORIO: no hay validación walk-forward por liga/mercado integrada todavía. Las probabilidades no están calibradas ni garantizan resultados.",
+        "La probabilidad conjunta de la X3 se aproxima multiplicando las probabilidades marginales de tres partidos diferentes; no es un modelo de dependencia entre partidos.",
+        "La cobertura depende del historial de cada competición, la suscripción de API-Football y los mercados/casas de OddsPapi disponibles.",
+        "Los mercados admitidos en esta primera versión son 1X2, ambos equipos marcan y total de goles con línea .5. No se fuerzan líneas enteras/asiáticas, handicaps, córners, tarjetas ni props.",
+    ]
+    if feed.get("provider_warning"):
+        warnings.append(str(feed["provider_warning"]))
+    return {
+        "status": "BEST_AVAILABLE_X3" if best_parlay else "NO_BEST_AVAILABLE_X3",
+        "sport": "football",
+        "provider": "OddsPapi",
+        "model_validation_status": "EXPLORATORY_NOT_VALIDATED",
+        "calibration_gate_ready": False,
+        "matches_in_window": int(feed.get("count") or 0),
+        "matches_matching_imported_competitions": int(feed.get("matching_fixture_count") or 0),
+        "matches_with_odds_loaded": int(feed.get("matches_with_odds") or len(fixtures)),
+        "matches_analysed": analysed,
+        "eligible_market_selections": len(candidates),
+        "eligible_games_with_candidates": len(by_event),
+        "minimum_history_games": MIN_TEAM_HISTORY,
+        "minimum_league_history": MIN_LEAGUE_HISTORY,
+        "bookmakers_requested": feed.get("bookmakers_requested") or [],
+        "odds_requests_made": feed.get("odds_requests_made"),
+        "quota_remaining_before_scan": feed.get("quota_remaining_before_scan"),
+        "quota_remaining_after_scan": feed.get("quota_remaining_after_scan"),
+        "tournaments_queried": feed.get("tournaments_queried") or [],
+        "filter_diagnostics": per_fixture_diagnostics,
+        "skipped": skipped,
+        "top_picks": top_picks,
+        "best_parlay": best_parlay,
+        "parlay_search": search,
+        "target_odds": target_odds,
+        "target_odds_band": {"minimum": target_odds * 0.95, "maximum": target_odds * 1.05, "tolerance_percent": 5},
+        "local_games_count": len(matches),
+        "competitions_with_history": competitions,
+        "warnings": warnings,
+        "provider_warning": feed.get("provider_warning") or "",
+        "odds_scan_method": "odds-by-tournaments",
+        "captured_at": current.isoformat(),
+    }

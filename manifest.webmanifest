@@ -1,7 +1,7 @@
 {
-  "name": "Basketball Edge Analyst v20",
+  "name": "Basketball & Football Edge Analyst v20",
   "short_name": "Basketball Edge",
-  "description": "Interfaz móvil conectada al motor Python para simulaciones exploratorias.",
+  "description": "Panel móvil de análisis exploratorio de básquet y fútbol.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

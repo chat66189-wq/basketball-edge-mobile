@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101827">
   <meta name="description" content="Interfaz local para organizar datos y registrar picks de Basketball Edge Analyst v20.">
   <link rel="manifest" href="manifest.webmanifest">
-  <title>Basketball Edge Analyst v20</title>
+  <title>Basketball &amp; Football Edge Analyst v20</title>
   <style>
     :root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--panel2:#18263d;--line:#2b3a52;--text:#edf3fb;--muted:#a9b7ca;--accent:#64a8ff;--good:#4fd1a1;--warn:#f4c76b;--bad:#ff8585}
     *{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#101a2c 0,#0b1220 300px);color:var(--text);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 14px calc(24px + env(safe-area-inset-bottom));}
@@ -22,9 +22,9 @@
 </head>
 <body>
 <div class="wrap">
-  <header class="top"><div class="eyebrow">Interfaz local · v20</div><h1>Basketball Edge Analyst</h1><div class="sub">Panel móvil para importar datos, ejecutar simulaciones exploratorias y llevar registros.</div></header>
+  <header class="top"><div class="eyebrow">Interfaz local · v20</div><h1>Basketball &amp; Football Edge Analyst</h1><div class="sub">Análisis estadístico independiente de básquet y fútbol, con combinadas exploratorias.</div></header>
   <nav aria-label="Secciones">
-    <button class="active" data-tab="inicio">Inicio</button><button data-tab="datos">Datos CSV</button><button data-tab="picks">Picks</button><button data-tab="modelos">Modelos</button><button data-tab="respaldo">Respaldo</button>
+    <button class="active" data-tab="inicio">Inicio</button><button data-tab="datos">Datos CSV</button><button data-tab="picks">Picks</button><button data-tab="futbol">Fútbol</button><button data-tab="modelos">Modelos</button><button data-tab="respaldo">Respaldo</button>
   </nav>
   <main>
     <section id="tab-inicio">
@@ -39,7 +39,7 @@
 
     <section id="tab-datos" class="hidden">
       <div class="panel"><h2>Importar datos CSV</h2><p class="muted">Elegí el tipo de archivo y cargá un CSV con los encabezados exactos de la plantilla.</p>
-        <label for="dataset-type">Tipo de datos</label><select id="dataset-type"><option value="fixtures">Próximos partidos (fixtures)</option><option value="games">Partidos (games)</option><option value="team_stats">Estadísticas de equipos (team_stats)</option><option value="player_stats">Estadísticas de jugadores (player_stats)</option><option value="odds">Cuotas (odds)</option></select>
+        <label for="dataset-type">Tipo de datos</label><select id="dataset-type"><option value="fixtures">Próximos partidos (fixtures)</option><option value="games">Partidos (games)</option><option value="team_stats">Estadísticas de equipos (team_stats)</option><option value="player_stats">Estadísticas de jugadores (player_stats)</option><option value="odds">Cuotas (odds)</option><option value="football_games">Partidos de fútbol (football_games)</option></select>
         <div class="actions"><button class="action secondary" id="download-template">Descargar plantilla CSV</button></div>
         <label for="csv-file">Archivo CSV</label><input id="csv-file" type="file" accept=".csv,text/csv">
         <div class="actions"><button class="action" id="import-csv">Importar CSV</button></div><div id="import-message" class="fileline" aria-live="polite"></div>
@@ -63,6 +63,44 @@
         <div class="actions"><button class="action" type="submit">Guardar pick</button></div>
       </form></div>
       <div class="panel"><div class="row"><h2>Historial de picks</h2><span class="pill" id="pick-list-count">0</span></div><div id="pick-list" class="empty">Todavía no hay picks registrados.</div></div>
+    </section>
+
+    <section id="tab-futbol" class="hidden">
+      <div class="panel">
+        <div class="row"><h2>Fútbol · modelo propio</h2><span class="pill">EXPLORATORIO</span></div>
+        <p class="small">Esta sección es independiente del motor de básquet. Modela goles con una distribución Poisson de ataque/defensa, ponderación temporal y regularización. No copia probabilidades pronosticadas de otras webs.</p>
+        <p class="notice">La clave de API-Sports de básquet no garantiza acceso a Football API. Se comprobará el acceso real antes de descargar datos. Los resultados importados hoy se etiquetan como históricos retrocargados y no prueban por sí solos la disponibilidad puntual de cada estadística en el pasado.</p>
+        <div id="football-provider-status" class="fileline" aria-live="polite">Proveedor de fútbol sin comprobar.</div>
+        <div class="actions"><button class="action secondary" type="button" id="football-provider-check">Comprobar API-Football</button></div>
+      </div>
+      <div class="panel">
+        <h3>Importar historial de fútbol</h3>
+        <p class="small">Buscá una liga y temporada, y guardá resultados finalizados en este iPhone. Para alcanzar la muestra mínima, podés importar varias temporadas de la misma competición; el modelo las mantiene separadas de otras ligas.</p>
+        <div class="grid">
+          <div><label for="football-season">Año inicial de temporada</label><input id="football-season" type="number" min="1900" max="2100" step="1" value="2026"></div>
+          <div><label for="football-league-search">Buscar liga</label><input id="football-league-search" placeholder="Premier League, La Liga…"></div>
+        </div>
+        <div class="actions"><button class="action secondary" type="button" id="football-find-leagues">Buscar competiciones</button></div>
+        <label for="football-league">Competición</label><select id="football-league"><option value="">Primero buscá competiciones</option></select>
+        <label for="football-history-limit">Máximo de partidos a importar</label><select id="football-history-limit"><option value="100">100</option><option value="250">250</option><option value="500" selected>500</option></select>
+        <div class="actions"><button class="action" type="button" id="football-import-history">Importar resultados finalizados</button></div>
+        <div id="football-import-message" class="fileline" aria-live="polite"></div>
+        <div id="football-history-summary" class="fileline" aria-live="polite">Todavía no se calculó el historial local de fútbol.</div>
+      </div>
+      <div class="panel">
+        <h3>Buscar picks y combinada automática X3</h3>
+        <p class="small">Consulta el calendario y las cuotas de OddsPapi, compara solo ligas con historial local suficiente y busca tres partidos distintos, en la misma casa, con cuota combinada dentro de ±5% del objetivo.</p>
+        <div class="grid">
+          <div><label for="football-start">Desde (hora local)</label><input id="football-start" type="datetime-local" required></div>
+          <div><label for="football-end">Hasta (hora local)</label><input id="football-end" type="datetime-local" required></div>
+        </div>
+        <label for="football-target">Cuota total objetivo</label><input id="football-target" type="number" min="1.01" max="100" step="0.01" value="4.00" required>
+        <p class="small"><strong>Mercados de esta versión:</strong> 1X2, ambos equipos marcan y total de goles con línea .5. Se excluyen líneas asiáticas con devolución, hándicaps, córners, tarjetas y props porque todavía no cuentan con sus propios modelos de distribución y liquidación.</p>
+        <div class="actions"><button class="action" id="football-build-parlay" type="button">Buscar mejores picks y X3 de fútbol</button><button class="action secondary" id="football-run-backtest" type="button">Medir acierto histórico del modelo</button></div>
+        <div id="football-message" class="fileline" aria-live="polite"></div>
+        <div id="football-backtest-result"></div>
+        <div id="football-result"></div>
+      </div>
     </section>
 
     <section id="tab-modelos" class="hidden">
@@ -188,7 +226,7 @@
       <div class="panel"><h2>Almacenamiento y privacidad</h2><p class="small">Los datos se guardan localmente en el navegador de este dispositivo mediante IndexedDB. No se sincronizan automáticamente con iCloud ni con otros dispositivos. Borrar datos del sitio o del navegador puede eliminarlos. Exportá respaldos periódicos. No subas información sensible a un repositorio público.</p></div>
     </section>
   </main>
-  <footer>Basketball Edge Analyst v20 · Interfaz complementaria no oficial del motor estadístico</footer>
+  <footer>Basketball &amp; Football Edge Analyst v20 · Interfaz complementaria no oficial de los motores estadísticos</footer>
 </div>
 <script>
 'use strict';
@@ -198,7 +236,8 @@ const HEADERS={
  games:['event_id','competition','season','event_time','home_team','away_team','status','home_score','away_score'],
  team_stats:['event_id','team','possessions','points','fga','fgm','fg3a','fg3m','fta','ftm','oreb','dreb','tov'],
  player_stats:['event_id','player_id','team','minutes','points','rebounds','assists','steals','blocks','turnovers','fga','fgm','fg3a','fg3m','fta','ftm'],
- odds:['event_id','market_scope','operator','selection','line','decimal_odds','captured_at','rules']
+ odds:['event_id','market_scope','operator','selection','line','decimal_odds','captured_at','rules'],
+ football_games:['event_id','competition','season','date','home_team','away_team','home_goals','away_goals','status','provider','retrieved_at','capture_mode']
 };
 let db;
 let bookmakerFixtureCache=[];
@@ -1584,6 +1623,276 @@ const lineWrap=document.getElementById('analysis-line-wrap');
 function updateMarketControls(){const market=marketSelect.value;const options=(market==='moneyline'||market==='spread')?[['home','Local'],['away','Visitante']]:[['over','Más'],['under','Menos']];sideSelect.innerHTML=options.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');lineWrap.classList.toggle('hidden',market==='moneyline');}
 marketSelect.addEventListener('change',updateMarketControls);updateMarketControls();
 function localDateTimeValue(date){const d=new Date(date.getTime()-date.getTimezoneOffset()*60000);return d.toISOString().slice(0,16);}
+
+// ---------------------------------------------------------------------------
+// Football module: isolated history, provider connection, Poisson model and X3.
+// ---------------------------------------------------------------------------
+const footballProviderStatus=document.getElementById('football-provider-status');
+const footballImportMessage=document.getElementById('football-import-message');
+const footballMessage=document.getElementById('football-message');
+const footballResult=document.getElementById('football-result');
+let lastFootballRecommendation=null;
+
+document.getElementById('football-start').value=localDateTimeValue(new Date());
+document.getElementById('football-end').value=localDateTimeValue(new Date(Date.now()+24*60*60*1000));
+
+async function footballRequest(path,options={}){
+ const base=apiBase();
+ const response=await fetchWithNetworkRetry(base+path,{cache:'no-store',...options});
+ let data;
+ try{data=await response.json();}catch(_){throw new Error('El servidor de fútbol devolvió una respuesta inválida.');}
+ if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
+ return data;
+}
+
+async function renderFootballHistorySummary(){
+ const box=document.getElementById('football-history-summary');
+ if(!box)return;
+ try{
+  const records=await allRecords();
+  const matches=records.filter(r=>r.kind==='dataset'&&r.type==='football_games').map(r=>r.data||{});
+  const byComp=new Map();
+  for(const row of matches){
+   const name=String(row.competition||'Sin competición');
+   if(!byComp.has(name))byComp.set(name,{matches:0,teams:new Set(),seasons:new Set()});
+   const item=byComp.get(name);
+   item.matches++;
+   if(row.home_team)item.teams.add(String(row.home_team));
+   if(row.away_team)item.teams.add(String(row.away_team));
+   if(row.season)item.seasons.add(String(row.season));
+  }
+  if(!matches.length){
+   box.textContent='Historial local de fútbol: 0 partidos. Buscá una liga e importá resultados finalizados.';
+   return;
+  }
+  box.innerHTML='<p><strong>'+matches.length+'</strong> partidos de fútbol guardados en este iPhone · <strong>'+byComp.size+'</strong> competiciones.</p>'+
+   [...byComp.entries()].sort((a,b)=>b[1].matches-a[1].matches).map(([name,item])=>
+    '<p>'+safe(name)+': '+item.matches+' partidos · '+item.teams.size+' equipos · temporadas '+safe([...item.seasons].sort().join(', ')||'no indicadas')+'</p>'
+   ).join('');
+ }catch(error){box.textContent='No se pudo revisar el historial de fútbol: '+error.message;}
+}
+
+document.querySelector('nav button[data-tab="futbol"]').addEventListener('click',()=>{
+ renderFootballHistorySummary();
+});
+
+document.getElementById('football-run-backtest').addEventListener('click',async()=>{
+ const button=document.getElementById('football-run-backtest');
+ const output=document.getElementById('football-backtest-result');
+ if(button.disabled)return;
+ output.innerHTML='';
+ button.disabled=true;
+ button.textContent='Midiendo acierto…';
+ try{
+  const records=await allRecords();
+  const matches=records.filter(r=>r.kind==='dataset'&&r.type==='football_games').map(r=>r.data||{});
+  if(!matches.length)throw new Error('Primero importá historial de fútbol.');
+  output.textContent='Ejecutando pronósticos cronológicos sobre partidos ya finalizados. Los partidos se evalúan solo cuando hay 80 resultados previos en su competición y 12 previos por equipo.';
+  const data=await footballRequest('/api/football/backtest',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({matches,max_forecasts:200})
+  });
+  const labels={one_x_two:'Resultado 1X2',btts:'Ambos equipos marcan',over_2_5:'Más/Menos de 2,5 goles'};
+  const rows=Object.entries(data.markets||{}).map(([key,item])=>
+   '<tr><td>'+safe(labels[key]||key)+'</td><td>'+Number(item.evaluated||0)+'</td><td>'+(item.accuracy==null?'—':pct(item.accuracy))+'</td><td>'+(item.brier_score==null?'—':Number(item.brier_score).toFixed(3))+'</td><td>'+(item.baseline_brier_score==null?'—':Number(item.baseline_brier_score).toFixed(3))+'</td><td>'+(item.beats_baseline?'Sí':'No')+'</td></tr>'
+  ).join('');
+  const leagues=Object.entries(data.by_competition||{}).map(([name,items])=>
+   '<p>'+safe(name)+' · 1X2: '+Number(items.one_x_two?.evaluated||0)+' partidos · acierto '+(items.one_x_two?.accuracy==null?'—':pct(items.one_x_two.accuracy))+' · Brier '+(items.one_x_two?.brier_score==null?'—':Number(items.one_x_two.brier_score).toFixed(3))+'</p>'
+  ).join('');
+  const skipped=data.skipped&&Object.keys(data.skipped).length?
+   '<p class="small">Omitidos: '+Object.entries(data.skipped).map(([key,value])=>safe(key)+' ('+Number(value)+')').join(' · ')+'</p>':'';
+  output.innerHTML='<div class="panel"><h3>Backtest cronológico de fútbol</h3>'+
+   '<p>Partidos considerados: '+Number(data.matches_considered||0)+' · La evaluación solo usa los que tenían historial suficiente antes de cada encuentro.</p>'+
+   '<table style="width:100%;border-collapse:collapse"><thead><tr><th>Mercado</th><th>Evaluados</th><th>Acierto</th><th>Brier modelo</th><th>Brier baseline</th><th>Mejora</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+   '<p class="notice"><strong>Estado: diagnóstico, no calibración aprobada.</strong> El proveedor retrocarga resultados hoy; no aporta evidencia completa de cuándo se publicó cada dato histórico. No se habilitan picks validados automáticamente.</p>'+
+   (leagues?'<h3>Por competición</h3>'+leagues:'')+skipped+
+   '<ul>'+(data.notes||[]).map(note=>'<li class="small">'+safe(note)+'</li>').join('')+'</ul></div>';
+ }catch(error){
+  output.textContent='No se pudo ejecutar el backtest de fútbol: '+error.message;
+ }finally{
+  button.disabled=false;
+  button.textContent='Medir acierto histórico del modelo';
+ }
+});
+
+
+document.getElementById('football-provider-check').addEventListener('click',async()=>{
+ footballProviderStatus.textContent='Comprobando suscripción a Football API…';
+ try{
+  const data=await footballRequest('/api/football/provider/status');
+  const quota=data.quota||{};
+  const remaining=quota.daily_remaining==null?'saldo no informado':quota.daily_remaining+' solicitudes diarias restantes';
+  if(!data.connected){
+   footballProviderStatus.textContent=data.message||'No hay una clave de Football API configurada en Render.';
+  }else{
+   footballProviderStatus.textContent='API-Football conectada · '+(data.subscription_active?'suscripción activa':'clave aceptada; acceso a fútbol pendiente de verificar')+
+    ' · '+remaining+'. La disponibilidad real de ligas y temporadas se verifica al consultarlas.';
+  }
+ }catch(error){
+  footballProviderStatus.textContent='API-Football no disponible: '+error.message+
+   ' Revisá en Render API_FOOTBALL_KEY o APISPORTS_KEY y que la suscripción incluya Football API.';
+ }
+});
+
+document.getElementById('football-find-leagues').addEventListener('click',async()=>{
+ const select=document.getElementById('football-league');
+ try{
+  const season=String(document.getElementById('football-season').value||'').trim();
+  if(!/^\d{4}$/.test(season))throw new Error('La temporada debe ser un año de cuatro cifras, por ejemplo 2026.');
+  footballImportMessage.textContent='Buscando ligas de fútbol para la temporada '+season+'…';
+  const search=document.getElementById('football-league-search').value.trim();
+  const params=new URLSearchParams({season,...(search?{search}:{})});
+  const data=await footballRequest('/api/football/leagues?'+params);
+  select.innerHTML='<option value="">Elegí una competición</option>';
+  for(const item of data.leagues||[]){
+   const league=item.league||{},country=item.country||{};
+   const option=document.createElement('option');
+   option.value=league.id||'';
+   option.dataset.name=league.name||'';
+   option.dataset.country=country.name||'';
+   option.textContent=(league.name||'Liga sin nombre')+' · '+(country.name||'País no informado')+' · '+(league.type||'');
+   select.appendChild(option);
+  }
+  footballImportMessage.textContent=(data.count||0)+' ligas encontradas para '+season+'. La cobertura puede variar por competición.';
+ }catch(error){footballImportMessage.textContent='No se pudieron buscar ligas: '+error.message;}
+});
+
+document.getElementById('football-import-history').addEventListener('click',async()=>{
+ const output=document.getElementById('football-import-message');
+ try{
+  const league=document.getElementById('football-league').value;
+  if(!league)throw new Error('Primero buscá y elegí una liga de fútbol.');
+  const season=String(document.getElementById('football-season').value||'').trim();
+  const limit=Number(document.getElementById('football-history-limit').value||500);
+  output.textContent='Importando resultados finalizados de fútbol. Los registros anteriores no se borran…';
+  const query=new URLSearchParams({league,season,limit:String(limit)});
+  const data=await footballRequest('/api/football/sync?'+query);
+  const stamp=Date.now();
+  const rows=(data.matches||[]).filter(row=>row&&row.event_id&&row.home_team&&row.away_team);
+  for(const row of rows){
+   await putRecord({
+    key:'dataset:football_games:'+String(row.event_id),
+    kind:'dataset',
+    type:'football_games',
+    data:row,
+    created:stamp
+   });
+  }
+  await refresh();
+  await renderFootballHistorySummary();
+  output.textContent='Importación terminada: '+rows.length+' resultados finalizados guardados · '+Number(data.skipped_not_finished_or_invalid||0)+' omitidos por no estar finalizados o tener datos inválidos. Cuota: '+JSON.stringify(data.quota||{})+'. '+(data.warnings||[]).join(' ');
+ }catch(error){output.textContent='No se pudo importar el historial de fútbol: '+error.message;}
+});
+
+function footballPickHtml(candidate,index){
+ return '<article class="record"><strong>'+safe(candidate.game)+'</strong>'+
+  '<p>'+safe(candidate.competition)+' · '+new Date(candidate.start_time).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'</p>'+
+  '<p><strong>'+safe(candidate.market_label)+' · '+safe(candidate.selection)+'</strong></p>'+
+  '<p>Cuota '+Number(candidate.odds).toFixed(2)+' · '+safe(candidate.bookmaker)+' · Estimación propia exploratoria (no calibrada) '+pct(candidate.probability)+'</p>'+
+  '<p>Mercado sin margen '+pct(candidate.market_probability)+' · Consenso '+Number(candidate.market_consensus_bookmakers||0)+' casas · Dispersión '+Number(candidate.market_dispersion_max_pp||0).toFixed(1)+' pp</p>'+
+  '<p>Goles esperados del modelo: '+Number(candidate.lambda_home).toFixed(2)+'–'+Number(candidate.lambda_away).toFixed(2)+
+  ' · Total '+Number(candidate.expected_total_goals).toFixed(2)+'</p>'+
+  '<p>Ventaja estimada '+Number(candidate.edge_percentage_points).toFixed(1)+' pp · EV teórico '+(Number(candidate.expected_value_per_unit)*100).toFixed(1)+'%</p>'+
+  '<p class="small">Historial usado: '+Number(candidate.historical_games_used)+' partidos de la competición · '+Number(candidate.home_history_games)+' registros del local y '+Number(candidate.away_history_games)+' del visitante.</p>'+
+  '<p class="small">Supera controles de integridad, consenso y valor; sigue sin validación histórica.</p>'+
+  '<button class="action secondary" type="button" data-football-save-index="'+index+'">Guardar este pick</button></article>';
+}
+
+document.getElementById('football-build-parlay').addEventListener('click',async()=>{
+ const button=document.getElementById('football-build-parlay');
+ if(button.disabled)return;
+ footballResult.innerHTML='';
+ button.disabled=true;
+ button.textContent='Analizando fútbol…';
+ lastFootballRecommendation=null;
+ try{
+  const start=document.getElementById('football-start').value;
+  const end=document.getElementById('football-end').value;
+  const target=Number(document.getElementById('football-target').value);
+  if(!start||!end)throw new Error('Indicá el horario desde y hasta.');
+  if(!(target>1.01&&target<=100))throw new Error('La cuota objetivo debe estar entre 1,01 y 100.');
+  if(Date.parse(end)<=Date.parse(start))throw new Error('El horario final debe ser posterior al inicial.');
+  if(Date.parse(end)-Date.parse(start)>7*24*60*60*1000)throw new Error('La ventana máxima de búsqueda es de 7 días.');
+  const records=await allRecords();
+  const matches=records.filter(r=>r.kind==='dataset'&&r.type==='football_games').map(r=>r.data||{});
+  if(!matches.length)throw new Error('Todavía no hay historial de fútbol. Importá primero resultados finalizados desde API-Football.');
+  footballMessage.textContent='Enviando '+matches.length+' resultados locales y consultando calendario y cuotas de fútbol…';
+  const data=await footballRequest('/api/football/recommend',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({
+    window_start:new Date(start).toISOString(),
+    window_end:new Date(end).toISOString(),
+    target_odds:target,
+    matches
+   })
+  });
+  lastFootballRecommendation=data;
+  const stats='<p><strong>Calendario OddsPapi:</strong> '+Number(data.matches_in_window||0)+' partidos en la ventana · <strong>Competiciones compatibles:</strong> '+Number(data.matches_matching_imported_competitions||0)+' · <strong>Con cuotas cargadas:</strong> '+Number(data.matches_with_odds_loaded||0)+' · <strong>Analizados:</strong> '+Number(data.matches_analysed||0)+'</p>'+
+   '<p><strong>Candidatos elegibles:</strong> '+Number(data.eligible_market_selections||0)+' mercados en '+Number(data.eligible_games_with_candidates||0)+' partidos distintos. Mínimo de historial: '+Number(data.minimum_league_history||80)+' partidos de liga y '+Number(data.minimum_history_games||12)+' por equipo.</p>'+
+   '<p><strong>Validación:</strong> no aprobada; todas las estimaciones son exploratorias. La selección requiere dos o más casas independientes, dispersión máxima de 4 pp, cuota capturada hace no más de 15 minutos, ventaja positiva y EV positivo.</p>'+
+   '<p><strong>OddsPapi:</strong> '+Number(data.odds_requests_made||0)+' llamadas para la búsqueda · casas consultadas: '+(data.bookmakers_requested||[]).map(safe).join(', ')+' · saldo antes/después: '+safe(data.quota_remaining_before_scan??'—')+' / '+safe(data.quota_remaining_after_scan??'—')+'</p>';
+  const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">Omitidos: '+Object.entries(data.skipped).map(([key,value])=>safe(key)+' ('+Number(value)+')').join(' · ')+'</p>':'';
+  let body='<div class="panel"><div class="row"><h3>Resultado de fútbol</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
+  if(data.top_picks&&data.top_picks.length){
+   body+='<h3>Mejores picks individuales</h3>'+data.top_picks.slice(0,8).map((candidate,index)=>footballPickHtml(candidate,index)).join('');
+  }else{
+   body+='<p class="notice">No se encontró una selección con ventaja y EV positivos entre los mercados disponibles y el historial compatible. No se fuerza un pick.</p>';
+  }
+  if(data.best_parlay){
+   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Mejor X3 exploratoria de fútbol</h3>'+
+    '<p><strong>Casa:</strong> '+safe(data.best_parlay.bookmaker)+'</p>'+
+    '<p><strong>Cuota combinada:</strong> '+Number(data.best_parlay.combined_odds).toFixed(2)+' · objetivo '+Number(target).toFixed(2)+' · rango ±5%</p>'+
+    '<p><strong>Estimación conjunta exploratoria:</strong> '+pct(data.best_parlay.estimated_hit_probability)+' · cálculo multiplicativo con independencia aproximada, no una simulación conjunta de marcadores.</p>'+
+    '<p class="notice">Esta X3 es un ranking basado en el historial, el modelo y las cuotas consultadas. El modelo aún no está calibrado por liga y mercado; no garantiza que se cumplan las tres selecciones.</p>'+
+    (data.best_parlay.legs||[]).map(leg=>'<article class="record"><strong>'+safe(leg.game)+'</strong><p>'+safe(leg.competition)+' · '+safe(leg.market_label)+' · '+safe(leg.selection)+'</p><p>Cuota '+Number(leg.odds).toFixed(2)+' · '+safe(leg.bookmaker)+' · Estimación individual exploratoria '+pct(leg.probability)+'</p></article>').join('')+
+    '<button class="action" type="button" data-football-save-combo="1">Guardar las tres selecciones</button>';
+  }else{
+   body+='<p class="notice">No se encontraron tres partidos distintos de la misma casa que formen una X3 dentro de ±5% de la cuota objetivo y superen los controles de historial, consenso, frescura, ventaja y EV. No se fuerza una combinada.</p>';
+  }
+  if(data.warnings&&data.warnings.length)body+='<h3>Advertencias</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul>';
+  footballResult.innerHTML=body+'</div>';
+  footballMessage.textContent='Análisis de fútbol terminado. '+(data.provider_warning||'No se detectó un error del proveedor.');
+ }catch(error){
+  footballMessage.textContent='No se pudo analizar fútbol: '+error.message;
+ }finally{
+  button.disabled=false;
+  button.textContent='Buscar mejores picks y X3 de fútbol';
+ }
+});
+
+footballResult.addEventListener('click',async event=>{
+ const saveIndex=event.target.dataset.footballSaveIndex;
+ const saveCombo=event.target.dataset.footballSaveCombo;
+ if(!lastFootballRecommendation)return;
+ let selections=[];
+ if(saveCombo==='1'&&lastFootballRecommendation.best_parlay)selections=lastFootballRecommendation.best_parlay.legs||[];
+ else if(saveIndex!==undefined&&lastFootballRecommendation.top_picks?.[Number(saveIndex)])selections=[lastFootballRecommendation.top_picks[Number(saveIndex)]];
+ if(!selections.length)return;
+ const stamp=Date.now();
+ for(let i=0;i<selections.length;i++){
+  const leg=selections[i];
+  await putRecord({
+   key:'pick:'+stamp+':football:'+i+':'+String(leg.event_id||''),
+   kind:'pick',
+   sport:'football',
+   event:leg.game,
+   competition:leg.competition+' / '+leg.season,
+   market:leg.market_label,
+   selection:leg.selection,
+   odds:String(leg.odds),
+   probability:String((leg.probability*100).toFixed(1)),
+   decision:'exploratory',
+   notes:'FÚTBOL · Operador: '+leg.bookmaker+' · Ventaja estimada '+Number(leg.edge_percentage_points).toFixed(1)+' pp · EXPLORATORY_NOT_VALIDATED; estimación no calibrada y sin garantía de acierto',
+   outcome:'pending',
+   created:stamp
+  });
+ }
+ await refresh();
+ footballMessage.textContent=selections.length===3?'Se guardaron las tres selecciones de fútbol en el historial general de picks.':'Se guardó el pick de fútbol en el historial general.';
+});
+
 document.getElementById('analysis-asof').value=localDateTimeValue(new Date());
 function num(v){return Number(v).toLocaleString('es-AR',{maximumFractionDigits:3});}
 document.getElementById('analysis-form').addEventListener('submit',async e=>{
