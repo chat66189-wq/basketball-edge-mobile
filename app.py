@@ -1023,6 +1023,23 @@ def _fixture_market_groups(fixture: dict, now: datetime) -> dict:
     return groups
 
 
+def _market_line_in_validation_band(market: str, line: float | None, priors: LeaguePriors) -> bool:
+    if market == "moneyline":
+        return line is None
+    if line is None:
+        return False
+    value = float(line)
+    if market == "spread":
+        return abs(abs(value) - 3.5) <= MAX_SPREAD_REFERENCE_LINE_DEVIATION
+    if market == "total":
+        reference = 2.0 * float(priors.pace) * float(priors.points_per_possession)
+        return abs(value - reference) <= MAX_TOTAL_REFERENCE_LINE_DEVIATION
+    if market in ("home_total", "away_total"):
+        reference = float(priors.pace) * float(priors.points_per_possession)
+        return abs(value - reference) <= MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION
+    return False
+
+
 def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                    simulations: int, minimum_history: int, now: datetime,
                    manual_groups: dict | None = None,
@@ -1065,21 +1082,9 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
         # Production lines must stay close to the reference lines actually
         # evaluated out-of-sample; do not extrapolate a market pass to arbitrary
         # spreads or totals that the backtest did not cover.
-        if market == "spread" and (
-            line is None or abs(abs(float(line)) - 3.5) > MAX_SPREAD_REFERENCE_LINE_DEVIATION
-        ):
+        if not _market_line_in_validation_band(market, line, priors):
             reject("market_line_outside_validation_reference_band")
             continue
-        if market == "total":
-            reference_line = 2.0 * float(priors.pace) * float(priors.points_per_possession)
-            if line is None or abs(float(line) - reference_line) > MAX_TOTAL_REFERENCE_LINE_DEVIATION:
-                reject("market_line_outside_validation_reference_band")
-                continue
-        if market in ("home_total", "away_total"):
-            reference_line = float(priors.pace) * float(priors.points_per_possession)
-            if line is None or abs(float(line) - reference_line) > MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION:
-                reject("market_line_outside_validation_reference_band")
-                continue
         fair_samples = []
         for quote in quotes:
             inv_a, inv_b = 1.0 / quote["price_a"], 1.0 / quote["price_b"]
