@@ -77,7 +77,7 @@ class ExploratoryBestAvailablePolicyTests(unittest.TestCase):
         self.assertNotIn('if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}', HTML)
 
     def test_service_worker_invalidates_previous_cached_interface(self):
-        self.assertIn('basketball-edge-v59-public-football-markets', SERVICE_WORKER)
+        self.assertIn('basketball-edge-v60-expanded-football-leagues', SERVICE_WORKER)
 
 
 if __name__ == "__main__":

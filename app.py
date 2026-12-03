@@ -508,8 +508,26 @@ def market_catalog():
 @app.get("/api/football/public/status")
 def football_public_status():
     try:
-        from football_public_data import status
-        return status()
+        from football_public_data import status as openfootball_status
+        from open_matchday_data import status as open_matchday_status, OpenMatchdayDataError
+        sources = [openfootball_status()]
+        try:
+            sources.append(open_matchday_status())
+        except OpenMatchdayDataError as source_exc:
+            sources.append({
+                "provider": "open-matchday",
+                "configured": True,
+                "connected": False,
+                "error": str(source_exc),
+            })
+        return {
+            "configured": True,
+            "connected": any(bool(item.get("connected")) for item in sources),
+            "provider": "OpenFootball + open-matchday",
+            "api_key_required": False,
+            "sources": sources,
+            "message": "Historial público sin API-Football. Open-matchday requiere uso personal/no comercial y atribución; aplican los términos de los proveedores originales.",
+        }
     except Exception as exc:
         from football_public_data import PublicFootballDataError
         if isinstance(exc, PublicFootballDataError):
@@ -520,11 +538,61 @@ def football_public_status():
 @app.get("/api/football/public/leagues")
 def football_public_leagues(season: str = "2026-27", search: str | None = None):
     try:
-        from football_public_data import catalog
-        return catalog(season, search)
+        from football_public_data import catalog as openfootball_catalog
+        from open_matchday_data import catalog as open_matchday_catalog, OpenMatchdayDataError
+        base = openfootball_catalog(season, search)
+        combined = list(base.get("leagues") or [])
+        warnings = []
+        try:
+            expanded = open_matchday_catalog(season, search)
+            combined.extend(expanded.get("leagues") or [])
+        except OpenMatchdayDataError as source_exc:
+            warnings.append("open-matchday no disponible en esta consulta: " + str(source_exc))
+        # Prefer open-matchday's current-season rows where it publishes the same
+        # competition; retain OpenFootball for seasons or competitions it covers alone.
+        def competition_key(item):
+            name = str(item.get("name") or "").casefold()
+            name = re.sub(r"[^a-z0-9]+", "", name)
+            aliases = {
+                "championship": "eflchampionship",
+                "leagueone": "eflleagueone",
+                "leaguetwo": "eflleaguetwo",
+                "primeiradivisao": "primeiraliga",
+            }
+            return aliases.get(name, name)
+        preferred = {}
+        for item in combined:
+            key = (str(item.get("season") or season), competition_key(item))
+            if key not in preferred or item.get("source") == "open-matchday":
+                preferred[key] = item
+        leagues = sorted(
+            preferred.values(),
+            key=lambda item: (
+                str(item.get("country") or "").casefold(),
+                str(item.get("name") or item.get("code") or "").casefold(),
+                str(item.get("source") or ""),
+            ),
+        )
+        return {
+            "provider": "OpenFootball + open-matchday",
+            "api_key_required": False,
+            "season": season,
+            "count": len(leagues),
+            "leagues": leagues,
+            "source_url": "https://github.com/openfootball/football.json",
+            "sources": [
+                {"provider": "OpenFootball", "license": "CC0-1.0", "url": "https://github.com/openfootball"},
+                {"provider": "open-matchday", "license": "personal_non_commercial_with_attribution", "url": "https://github.com/oladeeayo/open-matchday"},
+            ],
+            "warnings": warnings + [
+                "open-matchday es para uso personal/no comercial y exige atribución; aplican además los términos de los proveedores originales.",
+                "La cobertura depende de cada temporada y competición. El catálogo no equivale a disponibilidad de cuotas en tu casa de apuestas.",
+            ],
+        }
     except Exception as exc:
         from football_public_data import PublicFootballDataError
-        if isinstance(exc, PublicFootballDataError):
+        from open_matchday_data import OpenMatchdayDataError
+        if isinstance(exc, (PublicFootballDataError, OpenMatchdayDataError)):
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         raise HTTPException(status_code=500, detail="football_public_leagues_failed") from exc
 
@@ -536,11 +604,15 @@ def football_public_import(
     max_seasons: int = 6,
 ):
     try:
+        if code.startswith("openmatchday:"):
+            from open_matchday_data import import_competition
+            return import_competition(code)
         from football_public_data import import_competition
         return import_competition(code, selected_season=season, max_seasons=max_seasons)
     except Exception as exc:
         from football_public_data import PublicFootballDataError
-        if isinstance(exc, PublicFootballDataError):
+        from open_matchday_data import OpenMatchdayDataError
+        if isinstance(exc, (PublicFootballDataError, OpenMatchdayDataError)):
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         raise HTTPException(status_code=500, detail="football_public_import_failed") from exc
 

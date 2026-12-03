@@ -69,20 +69,20 @@
       <div class="panel">
         <div class="row"><h2>Fútbol · modelo propio</h2><span class="pill">EXPLORATORIO</span></div>
         <p class="small">Esta sección es independiente del motor de básquet. Modela goles con una distribución Poisson de ataque/defensa, ponderación temporal y regularización. No copia probabilidades pronosticadas de otras webs.</p>
-        <p class="notice">El historial de fútbol se obtiene de datasets públicos OpenFootball (CC0), sin API-Football ni clave de proveedor. La cobertura cambia por liga y temporada; no incluye alineaciones, lesiones, xG, estadísticas de jugadores ni cuotas. Las importaciones retroactivas no prueban qué dato estaba disponible antes de cada partido.</p>
+        <p class="notice">El historial combina OpenFootball (datos CC0) y open-matchday: un catálogo ampliado de más de 100 ligas, divisiones y copas disponibles en la temporada publicada. No requiere API-Football ni clave para importar resultados. open-matchday exige uso personal/no comercial y atribución; también aplican los términos de los proveedores originales. La actualización no es en vivo y las importaciones históricas no prueban qué información estaba disponible antes de cada partido.</p>
         <div id="football-provider-status" class="fileline" aria-live="polite">Proveedor de fútbol sin comprobar.</div>
         <div class="actions"><button class="action secondary" type="button" id="football-provider-check">Comprobar fuente pública</button></div>
       </div>
       <div class="panel">
         <h3>Importar historial de fútbol</h3>
-        <p class="small">Buscá una competición publicada y añadí sus hasta seis temporadas disponibles más recientes al historial de este iPhone. La fuente ofrece resultados FT y fixtures; los registros anteriores se conservan y se actualizan por ID estable.</p>
+        <p class="small">Buscá por liga, país o división. Se combinan resultados de OpenFootball y CSV públicos de open-matchday; según la competición puede haber una temporada o varias. Los datos ya guardados se conservan y se actualizan por ID estable.</p>
         <div class="grid">
           <div><label for="football-season">Carpeta de temporada para buscar</label><input id="football-season" type="text" value="2026-27" placeholder="2026-27 o 2026"></div>
-          <div><label for="football-league-search">Buscar liga</label><input id="football-league-search" placeholder="Premier League, La Liga…"></div>
+          <div><label for="football-league-search">Buscar liga</label><input id="football-league-search" placeholder="Argentina, Brasil, Japón, National League…"></div>
         </div>
         <div class="actions"><button class="action secondary" type="button" id="football-find-leagues">Buscar competiciones</button></div>
         <label for="football-league">Competición</label><select id="football-league"><option value="">Primero buscá competiciones</option></select>
-        <p class="small">La importación incorpora las últimas seis temporadas publicadas para esa competición (o menos si la fuente no tiene más).</p>
+        <p class="small">La importación agrega todos los resultados finalizados publicados para la competición elegida. No borra datos previos ni datos de básquet.</p>
         <div class="actions"><button class="action" type="button" id="football-import-history">Importar resultados finalizados</button></div>
         <div id="football-import-message" class="fileline" aria-live="polite"></div>
         <div id="football-history-summary" class="fileline" aria-live="polite">Todavía no se calculó el historial local de fútbol.</div>
@@ -1777,12 +1777,16 @@ document.getElementById('football-run-backtest').addEventListener('click',async(
 
 
 async function checkFootballPublicSource(){
- footballProviderStatus.textContent='Comprobando conexión con OpenFootball (fuente pública sin clave)…';
+ footballProviderStatus.textContent='Comprobando las fuentes públicas de fútbol sin clave de API-Football…';
  try{
   const data=await footballRequest('/api/football/public/status');
-  footballProviderStatus.textContent='Fuente pública conectada · '+Number(data.datasets_available||0)+' datasets de ligas/temporadas · CC0 · sin clave de API-Football. La actualización del upstream no es en tiempo real.';
+  const sources=data.sources||[];
+  const openFootball=sources.find(item=>item.provider==='OpenFootball')||{};
+  const openMatchday=sources.find(item=>item.provider==='open-matchday')||{};
+  const expandedCount=Object.values(openMatchday.published_result_files_by_season_code||{}).reduce((sum,value)=>sum+Number(value||0),0);
+  footballProviderStatus.textContent='Fuentes públicas conectadas · OpenFootball: '+Number(openFootball.datasets_available||0)+' datasets históricos · open-matchday: '+expandedCount+' archivos de resultados de ligas/divisiones/copas · sin API-Football. open-matchday es solo para uso personal/no comercial y requiere atribución; los datos no son en vivo.';
  }catch(error){
-  footballProviderStatus.textContent='No se pudo consultar OpenFootball: '+error.message;
+  footballProviderStatus.textContent='No se pudieron consultar las fuentes públicas: '+error.message;
  }
 }
 document.getElementById('football-provider-check').addEventListener('click',checkFootballPublicSource);
@@ -1803,10 +1807,10 @@ document.getElementById('football-find-leagues').addEventListener('click',async(
    option.value=item.code||'';
    option.dataset.name=item.name||'';
    option.dataset.season=item.season||season;
-   option.textContent=(item.name||item.code)+' · '+item.code+' · '+item.season;
+   option.textContent=(item.name||item.code)+(item.country?' · '+item.country:'')+' · '+item.season+' · '+(item.source||'OpenFootball');
    select.appendChild(option);
   }
-  footballImportMessage.textContent=Number(data.count||0)+' datasets encontrados en OpenFootball. No todas las ligas tienen la misma profundidad ni actualización.';
+  footballImportMessage.textContent=Number(data.count||0)+' competiciones/datasets encontrados en las fuentes públicas. La cobertura y profundidad varían por liga.';
  }catch(error){footballImportMessage.textContent='No se pudieron buscar competiciones: '+error.message;}
 });
 
@@ -1816,7 +1820,7 @@ document.getElementById('football-import-history').addEventListener('click',asyn
   const code=document.getElementById('football-league').value;
   if(!code)throw new Error('Primero buscá y elegí una competición pública.');
   const selected=document.getElementById('football-league').selectedOptions[0];
-  output.textContent='Descargando las últimas temporadas publicadas de '+(selected?.dataset.name||code)+'… Los datos locales no se borran.';
+  output.textContent='Descargando resultados públicos de '+(selected?.dataset.name||code)+'… Los datos locales no se borran.';
   const query=new URLSearchParams({code,max_seasons:'6'});
   const data=await footballRequest('/api/football/public/import?'+query);
   const stamp=Date.now();
@@ -1833,8 +1837,8 @@ document.getElementById('football-import-history').addEventListener('click',asyn
   await refresh();
   await renderFootballHistorySummary();
   const seasons=(data.seasons||[]).map(item=>item.season+': '+item.completed_imported+' resultados').join(' · ');
-  output.textContent='Importación OpenFootball terminada: '+rows.length+' resultados FT agregados/actualizados · '+Number(data.unscored_fixtures_skipped||0)+' fixtures todavía sin resultado omitidos · '+seasons+'. No se borró el historial de básquet ni el de fútbol anterior. '+(data.warnings||[]).join(' ');
- }catch(error){output.textContent='No se pudo importar OpenFootball: '+error.message;}
+  output.textContent='Importación '+(data.provider||'de fuente pública')+' terminada: '+rows.length+' resultados FT agregados/actualizados · '+Number(data.invalid_rows_skipped||0)+' filas inválidas omitidas · '+seasons+'. No se borró el historial de básquet ni el de fútbol anterior. '+(data.warnings||[]).join(' ');
+ }catch(error){output.textContent='No se pudo importar la fuente pública: '+error.message;}
 });
 
 function footballPickHtml(candidate,index){
