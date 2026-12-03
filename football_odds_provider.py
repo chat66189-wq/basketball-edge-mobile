@@ -1,7 +1,7 @@
 """OddsPapi soccer adapter (sportId=10) with exact market/outcome grouping.
 
-Only full-time 1X2, BTTS and half-goal match totals are normalized. Market IDs,
-outcome IDs and lines are taken from OddsPapi's live catalogue, never guessed.
+Only full-time markets with a complete, explicit catalogue mapping are normalized.
+Market IDs, outcome IDs, periods and lines are taken from OddsPapi's live catalogue.
 """
 from __future__ import annotations
 
@@ -494,5 +494,12 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "bookmaker_count": len(selected),
         "tournaments_queried": chosen_tournaments,
         "market_catalogue_size": len(catalogue),
-        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hubo mercados full-time 1X2, doble oportunidad, BTTS o totales .5 que cumplieran los controles de catálogo y consenso.",
+        "supported_market_families": sorted({item["family"] for item in catalogue.values()}),
+        "normalized_market_count": sum(len(item.get("markets") or []) for item in games_out),
+        "normalized_market_families": sorted({
+            market["market"]
+            for item in games_out
+            for market in (item.get("markets") or [])
+        }),
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no se identificaron mercados FT completos y compatibles en al menos dos casas independientes para ninguno.",
     }
