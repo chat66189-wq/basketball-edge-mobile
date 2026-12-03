@@ -824,7 +824,7 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
     # Use a rolling 800-day window across seasons of the SAME normalized
     # competition. This supplies early-season context without mixing leagues.
     # _build_history still enforces point-in-time availability (+24h).
-    lookback_start = start_time - timedelta(days=400)
+    lookback_start = start_time - timedelta(days=HISTORY_LOOKBACK_DAYS)
     eligible_rows: list[tuple[datetime, dict]] = []
     parseable_dates = 0
     invalid_dates = 0
@@ -2745,9 +2745,9 @@ def _prepare_backtest_history_contexts(
 def _backtest_history_scope_from_context(
     fixture: dict, context: dict[str, Any], start_time: datetime
 ) -> tuple:
-    """Get a 400-day, 24-hour-lagged slice from a prebuilt league history."""
+    """Get an 800-day, 24-hour-lagged slice from a prebuilt league history."""
     as_of = start_time - timedelta(seconds=1)
-    lookback_available_from = start_time - timedelta(days=400) + timedelta(hours=24)
+    lookback_available_from = start_time - timedelta(days=HISTORY_LOOKBACK_DAYS) + timedelta(hours=24)
     history = [
         item for available_at, item in context["history_rows"]
         if lookback_available_from <= available_at < as_of
