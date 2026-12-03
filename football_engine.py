@@ -50,7 +50,7 @@ def _parse_time(value: Any) -> datetime:
 
 
 def _is_finished(row: Mapping[str, Any]) -> bool:
-    status = str(row.get("status") or row.get("status_short") or "finished").strip().casefold()
+    status = str(row.get("status") or row.get("status_short") or "").strip().casefold()
     return status in {"finished", "final", "ft", "aet", "pen", "awd", "complete", "completed", "ended"}
 
 
@@ -132,7 +132,8 @@ def fit_goal_model(
         except ValueError:
             continue
         # Strict cutoff: a match on the same timestamp/day is not presumed available.
-        if played_at >= cutoff or played_at < lower:
+        # Keep a full 24-hour result-availability buffer before the forecast.
+        if played_at + timedelta(hours=24) >= cutoff or played_at < lower:
             continue
         age_days = max(0.0, (cutoff - played_at).total_seconds() / 86400.0)
         weight = math.exp(-math.log(2.0) * age_days / HALF_LIFE_DAYS)
