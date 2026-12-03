@@ -585,9 +585,18 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "tournaments_queried": chosen_tournaments,
         "market_catalogue_size": len(catalogue),
         "supported_market_families": sorted({item["family"] for item in catalogue.values()}),
+        "supported_market_periods": sorted({
+            f'{item["family"]}:{item.get("period") or "full_time"}'
+            for item in catalogue.values()
+        }),
         "normalized_market_count": sum(len(item.get("markets") or []) for item in games_out),
         "normalized_market_families": sorted({
             market["market"]
+            for item in games_out
+            for market in (item.get("markets") or [])
+        }),
+        "normalized_market_periods": sorted({
+            f'{market["market"]}:{market.get("period") or "full_time"}'
             for item in games_out
             for market in (item.get("markets") or [])
         }),
