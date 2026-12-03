@@ -156,7 +156,7 @@ def _family(row: dict) -> str | None:
         return "double_chance"
     if "bothteamstoscore" in name or name in {"btts", "bothteamsscore"}:
         return "btts"
-    if "overunder" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"} or kind in {"total", "totals", "overunder"}:
+    if "overunder" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
         if abs(handicap % 1.0) < 1e-8:
             return "asian_total"
         return "total"
