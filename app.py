@@ -2272,102 +2272,200 @@ def _backtest_threshold(summary: dict, threshold: float = 0.70) -> dict:
 
 
 def _assess_calibration_gate(result: dict) -> dict:
-    """Require complete, high-volume OOS evidence before automatic moneyline picks."""
-    summary = result.get("summary") or {}
-    global_high = _backtest_threshold(summary, 0.70)
-    global_n = int(summary.get("games") or 0)
-    high_n = int(global_high.get("games") or 0)
-    high_lower = global_high.get("hit_rate_95_lower_bound")
-    try:
-        high_lower = float(high_lower) if high_lower is not None else None
-    except (TypeError, ValueError):
-        high_lower = None
-    reasons = []
-    if result.get("timed_out"):
-        reasons.append("backtest_incompleto_por_tiempo")
-    if global_n == 0:
-        reasons.append("sin_partidos_historicos_evaluables")
-    else:
-        if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
-            reasons.append("menos_de_100_partidos_fuera_de_muestra")
-        if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
-            reasons.append("acierto_global_del_favorito_inferior_al_60pct")
-        if not summary.get("brier_beats_baseline", False):
-            reasons.append("brier_no_supera_la_referencia")
-        if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
-        if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+    """Grant market permissions only where that market independently passes OOS checks."""
+    legacy_summary = result.get("summary") or {}
+    market_backtests = result.get("market_backtests") or {}
+    timed_out = bool(result.get("timed_out"))
+    market_audit: dict[str, dict] = {}
+    permitted_market_competitions: dict[str, list[str]] = {}
+    blocked_reasons: list[str] = []
 
-    qualified = []
-    league_audit = {}
-    for competition, comp_summary in (result.get("by_competition") or {}).items():
-        high = _backtest_threshold(comp_summary, 0.70)
-        n = int(comp_summary.get("games") or 0)
-        n_high = int(high.get("games") or 0)
+    def assess_market(summary: dict, by_competition: dict) -> tuple[list[str], dict, list[str]]:
+        global_n = int(summary.get("games") or 0)
+        global_accuracy = summary.get("accuracy", summary.get("favourite_accuracy"))
+        try:
+            global_accuracy = float(global_accuracy) if global_accuracy is not None else 0.0
+        except (TypeError, ValueError):
+            global_accuracy = 0.0
+        high = _backtest_threshold(summary, 0.70)
+        high_n = int(high.get("games") or 0)
         lower = high.get("hit_rate_95_lower_bound")
         try:
             lower = float(lower) if lower is not None else None
         except (TypeError, ValueError):
             lower = None
-        reasons_for_comp = []
-        if n < CALIBRATION_MIN_COMPETITION_GAMES:
-            reasons_for_comp.append("muestra_total_insuficiente")
-        if float(comp_summary.get("favourite_accuracy") or 0.0) < 0.60:
-            reasons_for_comp.append("acierto_global_menor_al_60pct")
-        if not comp_summary.get("brier_beats_baseline", False):
-            reasons_for_comp.append("brier_no_supera_referencia")
-        if n_high < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            reasons_for_comp.append("menos_de_50_pronosticos_del_70pct")
+
+        global_reasons = []
+        if timed_out:
+            global_reasons.append("backtest_incompleto_por_tiempo")
+        if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+            global_reasons.append("menos_de_100_pronosticos_fuera_de_muestra")
+        if global_accuracy < 0.60:
+            global_reasons.append("acierto_global_menor_al_60pct")
+        if not summary.get("brier_beats_baseline", False):
+            global_reasons.append("brier_no_supera_la_referencia")
+        if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+            global_reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
         if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            reasons_for_comp.append("limite_inferior_95pct_menor_al_70pct")
-        league_audit[competition] = {
-            "games": n,
-            "favourite_accuracy": comp_summary.get("favourite_accuracy"),
-            "brier_beats_baseline": bool(comp_summary.get("brier_beats_baseline", False)),
-            "high_confidence_games": n_high,
+            global_reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+
+        eligible_competitions = []
+        competition_audit = {}
+        for competition, comp_summary in (by_competition or {}).items():
+            n = int(comp_summary.get("games") or 0)
+            accuracy = comp_summary.get("accuracy", comp_summary.get("favourite_accuracy"))
+            try:
+                accuracy = float(accuracy) if accuracy is not None else 0.0
+            except (TypeError, ValueError):
+                accuracy = 0.0
+            comp_high = _backtest_threshold(comp_summary, 0.70)
+            comp_high_n = int(comp_high.get("games") or 0)
+            comp_lower = comp_high.get("hit_rate_95_lower_bound")
+            try:
+                comp_lower = float(comp_lower) if comp_lower is not None else None
+            except (TypeError, ValueError):
+                comp_lower = None
+            reasons_for_comp = []
+            if timed_out:
+                reasons_for_comp.append("backtest_incompleto")
+            if n < CALIBRATION_MIN_COMPETITION_GAMES:
+                reasons_for_comp.append("muestra_total_insuficiente")
+            if accuracy < 0.60:
+                reasons_for_comp.append("acierto_global_menor_al_60pct")
+            if not comp_summary.get("brier_beats_baseline", False):
+                reasons_for_comp.append("brier_no_supera_referencia")
+            if comp_high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+                reasons_for_comp.append("menos_de_50_pronosticos_del_70pct")
+            if comp_lower is None or comp_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+                reasons_for_comp.append("limite_inferior_95pct_menor_al_70pct")
+            competition_audit[competition] = {
+                "games": n,
+                "accuracy": accuracy,
+                "brier_beats_baseline": bool(comp_summary.get("brier_beats_baseline", False)),
+                "high_confidence_games": comp_high_n,
+                "high_confidence_hit_rate": comp_high.get("hit_rate"),
+                "high_confidence_95pct_lower_bound": comp_lower,
+                "eligible": not reasons_for_comp,
+                "reasons": reasons_for_comp,
+            }
+            if not reasons_for_comp:
+                eligible_competitions.append(competition)
+
+        permitted = bool(not global_reasons and eligible_competitions)
+        reasons = list(global_reasons)
+        if not eligible_competitions:
+            reasons.append("ninguna_competicion_supera_la_validacion_individual")
+        return reasons, {
+            "evaluated_games": global_n,
+            "accuracy": global_accuracy,
+            "brier_beats_baseline": bool(summary.get("brier_beats_baseline", False)),
+            "high_confidence_games": high_n,
             "high_confidence_hit_rate": high.get("hit_rate"),
             "high_confidence_95pct_lower_bound": lower,
-            "eligible": not reasons_for_comp,
-            "reasons": reasons_for_comp,
+            "eligible_competitions": sorted(eligible_competitions),
+            "competition_audit": competition_audit,
+            "eligible": permitted,
+            "reasons": reasons,
+        }, sorted(eligible_competitions)
+
+    # Backwards compatibility: older cached reports only contain the moneyline
+    # summary. New reports contain an independently evaluated entry per market.
+    source_markets = dict(market_backtests)
+    if "moneyline" not in source_markets:
+        source_markets["moneyline"] = {
+            "summary": legacy_summary,
+            "by_competition": result.get("by_competition") or {},
         }
-        if not reasons_for_comp:
-            qualified.append(competition)
-    if not qualified:
-        reasons.append("ninguna_competicion_supera_la_validacion_individual")
-    ready = not reasons and bool(qualified)
+
+    for market in MARKET_BACKTEST_TYPES:
+        entry = source_markets.get(market)
+        if not isinstance(entry, dict):
+            market_audit[market] = {
+                "eligible": False,
+                "evaluated_games": 0,
+                "reasons": ["mercado_sin_backtest_independiente"],
+                "eligible_competitions": [],
+                "competition_audit": {},
+            }
+            blocked_reasons.extend(["mercado_sin_backtest_independiente"])
+            continue
+        reasons, audit, eligible_comps = assess_market(
+            entry.get("summary") or {},
+            entry.get("by_competition") or {},
+        )
+        market_audit[market] = audit
+        if audit.get("eligible"):
+            permitted_market_competitions[market] = eligible_comps
+        else:
+            blocked_reasons.extend(reasons)
+
+    permitted_markets = sorted(permitted_market_competitions)
+    eligible_competitions = sorted({
+        competition
+        for competitions in permitted_market_competitions.values()
+        for competition in competitions
+    })
+    ready = bool(permitted_markets and eligible_competitions)
+
+    # Legacy moneyline fields remain for clients that display the original card.
+    moneyline = market_audit.get("moneyline") or {}
+    moneyline_summary = source_markets.get("moneyline", {}).get("summary") or {}
+    legacy_high = _backtest_threshold(legacy_summary, 0.70)
+    if not market_backtests:
+        legacy_high = _backtest_threshold(legacy_summary, 0.70)
+        legacy_global = {
+            "evaluated_games": int(legacy_summary.get("games") or 0),
+            "favourite_accuracy": legacy_summary.get("favourite_accuracy"),
+            "brier_beats_baseline": bool(legacy_summary.get("brier_beats_baseline", False)),
+            "high_confidence_games": int(legacy_high.get("games") or 0),
+            "high_confidence_hit_rate": legacy_high.get("hit_rate"),
+            "high_confidence_95pct_lower_bound": legacy_high.get("hit_rate_95_lower_bound"),
+        }
+        legacy_competition_audit = moneyline.get("competition_audit") or {}
+    else:
+        legacy_global = {
+            "evaluated_games": moneyline.get("evaluated_games", 0),
+            "favourite_accuracy": moneyline.get("accuracy"),
+            "brier_beats_baseline": moneyline.get("brier_beats_baseline", False),
+            "high_confidence_games": moneyline.get("high_confidence_games", 0),
+            "high_confidence_hit_rate": moneyline.get("high_confidence_hit_rate"),
+            "high_confidence_95pct_lower_bound": moneyline.get("high_confidence_95pct_lower_bound"),
+        }
+        legacy_competition_audit = moneyline.get("competition_audit") or {}
+
+    reasons = [] if ready else sorted(set(blocked_reasons))
     return {
         "ready": ready,
         "validation_status": "CALIBRATION_GATE_PASSED" if ready else "CALIBRATION_GATE_BLOCKED",
-        "eligible_competitions": sorted(qualified),
+        "eligible_competitions": eligible_competitions,
+        "permitted_market_types": permitted_markets,
+        "permitted_market_competitions": permitted_market_competitions,
+        "market_audit": market_audit,
         "global": {
-            "evaluated_games": global_n,
-            "favourite_accuracy": summary.get("favourite_accuracy"),
-            "brier_beats_baseline": bool(summary.get("brier_beats_baseline", False)),
-            "high_confidence_games": high_n,
-            "high_confidence_hit_rate": global_high.get("hit_rate"),
-            "high_confidence_95pct_lower_bound": high_lower,
-            "backtest_timed_out": bool(result.get("timed_out")),
+            **legacy_global,
+            "backtest_timed_out": timed_out,
             "games_considered": int(result.get("games_considered") or 0),
             "candidate_games_with_complete_scores": int(result.get("candidate_games_with_complete_scores") or 0),
             "candidate_games_after_league_filter": int(result.get("candidate_games_after_league_filter") or 0),
         },
-        "competition_audit": league_audit,
+        "competition_audit": legacy_competition_audit,
         "requirements": {
-            "minimum_evaluated_games": CALIBRATION_MIN_EVALUATED_GAMES,
-            "minimum_high_confidence_games": CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES,
+            "minimum_evaluated_games_per_market": CALIBRATION_MIN_EVALUATED_GAMES,
+            "minimum_high_confidence_games_per_market": CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES,
             "minimum_high_confidence_95pct_lower_bound": CALIBRATION_REQUIRED_LOWER_BOUND,
-            "minimum_competition_games": CALIBRATION_MIN_COMPETITION_GAMES,
-            "minimum_favourite_accuracy": 0.60,
-            "brier_must_beat_baseline": True,
+            "minimum_competition_games_per_market": CALIBRATION_MIN_COMPETITION_GAMES,
+            "minimum_market_accuracy": 0.60,
+            "brier_must_beat_baseline_per_market": True,
             "backtest_must_be_complete": True,
         },
         "reasons": reasons,
-        "permitted_market_types": ["moneyline"] if ready else [],
-        "note": "El backtest disponible solo valida ganador del partido. Hándicap y totales permanecen bloqueados hasta tener validaciones walk-forward específicas para esos mercados.",
+        "note": (
+            "Cada mercado de partido completo se valida por separado con pronósticos walk-forward. "
+            "Totales y hándicap usan líneas de referencia históricas definidas por el modelo porque no se guardan cuotas históricas. "
+            "La validación del mercado no demuestra EV histórico ni sustituye la comparación con cuotas actuales. "
+            "Mitades, cuartos y props de jugadores permanecen bloqueados hasta tener datos y backtests específicos."
+        ),
     }
-
-
 
 
 def _wilson_lower_bound(hits: int, n: int, z: float = 1.96) -> float | None:
