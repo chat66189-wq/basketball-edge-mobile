@@ -1510,6 +1510,27 @@ async def recommend_bookmaker_parlay(request: Request):
         payload = await request.json()
         if not isinstance(payload, dict):
             raise ValueError("request_body_must_be_object")
+        all_games = payload.get("games")
+        all_stats = payload.get("team_stats")
+        if not isinstance(all_games, list) or not isinstance(all_stats, list):
+            raise ValueError("local_games_and_team_stats_must_be_arrays")
+        calibration_id = str(payload.get("calibration_id") or "").strip()
+        calibration_record = CALIBRATION_REPORT_CACHE.get(calibration_id)
+        if not calibration_record:
+            raise HTTPException(status_code=428, detail="Primero ejecutá la validación walk-forward; no se analizarán cuotas manuales sin un informe vigente.")
+        if not calibration_record["gate"].get("ready"):
+            raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración; no se generará una combinada con cuotas manuales.")
+        if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
+            raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de analizar cuotas manuales.")
+        permitted_market_competitions = calibration_record["gate"].get("permitted_market_competitions") or {
+            "moneyline": calibration_record["gate"].get("eligible_competitions", [])
+        }
+        permitted_markets_by_competition: dict[str, set[str]] = {}
+        for market_name, competition_names in permitted_market_competitions.items():
+            for competition_name in competition_names or []:
+                competition_key = _normalise_competition(competition_name)
+                if competition_key:
+                    permitted_markets_by_competition.setdefault(competition_key, set()).add(str(market_name))
         house = str(payload.get("house") or "").strip()
         if house not in {"GanamosVIP", "Azar247"}:
             raise ValueError("house_must_be_GanamosVIP_or_Azar247")
@@ -1530,11 +1551,7 @@ async def recommend_bookmaker_parlay(request: Request):
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
         minimum_history = max(MIN_HISTORICAL_GAMES, minimum_history)
 
-        all_games = payload.get("games")
-        all_stats = payload.get("team_stats")
         offers = payload.get("offers")
-        if not isinstance(all_games, list) or not isinstance(all_stats, list):
-            raise ValueError("local_games_and_team_stats_must_be_arrays")
         if not isinstance(offers, list) or not offers:
             raise ValueError("save_bookmaker_quotes_before_analysis")
         if len(all_games) > 20000 or len(all_stats) > 40000 or len(offers) > 500:
@@ -1544,6 +1561,7 @@ async def recommend_bookmaker_parlay(request: Request):
         fixtures_by_id: dict[str, dict] = {}
         groups_by_id: dict[str, dict] = {}
         unsupported_market_quotes = 0
+        unvalidated_market_quotes = 0
         unconfirmed_settlement_quotes = 0
         accepted_quote_groups = 0
 
@@ -1561,6 +1579,9 @@ async def recommend_bookmaker_parlay(request: Request):
 
             event_id = str(item.get("event_id") or "").strip()
             competition = str(item.get("competition") or "").strip()
+            if market not in permitted_markets_by_competition.get(_normalise_competition(competition), set()):
+                unvalidated_market_quotes += 1
+                continue
             home = str(item.get("home_team") or "").strip()
             away = str(item.get("away_team") or "").strip()
             if not event_id or not competition or not home or not away or home == away:
@@ -1661,73 +1682,32 @@ async def recommend_bookmaker_parlay(request: Request):
                 except Exception:
                     skipped["analysis_error"] = skipped.get("analysis_error", 0) + 1
 
-        best_by_selection = {}
-        for candidate in all_candidates:
-            key = (candidate["event_id"], candidate["market"], candidate["side"], candidate["line"], candidate["settlement"])
-            previous = best_by_selection.get(key)
-            if previous is None or candidate["odds"] > previous["odds"]:
-                best_by_selection[key] = candidate
-        best_by_game = {}
-        for candidate in best_by_selection.values():
-            previous = best_by_game.get(candidate["event_id"])
-            if previous is None or (
-                candidate["probability"], candidate["edge_percentage_points"], candidate["score"]
-            ) > (previous["probability"], previous["edge_percentage_points"], previous["score"]):
-                best_by_game[candidate["event_id"]] = candidate
+        strict_candidates = [
+            candidate for candidate in all_candidates
+            if candidate.get("passes_strict_filters", False)
+            and candidate.get("market") in permitted_markets_by_competition.get(
+                _normalise_competition(candidate.get("competition")), set()
+            )
+        ]
+        # These saved quotes contain only the selected local operator. Keep
+        # individual picks diagnostic unless two independent bookmakers are
+        # actually present for the same market; a single-house quote is not
+        # multi-bookmaker consensus.
+        manual_consensus_candidates = [
+            candidate for candidate in strict_candidates
+            if int(candidate.get("market_consensus_bookmakers") or 0) >= MIN_AUTOMATIC_BOOKMAKER_CONSENSUS
+        ]
+        best_parlay, parlay_search_diagnostics = best_automatic_parlay(
+            manual_consensus_candidates, target_odds, required_legs=3
+        )
         top_picks = sorted(
-            best_by_game.values(),
+            strict_candidates,
             key=lambda item: (item["probability"], item["edge_percentage_points"], item["score"]),
             reverse=True,
         )[:12]
-
-        by_bookmaker: dict[str, list[dict]] = {}
-        for candidate in all_candidates:
-            by_bookmaker.setdefault(candidate["bookmaker"], []).append(candidate)
-        best_parlay = None
-        for bookmaker, items in by_bookmaker.items():
-            per_game = {}
-            for item in items:
-                old = per_game.get(item["event_id"])
-                if old is None or (
-                    item["probability"], item["edge_percentage_points"], item["score"]
-                ) > (old["probability"], old["edge_percentage_points"], old["score"]):
-                    per_game[item["event_id"]] = item
-            pool = sorted(
-                per_game.values(),
-                key=lambda item: (item["probability"], item["edge_percentage_points"], item["score"]),
-                reverse=True,
-            )[:18]
-            local_best = None
-            target_min, target_max = _parlay_odds_band(target_odds)
-            for leg_count in range(1, min(8, len(pool)) + 1):
-                for combo in combinations(pool, leg_count):
-                    combined_odds = math.prod(item["odds"] for item in combo)
-                    if combined_odds < target_min - 1e-9 or combined_odds > target_max + 1e-9:
-                        continue
-                    hit_probability = math.prod(item["probability"] for item in combo)
-                    rank = _parlay_rank(hit_probability, combined_odds, target_odds, leg_count)
-                    if local_best is None or rank > local_best["rank"]:
-                        local_best = {
-                            "rank": rank,
-                            "bookmaker": bookmaker,
-                            "combined_odds": combined_odds,
-                            "target_odds": target_odds,
-                            "target_odds_min": target_min,
-                            "target_odds_max": target_max,
-                            "odds_deviation": combined_odds - target_odds,
-                            "odds_deviation_percent": ((combined_odds / target_odds) - 1.0) * 100.0,
-                            "estimated_hit_probability": hit_probability,
-                            "legs": list(combo),
-                        }
-            if local_best and (
-                best_parlay is None or local_best["rank"] > best_parlay["rank"]
-            ):
-                best_parlay = local_best
-
         if best_parlay:
             best_parlay.pop("rank", None)
-            best_parlay["status"] = "EXPLORATORY_NOT_VALIDATED"
-
+            best_parlay["status"] = "CALIBRATED_MARKETS_NOT_GUARANTEED"
         permitted_market_types = sorted(calibration_record["gate"].get("permitted_market_types") or [])
         permitted_market_labels = {
             "moneyline": "ganador", "spread": "hándicap", "total": "total del partido",
@@ -1739,7 +1719,7 @@ async def recommend_bookmaker_parlay(request: Request):
             "El backtest de mercado no dispone de cuotas históricas: los hándicaps y totales se contrastan con líneas de referencia explícitas del modelo, no con EV histórico de casas.",
             "Las cuotas se cargaron manualmente; no existe una conexión autenticada ni actualización automática con la casa.",
             "Filtro reforzado: cada pierna debe superar 70% tras un descuento de incertidumbre de 2 puntos; exige simulación bruta >=72%, mercado sin margen >=60%, brecha modelo-mercado <=12 puntos y al menos 12 partidos completos por equipo.",
-            "Las cotizaciones manuales usan una sola casa como referencia; no equivalen a consenso de tres operadores.",
+            "Las cotizaciones manuales provienen de una sola casa y no equivalen al consenso automático de al menos dos operadores. No se propone una combinada si falta ese consenso independiente.",
             "Solo se evalúan ganador, hándicap, total del partido y totales por equipo; cada cotización requiere regla de liquidación confirmada. OT incluido se simula con prórrogas de cinco minutos hasta desempatar; esta extensión usa una aproximación no validada.",
             "No se usan mercados de jugadores, mitades, cuartos, margen, par/impar ni otros mercados no modelados por el motor actual.",
             "El motor no incorpora de forma fiable lesiones, titulares, minutos esperados, descanso ni viajes; se apoya principalmente en puntos y posesiones.",
@@ -1772,7 +1752,7 @@ async def recommend_bookmaker_parlay(request: Request):
             }
         )
         return {
-            "status": "EXPLORATORY_NOT_VALIDATED",
+            "status": "CALIBRATED_MARKETS_NOT_GUARANTEED" if best_parlay else "MANUAL_QUOTES_NOT_ENOUGH_CONSENSUS",
             "mode": "MANUAL_BOOKMAKER_QUOTES",
             "house": house,
             "window": {"start": start_time.isoformat(), "end": end_time.isoformat()},
@@ -1800,7 +1780,12 @@ async def recommend_bookmaker_parlay(request: Request):
             "quote_market_groups_used": accepted_quote_groups,
             "unconfirmed_settlement_quotes": unconfirmed_settlement_quotes,
             "unsupported_market_quotes": unsupported_market_quotes,
-            "eligible_market_selections": len(all_candidates),
+            "eligible_market_selections": len(strict_candidates),
+            "manual_consensus_eligible_selections": len(manual_consensus_candidates),
+            "unvalidated_market_quotes": unvalidated_market_quotes,
+            "calibration_gate": calibration_record["gate"],
+            "calibration_id": calibration_id,
+            "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
             "minimum_estimated_leg_probability": MIN_ESTIMATED_LEG_PROBABILITY,
             "minimum_history_games": minimum_history,
             "top_picks": top_picks,
