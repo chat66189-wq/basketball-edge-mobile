@@ -215,6 +215,80 @@ class CalibrationGateTests(unittest.TestCase):
 
 
 @unittest.skipIf(app_module is None, "fastapi is not installed")
+class MarketBacktestTests(unittest.TestCase):
+    def test_full_game_market_forecasts_use_pre_game_distribution_and_fixed_reference_lines(self):
+        from types import SimpleNamespace
+
+        simulation = SimpleNamespace(
+            home_scores=[118, 116, 114, 112, 110, 108, 106, 104, 102, 100],
+            away_scores=[104, 106, 108, 110, 112, 114, 116, 118, 120, 122],
+            simulation_count=10,
+        )
+        projection = SimpleNamespace(home_points_mean=112.0, away_points_mean=110.0)
+        priors = SimpleNamespace(pace=96.0, points_per_possession=1.12)
+        forecasts = app_module._market_backtest_forecasts(
+            simulation, projection, priors, actual_home=113, actual_away=109
+        )
+        self.assertEqual(
+            set(forecasts),
+            {"moneyline", "spread", "total", "home_total", "away_total"},
+        )
+        for market, forecast in forecasts.items():
+            self.assertGreaterEqual(forecast["probability"], 0.0, market)
+            self.assertLessEqual(forecast["probability"], 1.0, market)
+            self.assertIsInstance(forecast["hit"], bool)
+        self.assertEqual(forecasts["spread"]["reference_line"], -3.5)
+        self.assertIn(forecasts["total"]["side"], {"over", "under"})
+        self.assertIn(forecasts["home_total"]["side"], {"over", "under"})
+
+    def test_market_summary_has_independent_brier_and_confidence_statistics(self):
+        rows = []
+        rows.extend({"probability": 0.65, "hit": index < 35} for index in range(50))
+        rows.extend({"probability": 0.85, "hit": index < 45} for index in range(50))
+        summary = app_module._summarise_market_backtest(rows)
+        self.assertEqual(summary["games"], 100)
+        self.assertAlmostEqual(summary["accuracy"], 0.80)
+        self.assertTrue(summary["brier_beats_baseline"])
+        high = app_module._backtest_threshold(summary, 0.70)
+        self.assertEqual(high["games"], 50)
+        self.assertGreater(high["hit_rate_95_lower_bound"], 0.70)
+
+    def test_calibration_gate_can_enable_a_validated_market_without_enabling_others(self):
+        rows = []
+        rows.extend({"probability": 0.65, "hit": index < 35} for index in range(50))
+        rows.extend({"probability": 0.85, "hit": index < 45} for index in range(50))
+        summary = app_module._summarise_market_backtest(rows)
+        gate = app_module._assess_calibration_gate({
+            "summary": {"games": 0},
+            "by_competition": {},
+            "market_backtests": {
+                "total": {"summary": summary, "by_competition": {"NBA": summary}}
+            },
+            "timed_out": False,
+            "games_considered": 100,
+        })
+        self.assertTrue(gate["ready"])
+        self.assertEqual(gate["permitted_market_types"], ["total"])
+        self.assertEqual(gate["permitted_market_competitions"], {"total": ["NBA"]})
+        self.assertNotIn("moneyline", gate["permitted_market_types"])
+        self.assertNotIn("spread", gate["permitted_market_types"])
+
+    def test_unvalidated_market_does_not_borrow_another_markets_calibration(self):
+        rows = [{"probability": 0.9, "hit": True} for _ in range(100)]
+        good = app_module._summarise_market_backtest(rows)
+        gate = app_module._assess_calibration_gate({
+            "summary": {"games": 0},
+            "market_backtests": {
+                "total": {"summary": good, "by_competition": {"NBA": good}},
+                "spread": {"summary": {"games": 0}, "by_competition": {}},
+            },
+            "timed_out": False,
+        })
+        self.assertIn("total", gate["permitted_market_types"])
+        self.assertNotIn("spread", gate["permitted_market_types"])
+
+
+@unittest.skipIf(app_module is None, "fastapi is not installed")
 class BacktestHistoryIndexTests(unittest.TestCase):
     def test_indexed_history_matches_reference_point_in_time_scope(self):
         games, stats = synthetic_league(games=180)
