@@ -2302,7 +2302,7 @@ async def recommend_parlay(request: Request):
             "relaxed_candidate_count": max(0, len(all_candidates) - len(strict_candidates)),
             "candidates_before_probability_filter": candidates_before_probability_filter,
             "excluded_below_probability_floor": excluded_below_probability_floor,
-            "minimum_estimated_leg_probability": None,
+            "minimum_estimated_leg_probability": probability_floor,
             "active_minimum_estimated_leg_probability": probability_floor,
             "best_effort": {
                 "requested": False,
