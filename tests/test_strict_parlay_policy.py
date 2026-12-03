@@ -100,7 +100,8 @@ class StrictParlayPolicyTests(unittest.TestCase):
             "const showCalibrationBlock=", 1
         )[0]
         self.assertIn("fixtureRows.filter", refresh_flow)
-        self.assertIn("inWindow.slice(0,12)", refresh_flow)
+        self.assertIn("inWindow.slice(0,40)", refresh_flow)
+        self.assertIn("if(deficits.length>=12)break", refresh_flow)
         self.assertIn("autoTopUpHistoryForFixtures({", refresh_flow)
         self.assertNotIn("Object.entries(audit).flatMap", refresh_flow)
 
