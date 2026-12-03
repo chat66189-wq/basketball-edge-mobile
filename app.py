@@ -2390,6 +2390,186 @@ def _summarise_backtest(rows: list[dict]) -> dict:
     }
 
 
+def _prepare_backtest_history_contexts(
+    all_games: list[dict], all_stats: list[dict]
+) -> tuple[dict[str, dict[str, Any]], dict[str, int]]:
+    """Build each competition's point-in-time history once, not once per game.
+
+    The old backtest called _history_scope_for_fixture for every candidate. That
+    repeatedly scanned every local row and rebuilt the same TeamGame history,
+    making a 600-game sample exceed the request budget. This index preserves
+    the same 400-day rolling window and 24-hour availability delay while
+    reusing the immutable, pre-built history for each league.
+    """
+    stats_by_event: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in all_stats:
+        if not isinstance(row, dict):
+            continue
+        event_id = str(row.get("event_id") or "").strip()
+        team_key = _normalise_team_label(row.get("team"))
+        if event_id and team_key:
+            stats_by_event.setdefault(event_id, {})[team_key] = row
+
+    games_by_competition: dict[str, list[tuple[datetime, dict]]] = {}
+    for game in all_games:
+        if not isinstance(game, dict):
+            continue
+        if str(game.get("status") or "").strip().lower() not in TERMINAL_STATUSES:
+            continue
+        if not str(game.get("season") or "").strip():
+            continue
+        event_id = str(game.get("event_id") or "").strip()
+        home = str(game.get("home_team") or "").strip()
+        away = str(game.get("away_team") or "").strip()
+        comp_key = _normalise_competition(game.get("competition"))
+        if not event_id or not home or not away or not comp_key:
+            continue
+        if _normalise_team_label(home) == _normalise_team_label(away):
+            continue
+        try:
+            played = _historical_datetime(game.get("event_time"), "event_time")
+        except (TypeError, ValueError):
+            continue
+        games_by_competition.setdefault(comp_key, []).append((played, game))
+
+    contexts: dict[str, dict[str, Any]] = {}
+    diagnostics = {
+        "history_competitions_indexed": 0,
+        "history_context_build_failures": 0,
+        "invalid_boxscore_ppp_events_excluded": 0,
+    }
+
+    for comp_key, dated_games in games_by_competition.items():
+        dated_games.sort(key=lambda item: item[0])
+        team_lookup: dict[str, str] = {}
+        for _, game in dated_games:
+            for field in ("home_team", "away_team"):
+                name = str(game.get(field) or "").strip()
+                key = _normalise_team_label(name)
+                if key and name:
+                    team_lookup.setdefault(key, name)
+
+        event_teams: dict[str, dict[str, str]] = {}
+        accepted_games: list[dict] = []
+        scoped_stats: list[dict] = []
+        scope_competition = str(dated_games[-1][1].get("competition") or "")
+        for _, game in dated_games:
+            event_id = str(game.get("event_id") or "").strip()
+            home_key = _normalise_team_label(game.get("home_team"))
+            away_key = _normalise_team_label(game.get("away_team"))
+            per_event = stats_by_event.get(event_id, {})
+            home_row, away_row = per_event.get(home_key), per_event.get(away_key)
+            if not home_row or not away_row:
+                continue
+            valid_pair = True
+            for stat_row in (home_row, away_row):
+                try:
+                    points = _number(stat_row.get("points"), "team_points")
+                    possessions = _number(stat_row.get("possessions"), "team_possessions", 1.0)
+                except ValueError:
+                    valid_pair = False
+                    break
+                # A team cannot sustainably score more than 2.5 points per
+                # possession. Treat such a box score as corrupted input rather
+                # than poisoning every later league prior that uses this game.
+                if points / possessions > 2.5:
+                    valid_pair = False
+                    break
+            if not valid_pair:
+                diagnostics["invalid_boxscore_ppp_events_excluded"] += 1
+                continue
+
+            canonical_home = team_lookup.get(home_key, str(game.get("home_team") or ""))
+            canonical_away = team_lookup.get(away_key, str(game.get("away_team") or ""))
+            event_teams[event_id] = {
+                home_key: canonical_home,
+                away_key: canonical_away,
+            }
+            accepted_games.append(dict(game, competition=scope_competition, season="rolling-400d"))
+            for team_key, stat_row in ((home_key, home_row), (away_key, away_row)):
+                canonical = event_teams[event_id].get(team_key)
+                if canonical:
+                    scoped_stats.append(dict(stat_row, team=canonical))
+
+        if not accepted_games:
+            continue
+
+        latest_played = dated_games[-1][0]
+        build_as_of = latest_played + timedelta(hours=25)
+        try:
+            history, counters = _build_history(
+                {
+                    "games": accepted_games,
+                    "team_stats": scoped_stats,
+                    "competition": scope_competition,
+                    "season": "rolling-400d",
+                },
+                build_as_of,
+            )
+        except (TypeError, ValueError):
+            diagnostics["history_context_build_failures"] += 1
+            continue
+
+        available_rows: list[tuple[datetime, Any]] = []
+        for item in history:
+            try:
+                available_at = _aware_datetime(item.available_at, "available_at")
+            except (TypeError, ValueError):
+                continue
+            available_rows.append((available_at, item))
+        available_rows.sort(key=lambda item: item[0])
+        if not available_rows:
+            diagnostics["history_context_build_failures"] += 1
+            continue
+
+        contexts[comp_key] = {
+            "history_rows": available_rows,
+            "team_lookup": team_lookup,
+            "competition": scope_competition,
+            "season": "rolling-400d",
+            "counters": counters,
+        }
+        diagnostics["history_competitions_indexed"] += 1
+
+    return contexts, diagnostics
+
+
+def _backtest_history_scope_from_context(
+    fixture: dict, context: dict[str, Any], start_time: datetime
+) -> tuple:
+    """Get a 400-day, 24-hour-lagged slice from a prebuilt league history."""
+    as_of = start_time - timedelta(seconds=1)
+    lookback_available_from = start_time - timedelta(days=400) + timedelta(hours=24)
+    history = [
+        item for available_at, item in context["history_rows"]
+        if lookback_available_from <= available_at < as_of
+    ]
+    if not history:
+        raise ValueError("no_eligible_team_box_scores_before_fixture")
+
+    home_key = _normalise_team_label(fixture.get("home"))
+    away_key = _normalise_team_label(fixture.get("away"))
+    home = context["team_lookup"].get(home_key)
+    away = context["team_lookup"].get(away_key)
+    if not home or not away or home == away:
+        raise ValueError("fixture_team_names_do_not_match_imported_history")
+
+    total_possessions = sum(item.possessions for item in history)
+    if total_possessions <= 0:
+        raise ValueError("invalid_historical_possessions")
+    pace = total_possessions / len(history)
+    ppp = sum(item.points_for for item in history) / total_possessions
+    if not math.isfinite(ppp) or ppp > 2.5:
+        raise ValueError("league_ppp_must_be_lte_2_5_after_boxscore_quality_filter")
+    priors = LeaguePriors(pace=pace, points_per_possession=ppp)
+    home_rates = fit_team_rates(history, home, as_of=as_of, priors=priors)
+    away_rates = fit_team_rates(history, away, as_of=as_of, priors=priors)
+    return (
+        history, context["counters"], context["competition"], context["season"],
+        home, away, priors, home_rates, away_rates,
+    )
+
+
 def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int,
                   minimum_history: int, max_games: int, competition_filter: str,
                   time_budget_seconds: float, only_eligible_leagues: bool = True) -> dict:
@@ -2460,6 +2640,9 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
     candidate_games_after_league_filter = len(candidates)
     candidates = candidates[-max_games:]
 
+    history_contexts, history_context_diagnostics = _prepare_backtest_history_contexts(
+        all_games, all_stats
+    )
     rows: list[dict] = []
     per_competition: dict[str, list[dict]] = {}
     skipped: dict[str, int] = {}
@@ -2484,8 +2667,12 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             "game_id": event_id,
         }
         try:
-            history, _, comp, _, h_name, a_name, priors, h_rates, a_rates = _history_scope_for_fixture(
-                fixture, all_games, all_stats, played
+            context = history_contexts.get(_normalise_competition(game.get("competition")))
+            if context is None:
+                skipped["history_context_unavailable"] = skipped.get("history_context_unavailable", 0) + 1
+                continue
+            history, _, comp, _, h_name, a_name, priors, h_rates, a_rates = (
+                _backtest_history_scope_from_context(fixture, context, played)
             )
             if h_rates.games < minimum_history or a_rates.games < minimum_history:
                 skipped["historial_insuficiente"] = skipped.get("historial_insuficiente", 0) + 1
@@ -2530,6 +2717,7 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         "games_evaluated": len(rows),
         "skipped": skipped,
         "timed_out": timed_out,
+        "history_context_diagnostics": history_context_diagnostics,
         "excluded_competitions": excluded_competitions,
         "settings": {
             "simulations": simulations, "minimum_history_games": minimum_history,
