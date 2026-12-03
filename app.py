@@ -1112,7 +1112,7 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 else "bookmaker_groups_3plus_houses"
             )
             diagnostics[consensus_key] = diagnostics.get(consensus_key, 0) + 1
-        if manual_groups is None and bookmaker_count < MIN_AUTOMATIC_BOOKMAKER_CONSENSUS:
+        if bookmaker_count < MIN_AUTOMATIC_BOOKMAKER_CONSENSUS:
             reject("fewer_than_2_bookmakers")
             continue
 
@@ -1127,7 +1127,7 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
             )
             market_ranges_pp[fair_side] = (values[-1] - values[0]) * 100.0
         max_dispersion_pp = max(market_ranges_pp.values(), default=0.0)
-        if manual_groups is None and max_dispersion_pp > MAX_MARKET_DISPERSION * 100.0:
+        if max_dispersion_pp > MAX_MARKET_DISPERSION * 100.0:
             reject("market_dispersion_over_4pp")
             continue
 
@@ -1566,7 +1566,10 @@ async def recommend_bookmaker_parlay(request: Request):
         accepted_quote_groups = 0
 
         for item in offers:
-            if not isinstance(item, dict) or str(item.get("house") or "").strip() != house:
+            if not isinstance(item, dict):
+                continue
+            quote_house = str(item.get("house") or "").strip()
+            if quote_house not in {"GanamosVIP", "Azar247"}:
                 continue
             market = str(item.get("market") or "").strip().lower()
             if market not in SUPPORTED_MARKETS:
@@ -1632,7 +1635,7 @@ async def recommend_bookmaker_parlay(request: Request):
             event_groups = groups_by_id.setdefault(event_id, {})
             settlement_groups = event_groups.setdefault(settlement, {})
             settlement_groups.setdefault(group_key, []).append({
-                "bookmaker": house,
+                "bookmaker": quote_house,
                 "captured_at": str(captured),
                 "price_a": price_a,
                 "price_b": price_b,
@@ -1684,7 +1687,8 @@ async def recommend_bookmaker_parlay(request: Request):
 
         strict_candidates = [
             candidate for candidate in all_candidates
-            if candidate.get("passes_strict_filters", False)
+            if candidate.get("bookmaker") == house
+            and candidate.get("passes_strict_filters", False)
             and candidate.get("market") in permitted_markets_by_competition.get(
                 _normalise_competition(candidate.get("competition")), set()
             )
