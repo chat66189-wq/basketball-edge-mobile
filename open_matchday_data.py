@@ -99,7 +99,7 @@ def _league_index() -> dict[str, dict[str, str]]:
     text = _cached(_INDEX_URL)
     result: dict[str, dict[str, str]] = {}
     for line in str(text).splitlines():
-        match = re.match(r"^\|\s*`([^\`]+)`\s*\|\s*([^|]+)\|\s*([^|]+)\|", line)
+        match = re.match(r"^\|\s*`([^`]+)`\s*\|\s*([^|]+)\|\s*([^|]+)\|", line)
         if not match:
             continue
         folder, name, country = (part.strip() for part in match.groups())
