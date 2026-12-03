@@ -47,13 +47,19 @@ class FootballOddsCatalogueTests(unittest.TestCase):
             market(31, "Home Team Total Corners", "total", 2, ["Over", "Under"], 4.5),
             market(32, "Away Team Total Corners", "total", 2, ["Over", "Under"], 4.5),
             market(33, "Total Cards", "total", 2, ["Over", "Under"], 5.5),
+            market(34, "Home Team Total Shots", "total", 2, ["Over", "Under"], 12.5),
+            market(35, "Away Team Total Fouls", "total", 2, ["Over", "Under"], 10.5),
+            market(36, "Home Team Total Yellow Cards", "total", 2, ["Over", "Under"], 1.5),
         ]
         with patch("football_odds_provider._get", return_value=rows):
             result = _catalogue()
-        self.assertEqual(set(result), {"30", "31", "32"})
+        self.assertEqual(set(result), {"30", "31", "32", "34", "35", "36"})
         self.assertEqual(result["30"]["metric"], "corners")
         self.assertEqual(result["31"]["metric"], "corners_home")
         self.assertEqual(result["32"]["metric"], "corners_away")
+        self.assertEqual(result["34"]["metric"], "shots_home")
+        self.assertEqual(result["35"]["metric"], "fouls_away")
+        self.assertEqual(result["36"]["metric"], "yellow_cards_home")
 
     def test_non_fulltime_period_is_bucketed_exactly(self):
         self.assertTrue(_period_is_fulltime("Full Time"))
