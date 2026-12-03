@@ -7,7 +7,7 @@ captured prices, positive model-vs-market edge and positive expected value.
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Mapping, Sequence
 
@@ -254,7 +254,7 @@ def recommend_football_parlay(
         raise ValueError("football_history_required")
     if len(matches) > 15000:
         raise ValueError("too_many_football_history_rows")
-    if window_end <= window_start or window_end - window_start > __import__("datetime").timedelta(days=7):
+    if window_end <= window_start or window_end - window_start > timedelta(days=7):
         raise ValueError("football_window_must_be_between_0_and_7_days")
     if not math.isfinite(target_odds) or not 1.01 <= target_odds <= 100.0:
         raise ValueError("target_odds_must_be_between_1_01_and_100")
@@ -263,7 +263,7 @@ def recommend_football_parlay(
     if not competitions:
         raise ValueError("football_history_competition_missing")
 
-    from football_odds_provider import games as fetch_football_odds
+    from football_odds_provider import _competition_match, _key, games as fetch_football_odds
     feed = fetch_football_odds(window_start, window_end, competitions)
     fixtures = []
     for fixture in feed.get("games") or []:
@@ -281,13 +281,22 @@ def recommend_football_parlay(
     per_fixture_diagnostics: dict[str, int] = {}
     analysed = 0
     history_by_comp: dict[str, list[dict]] = {}
+    original_competition_labels: dict[str, str] = {}
     for row in matches:
-        key = "".join(ch for ch in str(row.get("competition") or "").casefold() if ch.isalnum())
+        label = str(row.get("competition") or "").strip()
+        key = _key(label)
+        if not key:
+            continue
         history_by_comp.setdefault(key, []).append(row)
+        original_competition_labels[key] = label
 
     for fixture in fixtures:
-        comp_key = "".join(ch for ch in str(fixture.get("competition") or "").casefold() if ch.isalnum())
-        history = history_by_comp.get(comp_key)
+        fixture_competition = str(fixture.get("competition") or "").strip()
+        matching_key = next((
+            key for key in history_by_comp
+            if _competition_match(fixture_competition, {key})
+        ), None)
+        history = history_by_comp.get(matching_key) if matching_key else None
         if not history:
             skipped["no_exact_history_for_competition"] = skipped.get("no_exact_history_for_competition", 0) + 1
             continue
