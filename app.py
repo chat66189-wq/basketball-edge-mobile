@@ -2272,7 +2272,7 @@ def _backtest_threshold(summary: dict, threshold: float = 0.70) -> dict:
 
 
 def _assess_calibration_gate(result: dict) -> dict:
-    """Require complete, high-volume OOS evidence before automatic moneyline picks."""
+    """Approve each market family only on its own complete walk-forward evidence."""
     summary = result.get("summary") or {}
     global_high = _backtest_threshold(summary, 0.70)
     global_n = int(summary.get("games") or 0)
@@ -2282,24 +2282,25 @@ def _assess_calibration_gate(result: dict) -> dict:
         high_lower = float(high_lower) if high_lower is not None else None
     except (TypeError, ValueError):
         high_lower = None
-    reasons = []
+
+    moneyline_reasons = []
     if result.get("timed_out"):
-        reasons.append("backtest_incompleto_por_tiempo")
+        moneyline_reasons.append("backtest_incompleto_por_tiempo")
     if global_n == 0:
-        reasons.append("sin_partidos_historicos_evaluables")
+        moneyline_reasons.append("sin_partidos_historicos_evaluables")
     else:
         if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
-            reasons.append("menos_de_100_partidos_fuera_de_muestra")
+            moneyline_reasons.append("menos_de_100_partidos_fuera_de_muestra")
         if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
-            reasons.append("acierto_global_del_favorito_inferior_al_60pct")
+            moneyline_reasons.append("acierto_global_del_favorito_inferior_al_60pct")
         if not summary.get("brier_beats_baseline", False):
-            reasons.append("brier_no_supera_la_referencia")
+            moneyline_reasons.append("brier_no_supera_la_referencia")
         if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+            moneyline_reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
         if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+            moneyline_reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
 
-    qualified = []
+    qualified_moneyline_competitions = []
     league_audit = {}
     for competition, comp_summary in (result.get("by_competition") or {}).items():
         high = _backtest_threshold(comp_summary, 0.70)
@@ -2310,17 +2311,17 @@ def _assess_calibration_gate(result: dict) -> dict:
             lower = float(lower) if lower is not None else None
         except (TypeError, ValueError):
             lower = None
-        reasons_for_comp = []
+        comp_reasons = []
         if n < CALIBRATION_MIN_COMPETITION_GAMES:
-            reasons_for_comp.append("muestra_total_insuficiente")
+            comp_reasons.append("muestra_total_insuficiente")
         if float(comp_summary.get("favourite_accuracy") or 0.0) < 0.60:
-            reasons_for_comp.append("acierto_global_menor_al_60pct")
+            comp_reasons.append("acierto_global_menor_al_60pct")
         if not comp_summary.get("brier_beats_baseline", False):
-            reasons_for_comp.append("brier_no_supera_referencia")
+            comp_reasons.append("brier_no_supera_referencia")
         if n_high < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            reasons_for_comp.append("menos_de_50_pronosticos_del_70pct")
+            comp_reasons.append("menos_de_50_pronosticos_del_70pct")
         if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            reasons_for_comp.append("limite_inferior_95pct_menor_al_70pct")
+            comp_reasons.append("limite_inferior_95pct_menor_al_70pct")
         league_audit[competition] = {
             "games": n,
             "favourite_accuracy": comp_summary.get("favourite_accuracy"),
@@ -2328,18 +2329,62 @@ def _assess_calibration_gate(result: dict) -> dict:
             "high_confidence_games": n_high,
             "high_confidence_hit_rate": high.get("hit_rate"),
             "high_confidence_95pct_lower_bound": lower,
-            "eligible": not reasons_for_comp,
-            "reasons": reasons_for_comp,
+            "eligible": not comp_reasons,
+            "reasons": comp_reasons,
         }
-        if not reasons_for_comp:
-            qualified.append(competition)
-    if not qualified:
-        reasons.append("ninguna_competicion_supera_la_validacion_individual")
-    ready = not reasons and bool(qualified)
+        if not comp_reasons:
+            qualified_moneyline_competitions.append(competition)
+    if not qualified_moneyline_competitions:
+        moneyline_reasons.append("ninguna_competicion_supera_la_validacion_individual")
+    moneyline_ready = not moneyline_reasons and bool(qualified_moneyline_competitions)
+
+    market_audit = {}
+    market_eligible_competitions = {}
+    for market in MARKET_DISTRIBUTION_TYPES:
+        market_result = (result.get("market_backtests") or {}).get(market) or {}
+        audit = _assess_market_family(
+            market_result.get("summary") or {},
+            market_result.get("by_competition") or {},
+            bool(result.get("timed_out")),
+        )
+        market_audit[market] = {
+            **audit,
+            "reference_probability": market_result.get("reference_probability", MARKET_REFERENCE_PROBABILITY),
+            "reference_line_method": market_result.get(
+                "reference_line_method",
+                "walk-forward simulation quantile with half-point line; one deterministic direction per game",
+            ),
+            "note": "Valida la distribución del marcador con líneas de referencia propias del modelo; no sustituye cuotas históricas de casas.",
+        }
+        market_eligible_competitions[market] = list(audit.get("eligible_competitions") or [])
+
+    permitted_market_types = []
+    market_eligible_competitions["moneyline"] = (
+        sorted(qualified_moneyline_competitions) if moneyline_ready else []
+    )
+    if moneyline_ready:
+        permitted_market_types.append("moneyline")
+    for market in MARKET_DISTRIBUTION_TYPES:
+        if market_audit[market]["ready"]:
+            permitted_market_types.append(market)
+
+    eligible_competitions = sorted({
+        competition
+        for market in permitted_market_types
+        for competition in market_eligible_competitions.get(market, [])
+    })
+    ready = bool(permitted_market_types and eligible_competitions)
+    reasons = []
+    if not ready:
+        reasons.extend(moneyline_reasons)
+        for market, audit in market_audit.items():
+            if not audit["ready"]:
+                reasons.append("mercado_" + market + "_sin_validacion_walk_forward")
     return {
         "ready": ready,
         "validation_status": "CALIBRATION_GATE_PASSED" if ready else "CALIBRATION_GATE_BLOCKED",
-        "eligible_competitions": sorted(qualified),
+        "eligible_competitions": eligible_competitions,
+        "market_eligible_competitions": market_eligible_competitions,
         "global": {
             "evaluated_games": global_n,
             "favourite_accuracy": summary.get("favourite_accuracy"),
@@ -2351,22 +2396,32 @@ def _assess_calibration_gate(result: dict) -> dict:
             "games_considered": int(result.get("games_considered") or 0),
             "candidate_games_with_complete_scores": int(result.get("candidate_games_with_complete_scores") or 0),
             "candidate_games_after_league_filter": int(result.get("candidate_games_after_league_filter") or 0),
+            "moneyline_ready": moneyline_ready,
         },
         "competition_audit": league_audit,
+        "market_audit": market_audit,
+        "moneyline_reasons": moneyline_reasons,
         "requirements": {
             "minimum_evaluated_games": CALIBRATION_MIN_EVALUATED_GAMES,
             "minimum_high_confidence_games": CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES,
             "minimum_high_confidence_95pct_lower_bound": CALIBRATION_REQUIRED_LOWER_BOUND,
             "minimum_competition_games": CALIBRATION_MIN_COMPETITION_GAMES,
             "minimum_favourite_accuracy": 0.60,
-            "brier_must_beat_baseline": True,
+            "moneyline_brier_must_beat_baseline": True,
+            "distribution_market_brier_must_beat_50pct_baseline": True,
+            "each_market_is_validated_independently": True,
             "backtest_must_be_complete": True,
         },
         "reasons": reasons,
-        "permitted_market_types": ["moneyline"] if ready else [],
-        "note": "El backtest disponible solo valida ganador del partido. Hándicap y totales permanecen bloqueados hasta tener validaciones walk-forward específicas para esos mercados.",
+        "permitted_market_types": permitted_market_types,
+        "note": (
+            "Ganador se valida con backtest de resultados. Hándicap y totales se validan "
+            "por separado con distribuciones de margen/puntos simuladas en walk-forward y "
+            "líneas de referencia derivadas antes del resultado; no hay líneas históricas "
+            "de casas en el historial local. Props de jugadores y mercados de períodos "
+            "siguen bloqueados hasta disponer de estadísticas y validación específicas."
+        ),
     }
-
 
 
 
