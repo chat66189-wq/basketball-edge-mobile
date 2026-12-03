@@ -1174,7 +1174,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   const requestCalibration=async(historyGames,historyStats)=>{
    parlayMessage.textContent='Validando el modelo con partidos históricos fuera de muestra antes de consultar cuotas…';
    const response=await fetch(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    games:historyGames,team_stats:historyStats,simulations:500,minimum_history_games:12,max_games:250,only_eligible_leagues:true
+    games:historyGames,team_stats:historyStats,simulations:500,minimum_history_games:12,max_games:600,only_eligible_leagues:true
    })});
    let result;try{result=await response.json();}catch(_){throw new Error('El servidor devolvió un informe de validación no válido.');}
    if(!response.ok)throw new Error(result.detail||('HTTP '+response.status));
@@ -1187,7 +1187,8 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    brier_no_supera_la_referencia:'el Brier no supera la referencia simple',
    menos_de_50_pronosticos_fuera_de_muestra_del_70pct:'hay menos de 50 pronósticos históricos del 70% o más',
    limite_inferior_95pct_del_grupo_70pct_menor_al_70pct:'el límite inferior de confianza del grupo 70% es menor al 70%',
-   ninguna_competicion_supera_la_validacion_individual:'ninguna competición superó la validación por separado'
+   ninguna_competicion_supera_la_validacion_individual:'ninguna competición superó la validación por separado',
+   sin_partidos_historicos_evaluables:'no se encontraron partidos históricos utilizables; hay que revisar o completar el historial local'
   };
   const showCalibrationBlock=report=>{
    const gate=report.calibration_gate||{};
@@ -1197,14 +1198,28 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const leagues=Object.entries(gate.competition_audit||{}).map(([name,item])=>
     '<tr><td>'+safe(name)+'</td><td>'+Number(item.games||0)+'</td><td>'+Number(item.high_confidence_games||0)+'</td><td>'+pctValue(item.high_confidence_hit_rate)+'</td><td>'+pctValue(item.high_confidence_95pct_lower_bound)+'</td><td>'+(item.eligible?'Aprobada':'Bloqueada')+'</td></tr>'
    ).join('');
+   const historyAudit=Object.entries(report.history_coverage_audit||{}).map(([name,item])=>
+    '<tr><td>'+safe(name)+'</td><td>'+Number(item.complete_games||0)+'</td><td>'+Number(item.teams_with_minimum_history||0)+'/'+Number(item.teams_total||0)+'</td><td>'+Number(item.max_games_for_one_team||0)+'</td><td>'+Number(item.estimated_games_to_import||0)+'</td></tr>'
+   ).join('');
+   const skipped=Object.entries(report.skipped||{}).map(([name,count])=>safe(name)+': '+Number(count)).join(' · ');
+   const brierText=Number(g.evaluated_games||0)>0?(g.brier_beats_baseline?'Sí':'No'):'No calculable: 0 partidos';
+   const diagnostics='<details open><summary>Diagnóstico del historial utilizado</summary>'+
+    '<p>Filas locales: '+Number(report.local_games_count||0)+' partidos · '+Number(report.local_team_stats_count||0)+' registros de equipo.</p>'+
+    '<p>Partidos completos con resultado y box score: '+Number(report.candidate_games_with_complete_scores||0)+' · Después del filtro de ligas: '+Number(report.candidate_games_after_league_filter||0)+' · Considerados: '+Number(report.games_considered||0)+' · Evaluados: '+Number(report.games_evaluated||0)+'</p>'+
+    '<p>Competiciones con historial elegible: '+(report.history_modelable_competitions||[]).map(safe).join(', ')+'</p>'+
+    (skipped?'<p>Descartes durante el backtest: '+skipped+'</p>':'')+
+    (historyAudit?'<table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Juegos completos</th><th>Equipos con 12+</th><th>Máximo por equipo</th><th>Juegos estimados faltantes</th></tr></thead><tbody>'+historyAudit+'</tbody></table>':'<p>No se pudo formar una auditoría por competición; revisá si el CSV/importación contiene fecha, estado final, nombres de equipos y estadísticas completas.</p>')+
+    (report.excluded_competitions?.length?'<p>Ligas descartadas por cobertura: '+report.excluded_competitions.map(safe).join(', ')+'</p>':'')+
+    '</details>';
    parlayResult.innerHTML='<div class="panel"><h3>Control de calibración del modelo</h3><p><strong>Estado:</strong> '+safe(gate.validation_status||'Sin validar')+'</p>'+
     '<p>Partidos fuera de muestra: '+Number(g.evaluated_games||0)+' · Acierto del favorito: '+pctValue(g.favourite_accuracy)+' · Pronósticos ≥70%: '+Number(g.high_confidence_games||0)+' · Acierto del grupo: '+pctValue(g.high_confidence_hit_rate)+' · Límite inferior 95%: '+pctValue(g.high_confidence_95pct_lower_bound)+'</p>'+
-    '<p>Brier mejor que la referencia: '+(g.brier_beats_baseline?'Sí':'No')+' · Backtest completo: '+(g.backtest_timed_out?'No':'Sí')+'</p>'+
+    '<p>Brier mejor que la referencia: '+brierText+' · Límite de tiempo agotado: '+(g.backtest_timed_out?'Sí':'No')+'</p>'+
     (reasons?'<p><strong>Motivos por los que no se habilitan picks:</strong></p><ul>'+reasons+'</ul>':'')+
+    diagnostics+
     (leagues?'<details><summary>Validación por competición</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Eval.</th><th>≥70%</th><th>Acierto</th><th>Límite 95%</th><th>Estado</th></tr></thead><tbody>'+leagues+'</tbody></table></details>':'')+
-    '<p class="notice">No se consultaron cuotas de OddsPapi y no se generó ninguna combinada. El botón solo avanzará cuando la validación demuestre una probabilidad conservadora defendible.</p></div>';
+    '<p class="notice">No se consultaron cuotas de OddsPapi y no se generó ninguna combinada. El sistema necesita historial evaluable y evidencia real; los filtros de probabilidad no se relajan.</p></div>';
    lastRecommendation=null;
-   parlayMessage.textContent='Validación terminada. No se consultaron cuotas: el modelo todavía no demuestra un 70% real.';
+   parlayMessage.textContent='Validación terminada. No se consultaron cuotas: el diagnóstico del historial muestra qué falta completar.';
   };
   let calibration=await requestCalibration(games,teamStats);
   if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
