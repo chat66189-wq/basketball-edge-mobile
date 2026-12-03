@@ -2690,6 +2690,199 @@ def _backtest_history_scope_from_context(
     )
 
 
+
+
+MARKET_DISTRIBUTION_TYPES = ("spread", "total", "home_total", "away_total")
+MARKET_REFERENCE_PROBABILITY = 0.70
+
+
+def _market_reference_forecasts(
+    simulation: GameSimulation,
+    event_id: str,
+    actual_home: float,
+    actual_away: float,
+) -> dict[str, dict[str, Any]]:
+    """Score one pregame 70% distribution forecast per non-moneyline market family.
+
+    Local history has no archived bookmaker lines. For a walk-forward test,
+    derive a half-point reference line from the pregame simulation's 30th/70th
+    percentile, choose direction deterministically from the event ID (not the
+    result), then check the actual final score. This tests score distributions,
+    not historical sportsbook prices or EV.
+    """
+    home_scores = [float(value) for value in simulation.home_scores]
+    away_scores = [float(value) for value in simulation.away_scores]
+    count = min(len(home_scores), len(away_scores))
+    if count < 100:
+        raise ValueError("market_backtest_simulation_sample_too_small")
+    home_scores, away_scores = home_scores[:count], away_scores[:count]
+    margins = [home - away for home, away in zip(home_scores, away_scores)]
+    totals = [home + away for home, away in zip(home_scores, away_scores)]
+    sorted_values = {
+        "spread": sorted(margins),
+        "total": sorted(totals),
+        "home_total": sorted(home_scores),
+        "away_total": sorted(away_scores),
+    }
+    lower_index = min(count - 1, max(0, math.ceil((1.0 - MARKET_REFERENCE_PROBABILITY) * count)))
+    upper_index = min(count - 1, max(0, math.ceil(MARKET_REFERENCE_PROBABILITY * count) - 1))
+    actual_margin = float(actual_home) - float(actual_away)
+    actual_total = float(actual_home) + float(actual_away)
+    actual_values = {
+        "spread": actual_margin,
+        "total": actual_total,
+        "home_total": float(actual_home),
+        "away_total": float(actual_away),
+    }
+    result = {}
+    for market in MARKET_DISTRIBUTION_TYPES:
+        values = sorted_values[market]
+        direction_bit = hashlib.sha256(f"{event_id}:{market}".encode("utf-8")).digest()[0] & 1
+        if market == "spread":
+            if direction_bit == 0:
+                side = "home"
+                threshold = values[lower_index]
+                line = -threshold - 0.5
+                probabilities = [value + line > 0 for value in margins]
+                hit = actual_margin + line > 0
+            else:
+                side = "away"
+                threshold = values[upper_index]
+                line = -threshold + 0.5
+                probabilities = [value + line < 0 for value in margins]
+                hit = actual_margin + line < 0
+        elif direction_bit == 0:
+            side = "over"
+            threshold = values[lower_index]
+            line = threshold - 0.5
+            probabilities = [value > line for value in values]
+            hit = actual_values[market] > line
+        else:
+            side = "under"
+            threshold = values[upper_index]
+            line = threshold + 0.5
+            probabilities = [value < line for value in values]
+            hit = actual_values[market] < line
+        probability = sum(probabilities) / count
+        if probability + 1e-12 < MARKET_REFERENCE_PROBABILITY:
+            raise ValueError("market_backtest_reference_probability_below_70pct")
+        result[market] = {
+            "probability": probability,
+            "hit": bool(hit),
+            "side": side,
+            "reference_line": float(line),
+        }
+    return result
+
+
+def _summarise_market_backtest(rows: list[dict]) -> dict:
+    n = len(rows)
+    if not n:
+        return {"games": 0, "high_confidence_games": 0, "brier_beats_baseline": False}
+    probabilities = [min(1.0, max(0.0, float(row["probability"]))) for row in rows]
+    outcomes = [1.0 if row["hit"] else 0.0 for row in rows]
+    hits = int(sum(outcomes))
+    predicted_mean = sum(probabilities) / n
+    hit_rate = hits / n
+    brier = sum((p - outcome) ** 2 for p, outcome in zip(probabilities, outcomes)) / n
+    # A direction-blind 50/50 baseline is appropriate because direction is
+    # chosen from the event ID before the result is known.
+    baseline_brier = sum((0.5 - outcome) ** 2 for outcome in outcomes) / n
+    high_rows = [
+        (p, row["hit"]) for p, row in zip(probabilities, rows)
+        if p >= MARKET_REFERENCE_PROBABILITY
+    ]
+    high_n = len(high_rows)
+    high_hits = sum(1 for _, hit in high_rows if hit)
+    direction_counts = {}
+    for row in rows:
+        side = str(row.get("side") or "unknown")
+        direction_counts[side] = direction_counts.get(side, 0) + 1
+    return {
+        "games": n,
+        "hit_rate": hit_rate,
+        "mean_predicted_probability": predicted_mean,
+        "calibration_gap_pp": (hit_rate - predicted_mean) * 100.0,
+        "brier_score": brier,
+        "brier_score_50pct_baseline": baseline_brier,
+        "brier_beats_baseline": brier < baseline_brier,
+        "high_confidence_games": high_n,
+        "high_confidence_hits": high_hits,
+        "high_confidence_hit_rate": high_hits / high_n if high_n else None,
+        "high_confidence_95pct_lower_bound": _wilson_lower_bound(high_hits, high_n),
+        "direction_counts": direction_counts,
+    }
+
+
+def _assess_market_family(summary: dict, by_competition: dict, timed_out: bool) -> dict:
+    global_n = int(summary.get("games") or 0)
+    high_n = int(summary.get("high_confidence_games") or 0)
+    try:
+        lower = float(summary.get("high_confidence_95pct_lower_bound"))
+    except (TypeError, ValueError):
+        lower = None
+    global_reasons = []
+    if timed_out:
+        global_reasons.append("backtest_incompleto_por_tiempo")
+    if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+        global_reasons.append("menos_de_100_partidos_fuera_de_muestra")
+    if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+        global_reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+    if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+        global_reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+    if not summary.get("brier_beats_baseline", False):
+        global_reasons.append("brier_no_supera_la_referencia_50pct")
+
+    competition_audit = {}
+    qualified = []
+    for competition, comp_summary in sorted(by_competition.items()):
+        n = int(comp_summary.get("games") or 0)
+        comp_high = int(comp_summary.get("high_confidence_games") or 0)
+        try:
+            comp_lower = float(comp_summary.get("high_confidence_95pct_lower_bound"))
+        except (TypeError, ValueError):
+            comp_lower = None
+        comp_reasons = []
+        if n < CALIBRATION_MIN_COMPETITION_GAMES:
+            comp_reasons.append("muestra_total_insuficiente")
+        if comp_high < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+            comp_reasons.append("menos_de_50_pronosticos_del_70pct")
+        if comp_lower is None or comp_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+            comp_reasons.append("limite_inferior_95pct_menor_al_70pct")
+        if not comp_summary.get("brier_beats_baseline", False):
+            comp_reasons.append("brier_no_supera_referencia_50pct")
+        competition_audit[competition] = {
+            "games": n,
+            "high_confidence_games": comp_high,
+            "high_confidence_hit_rate": comp_summary.get("high_confidence_hit_rate"),
+            "high_confidence_95pct_lower_bound": comp_lower,
+            "brier_beats_baseline": bool(comp_summary.get("brier_beats_baseline", False)),
+            "eligible": not comp_reasons,
+            "reasons": comp_reasons,
+        }
+        if not comp_reasons and not global_reasons:
+            qualified.append(competition)
+    return {
+        "ready": bool(qualified),
+        "global_ready": not global_reasons,
+        "global_reasons": global_reasons,
+        "global": {
+            "games": global_n,
+            "high_confidence_games": high_n,
+            "high_confidence_hit_rate": summary.get("high_confidence_hit_rate"),
+            "high_confidence_95pct_lower_bound": lower,
+            "hit_rate": summary.get("hit_rate"),
+            "mean_predicted_probability": summary.get("mean_predicted_probability"),
+            "calibration_gap_pp": summary.get("calibration_gap_pp"),
+            "brier_score": summary.get("brier_score"),
+            "brier_score_50pct_baseline": summary.get("brier_score_50pct_baseline"),
+            "brier_beats_baseline": bool(summary.get("brier_beats_baseline", False)),
+        },
+        "eligible_competitions": qualified if not global_reasons else [],
+        "competition_audit": competition_audit,
+    }
+
+
 def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int,
                   minimum_history: int, max_games: int, competition_filter: str,
                   time_budget_seconds: float, only_eligible_leagues: bool = True) -> dict:
