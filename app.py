@@ -502,6 +502,25 @@ def espn_status():
     return status()
 
 
+@app.get("/api/espn/fixtures")
+async def espn_fixtures(
+    competitions: str,
+    start_date: str,
+    end_date: str,
+    max_fixtures_per_competition: int = 120,
+):
+    try:
+        from espn_provider import fixtures, ESPNError
+        return await run_in_threadpool(
+            fixtures, competitions, start_date, end_date, max_fixtures_per_competition
+        )
+    except Exception as exc:
+        from espn_provider import ESPNError
+        if isinstance(exc, ESPNError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="espn_fixtures_failed") from exc
+
+
 @app.get("/api/espn/history-sync")
 async def espn_history_sync(
     competitions: str,

@@ -58,6 +58,62 @@ class ESPNProviderTests(unittest.TestCase):
         incomplete = {"statistics": [{"name": "points", "displayValue": "105"}]}
         self.assertIsNone(espn_provider._team_stats(incomplete, 105.0))
 
+    def test_fixture_parser_accepts_scheduled_without_score_and_rejects_started_games(self):
+        start = datetime.now(timezone.utc) + timedelta(days=2)
+        scheduled = _event(start)
+        scheduled["status"] = {"type": {"completed": False, "state": "pre", "name": "STATUS_SCHEDULED"}}
+        for competitor in scheduled["competitions"][0]["competitors"]:
+            competitor.pop("score", None)
+        parsed = espn_provider._fixture_from_scoreboard(
+            scheduled, espn_provider.LEAGUES["nba"], start.date(), start.date()
+        )
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["fixture_id"], "espn-event-123")
+        self.assertEqual(parsed["home_team"], "Home Team")
+        self.assertEqual(parsed["away_team"], "Away Team")
+
+        in_progress = dict(scheduled)
+        in_progress["status"] = {"type": {"completed": False, "state": "in", "name": "STATUS_IN_PROGRESS"}}
+        self.assertIsNone(espn_provider._fixture_from_scoreboard(
+            in_progress, espn_provider.LEAGUES["nba"], start.date(), start.date()
+        ))
+
+        postponed = dict(scheduled)
+        postponed["status"] = {"type": {"completed": False, "state": "pre", "name": "STATUS_POSTPONED"}}
+        self.assertIsNone(espn_provider._fixture_from_scoreboard(
+            postponed, espn_provider.LEAGUES["nba"], start.date(), start.date()
+        ))
+
+    def test_fixtures_reads_public_schedule_without_boxscore_or_odds_calls(self):
+        start = datetime.now(timezone.utc) + timedelta(days=3)
+        event = _event(start)
+        event["status"] = {"type": {"completed": False, "state": "pre", "name": "STATUS_SCHEDULED"}}
+        for competitor in event["competitions"][0]["competitors"]:
+            competitor.pop("score", None)
+
+        def fake_get(path, params=None, ttl=3600):
+            self.assertTrue(path.endswith("/scoreboard"))
+            self.assertEqual(ttl, 6 * 3600)
+            return {"events": [event]}
+
+        with patch.object(espn_provider, "_month_keys", return_value=[start.strftime("%Y%m")]):
+            with patch.object(espn_provider, "_get_json", side_effect=fake_get):
+                result = espn_provider.fixtures(
+                    "NBA", start.date().isoformat(), start.date().isoformat()
+                )
+
+        self.assertEqual(result["provider"], "ESPN public JSON")
+        self.assertEqual(result["fixtures_received"], 1)
+        self.assertEqual(result["fixtures"][0]["fixture_id"], "espn-event-123")
+        self.assertEqual(result["fixtures"][0]["competition"], "NBA")
+
+    def test_fixture_date_window_is_limited_to_31_days(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc).date()
+        end = start + timedelta(days=31)
+        with self.assertRaises(espn_provider.ESPNError) as oversized:
+            espn_provider.fixtures("NBA", start.isoformat(), end.isoformat())
+        self.assertEqual(oversized.exception.status, 422)
+
     def test_sync_imports_only_completed_games_with_two_complete_team_boxscores(self):
         played = datetime.now(timezone.utc) - timedelta(days=20)
         event = _event(played)
@@ -149,6 +205,15 @@ class ESPNProviderTests(unittest.TestCase):
         result = espn_provider.sync("EuroLeague", days=10, max_games_per_league=10)
         self.assertEqual(result["games_received"], 0)
         self.assertEqual(result["competitions_supported"], [])
+
+
+class ESPNFixtureRouteTests(unittest.TestCase):
+    def test_api_exposes_fixture_discovery_endpoint(self):
+        from pathlib import Path
+        app_source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+        self.assertIn('@app.get("/api/espn/fixtures")', app_source)
+        self.assertIn("return await run_in_threadpool(", app_source)
+        self.assertIn("fixtures, competitions, start_date, end_date, max_fixtures_per_competition", app_source)
 
 
 if __name__ == "__main__":
