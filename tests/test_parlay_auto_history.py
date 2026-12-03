@@ -70,6 +70,14 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         self.assertIn("history_deficit_examples:deficits", backtest_flow)
         self.assertNotIn("Object.entries(audit).flatMap", backtest_flow)
 
+    def test_network_retry_wraps_backtest_recommendation_and_espn_sync(self):
+        self.assertIn("async function fetchWithNetworkRetry(url,options={},maxAttempts=3)", HTML)
+        self.assertIn("if(![502,503,504].includes(response.status)", HTML)
+        self.assertIn("Se puede reintentar sin perder los lotes ya guardados", HTML)
+        self.assertIn("fetchWithNetworkRetry(base+'/api/backtest'", HTML)
+        self.assertIn("fetchWithNetworkRetry(base+'/api/parlay/recommend'", HTML)
+        self.assertIn("providerRequest('/api/espn/history-sync?'+query)", HTML)
+
     def test_saved_legacy_sync_is_not_resumed_automatically(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
             "const sportApiFixturesMessage=", 1
