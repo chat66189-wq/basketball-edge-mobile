@@ -35,6 +35,38 @@ def _summary():
 
 
 class ESPNProviderTests(unittest.TestCase):
+    def test_scoreboard_cache_is_bounded_across_multiple_sync_chunks(self):
+        previous = list(espn_provider._CACHE.items())
+        try:
+            espn_provider._CACHE.clear()
+            now = time.time()
+            size = espn_provider._CACHE_MAX_ENTRY_BYTES
+            espn_provider._remember_json("month-a", now + 600, {"month": "a"}, size)
+            espn_provider._remember_json("month-b", now + 600, {"month": "b"}, size)
+            espn_provider._remember_json("month-c", now + 600, {"month": "c"}, size)
+
+            self.assertEqual(list(espn_provider._CACHE.keys()), ["month-b", "month-c"])
+            self.assertLessEqual(len(espn_provider._CACHE), espn_provider._CACHE_MAX_ENTRIES)
+            self.assertLessEqual(
+                sum(entry[2] for entry in espn_provider._CACHE.values()),
+                espn_provider._CACHE_MAX_BYTES,
+            )
+
+            espn_provider._remember_json(
+                "oversized", now + 600, {}, espn_provider._CACHE_MAX_ENTRY_BYTES + 1
+            )
+            self.assertNotIn("oversized", espn_provider._CACHE)
+            self.assertEqual(espn_provider._cached_json("month-b", now)["month"], "b")
+        finally:
+            espn_provider._CACHE.clear()
+            for key, value in previous:
+                espn_provider._CACHE[key] = value
+
+    def test_large_espn_responses_are_processed_serially_with_a_lower_cap(self):
+        self.assertEqual(espn_provider.MAX_SCOREBOARD_WORKERS, 1)
+        self.assertEqual(espn_provider.MAX_WORKERS, 1)
+        self.assertEqual(espn_provider.MAX_RESPONSE_BYTES, 16 * 1024 * 1024)
+
     def test_competition_aliases_are_explicit_and_keep_women_separate(self):
         self.assertEqual(espn_provider._competition_key("NBA"), "nba")
         self.assertEqual(espn_provider._competition_key("NBA G League Tip-Off Tournament"), "nbagleague")
