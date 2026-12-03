@@ -11,14 +11,14 @@ from football_odds_provider import (
 )
 
 
-def market(market_id, name, market_type, length, outcomes, handicap=None, sport_id=SPORT_ID_FOOTBALL):
+def market(market_id, name, market_type, length, outcomes, handicap=None, sport_id=SPORT_ID_FOOTBALL, period="Full Time"):
     return {
         "sportId": sport_id,
         "marketId": market_id,
         "marketName": name,
         "marketType": market_type,
         "marketLength": length,
-        "period": "Full Time",
+        "period": period,
         "playerProp": False,
         "handicap": handicap,
         "outcomes": [
@@ -41,9 +41,34 @@ class FootballOddsCatalogueTests(unittest.TestCase):
         self.assertEqual(_outcome_key("Yes", "btts"), "yes")
         self.assertIsNone(_outcome_key("Home", "btts"))
 
-    def test_non_fulltime_period_is_rejected(self):
+    def test_non_fulltime_period_is_bucketed_exactly(self):
         self.assertTrue(_period_is_fulltime("Full Time"))
         self.assertFalse(_period_is_fulltime("First Half"))
+        from football_odds_provider import _period_key
+        self.assertEqual(_period_key("firsthalf"), "first_half")
+        self.assertEqual(_period_key("1H"), "first_half")
+        self.assertEqual(_period_key("secondhalf"), "second_half")
+        self.assertEqual(_period_key("2H"), "second_half")
+        self.assertIsNone(_period_key("unknown period"))
+
+    def test_half_period_market_catalogue_includes_only_exact_supported_periods(self):
+        rows = [
+            market(20, "Full Time Result", "1x2", 3, ["1", "X", "2"]),
+            market(21, "Full Time Result", "1x2", 3, ["1", "X", "2"], period="firsthalf"),
+            market(22, "Over Under First Half", "total", 2, ["Over", "Under"], 0.5, period="1H"),
+            market(23, "Over Under Second Half", "total", 2, ["Over", "Under"], 0.5, period="secondhalf"),
+            market(24, "Total Corners", "total", 2, ["Over", "Under"], 4.5, period="1H"),
+            market(25, "Total Corners", "total", 2, ["Over", "Under"], 4.5, period="2H"),
+            market(26, "Full Time Result", "1x2", 3, ["1", "X", "2"], period="live_unknown"),
+        ]
+        with patch("football_odds_provider._get", return_value=rows):
+            result = _catalogue()
+        self.assertEqual(set(result), {"20", "21", "22", "23", "24", "25"})
+        self.assertEqual(result["21"]["period"], "first_half")
+        self.assertEqual(result["22"]["period"], "first_half")
+        self.assertEqual(result["23"]["period"], "second_half")
+        self.assertEqual(result["24"]["metric"], "corners_first_half")
+        self.assertEqual(result["25"]["metric"], "corners_second_half")
 
     def test_catalogue_keeps_only_supported_soccer_binary_markets(self):
         rows = [
