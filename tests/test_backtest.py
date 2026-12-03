@@ -105,7 +105,7 @@ class BacktestEligibleLeaguesTests(unittest.TestCase):
             for row in stats
         ]
         result = app_module._run_backtest(
-            games, normalized_stats, 500, 8, 120, "", 60.0, True
+            games, normalized_stats, 1000, 8, 120, "", 60.0, True
         )
         self.assertEqual(result["candidate_games_with_complete_scores"], 200)
         self.assertGreater(result["candidate_games_after_league_filter"], 20)
