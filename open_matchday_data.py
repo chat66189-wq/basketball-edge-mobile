@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import time
+import unicodedata
 from datetime import datetime
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -108,7 +109,9 @@ def _league_index() -> dict[str, dict[str, str]]:
 
 
 def _normalise_search(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+    folded = unicodedata.normalize("NFKD", str(value or "").casefold())
+    ascii_value = "".join(char for char in folded if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", "", ascii_value)
 
 
 def _result_files(season: str) -> list[dict]:
@@ -278,7 +281,8 @@ def import_competition(code: str) -> dict:
     # Recover the UI label from the selected season code. 2627 is the 2026/27
     # football season; calendar-year leagues use the same dataset code.
     year_start = 2000 + int(season_code[:2])
-    season = f"{year_start}-{season_code[2:]}"
+    calendar_year_codes = {"ARG", "BRA", "BOL", "CHI", "COL", "CHN", "JPN", "MEX", "USA"}
+    season = str(year_start) if folder.split("_", 1)[0] in calendar_year_codes else f"{year_start}-{season_code[2:]}"
     games, skipped = _normalise_csv_rows(text, folder, season, season_code)
     if not games:
         raise OpenMatchdayDataError("El archivo publicado no contiene resultados finalizados válidos.", 422)
