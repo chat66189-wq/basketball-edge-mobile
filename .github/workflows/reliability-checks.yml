@@ -1,0 +1,22 @@
+name: Reliability checks
+
+on:
+  push:
+    branches: [main, "fix/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile backend modules
+        run: python -m compileall -q app.py oddspapi_provider.py parlay_optimizer.py
+      - name: Run reliability regression tests
+        run: python -m unittest discover -s . -p 'test_*.py' -v
