@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101827">
   <meta name="description" content="Interfaz local para organizar datos y registrar picks de Basketball Edge Analyst v20.">
   <link rel="manifest" href="manifest.webmanifest">
-  <title>Basketball Edge Analyst v20</title>
+  <title>Basketball &amp; Football Edge Analyst v20</title>
   <style>
     :root{color-scheme:dark;--bg:#0b1220;--panel:#121d30;--panel2:#18263d;--line:#2b3a52;--text:#edf3fb;--muted:#a9b7ca;--accent:#64a8ff;--good:#4fd1a1;--warn:#f4c76b;--bad:#ff8585}
     *{box-sizing:border-box}body{margin:0;background:linear-gradient(180deg,#101a2c 0,#0b1220 300px);color:var(--text);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 14px calc(24px + env(safe-area-inset-bottom));}
@@ -22,9 +22,9 @@
 </head>
 <body>
 <div class="wrap">
-  <header class="top"><div class="eyebrow">Interfaz local · v20</div><h1>Basketball Edge Analyst</h1><div class="sub">Panel móvil para importar datos, ejecutar simulaciones exploratorias y llevar registros.</div></header>
+  <header class="top"><div class="eyebrow">Interfaz local · v20</div><h1>Basketball &amp; Football Edge Analyst</h1><div class="sub">Análisis estadístico independiente de básquet y fútbol, con combinadas exploratorias.</div></header>
   <nav aria-label="Secciones">
-    <button class="active" data-tab="inicio">Inicio</button><button data-tab="datos">Datos CSV</button><button data-tab="picks">Picks</button><button data-tab="modelos">Modelos</button><button data-tab="respaldo">Respaldo</button>
+    <button class="active" data-tab="inicio">Inicio</button><button data-tab="datos">Datos CSV</button><button data-tab="picks">Picks</button><button data-tab="futbol">Fútbol</button><button data-tab="modelos">Modelos</button><button data-tab="respaldo">Respaldo</button>
   </nav>
   <main>
     <section id="tab-inicio">
@@ -39,7 +39,7 @@
 
     <section id="tab-datos" class="hidden">
       <div class="panel"><h2>Importar datos CSV</h2><p class="muted">Elegí el tipo de archivo y cargá un CSV con los encabezados exactos de la plantilla.</p>
-        <label for="dataset-type">Tipo de datos</label><select id="dataset-type"><option value="fixtures">Próximos partidos (fixtures)</option><option value="games">Partidos (games)</option><option value="team_stats">Estadísticas de equipos (team_stats)</option><option value="player_stats">Estadísticas de jugadores (player_stats)</option><option value="odds">Cuotas (odds)</option></select>
+        <label for="dataset-type">Tipo de datos</label><select id="dataset-type"><option value="fixtures">Próximos partidos (fixtures)</option><option value="games">Partidos (games)</option><option value="team_stats">Estadísticas de equipos (team_stats)</option><option value="player_stats">Estadísticas de jugadores (player_stats)</option><option value="odds">Cuotas (odds)</option><option value="football_games">Partidos de fútbol (football_games)</option></select>
         <div class="actions"><button class="action secondary" id="download-template">Descargar plantilla CSV</button></div>
         <label for="csv-file">Archivo CSV</label><input id="csv-file" type="file" accept=".csv,text/csv">
         <div class="actions"><button class="action" id="import-csv">Importar CSV</button></div><div id="import-message" class="fileline" aria-live="polite"></div>
@@ -63,6 +63,43 @@
         <div class="actions"><button class="action" type="submit">Guardar pick</button></div>
       </form></div>
       <div class="panel"><div class="row"><h2>Historial de picks</h2><span class="pill" id="pick-list-count">0</span></div><div id="pick-list" class="empty">Todavía no hay picks registrados.</div></div>
+    </section>
+
+    <section id="tab-futbol" class="hidden">
+      <div class="panel">
+        <div class="row"><h2>Fútbol · modelo propio</h2><span class="pill">EXPLORATORIO</span></div>
+        <p class="small">Esta sección es independiente del motor de básquet. Modela goles con una distribución Poisson de ataque/defensa, ponderación temporal y regularización. No copia probabilidades pronosticadas de otras webs.</p>
+        <p class="notice">La clave de API-Sports de básquet no garantiza acceso a Football API. Se comprobará el acceso real antes de descargar datos. Los resultados importados hoy se etiquetan como históricos retrocargados y no prueban por sí solos la disponibilidad puntual de cada estadística en el pasado.</p>
+        <div id="football-provider-status" class="fileline" aria-live="polite">Proveedor de fútbol sin comprobar.</div>
+        <div class="actions"><button class="action secondary" type="button" id="football-provider-check">Comprobar API-Football</button></div>
+      </div>
+      <div class="panel">
+        <h3>Importar historial de fútbol</h3>
+        <p class="small">Buscá una liga y temporada, y guardá resultados finalizados en este iPhone. Para alcanzar la muestra mínima, podés importar varias temporadas de la misma competición; el modelo las mantiene separadas de otras ligas.</p>
+        <div class="grid">
+          <div><label for="football-season">Año inicial de temporada</label><input id="football-season" type="number" min="1900" max="2100" step="1" value="2026"></div>
+          <div><label for="football-league-search">Buscar liga</label><input id="football-league-search" placeholder="Premier League, La Liga…"></div>
+        </div>
+        <div class="actions"><button class="action secondary" type="button" id="football-find-leagues">Buscar competiciones</button></div>
+        <label for="football-league">Competición</label><select id="football-league"><option value="">Primero buscá competiciones</option></select>
+        <label for="football-history-limit">Máximo de partidos a importar</label><select id="football-history-limit"><option value="100">100</option><option value="250">250</option><option value="500" selected>500</option></select>
+        <div class="actions"><button class="action" type="button" id="football-import-history">Importar resultados finalizados</button></div>
+        <div id="football-import-message" class="fileline" aria-live="polite"></div>
+        <div id="football-history-summary" class="fileline" aria-live="polite">Todavía no se calculó el historial local de fútbol.</div>
+      </div>
+      <div class="panel">
+        <h3>Buscar picks y combinada automática X3</h3>
+        <p class="small">Consulta el calendario y las cuotas de OddsPapi, compara solo ligas con historial local suficiente y busca tres partidos distintos, en la misma casa, con cuota combinada dentro de ±5% del objetivo.</p>
+        <div class="grid">
+          <div><label for="football-start">Desde (hora local)</label><input id="football-start" type="datetime-local" required></div>
+          <div><label for="football-end">Hasta (hora local)</label><input id="football-end" type="datetime-local" required></div>
+        </div>
+        <label for="football-target">Cuota total objetivo</label><input id="football-target" type="number" min="1.01" max="100" step="0.01" value="4.00" required>
+        <p class="small"><strong>Mercados de esta versión:</strong> 1X2, ambos equipos marcan y total de goles con línea .5. Se excluyen líneas asiáticas con devolución, hándicaps, córners, tarjetas y props porque todavía no cuentan con sus propios modelos de distribución y liquidación.</p>
+        <div class="actions"><button class="action" id="football-build-parlay" type="button">Buscar mejores picks y X3 de fútbol</button></div>
+        <div id="football-message" class="fileline" aria-live="polite"></div>
+        <div id="football-result"></div>
+      </div>
     </section>
 
     <section id="tab-modelos" class="hidden">
@@ -188,7 +225,7 @@
       <div class="panel"><h2>Almacenamiento y privacidad</h2><p class="small">Los datos se guardan localmente en el navegador de este dispositivo mediante IndexedDB. No se sincronizan automáticamente con iCloud ni con otros dispositivos. Borrar datos del sitio o del navegador puede eliminarlos. Exportá respaldos periódicos. No subas información sensible a un repositorio público.</p></div>
     </section>
   </main>
-  <footer>Basketball Edge Analyst v20 · Interfaz complementaria no oficial del motor estadístico</footer>
+  <footer>Basketball &amp; Football Edge Analyst v20 · Interfaz complementaria no oficial de los motores estadísticos</footer>
 </div>
 <script>
 'use strict';
@@ -198,7 +235,8 @@ const HEADERS={
  games:['event_id','competition','season','event_time','home_team','away_team','status','home_score','away_score'],
  team_stats:['event_id','team','possessions','points','fga','fgm','fg3a','fg3m','fta','ftm','oreb','dreb','tov'],
  player_stats:['event_id','player_id','team','minutes','points','rebounds','assists','steals','blocks','turnovers','fga','fgm','fg3a','fg3m','fta','ftm'],
- odds:['event_id','market_scope','operator','selection','line','decimal_odds','captured_at','rules']
+ odds:['event_id','market_scope','operator','selection','line','decimal_odds','captured_at','rules'],
+ football_games:['event_id','competition','season','date','home_team','away_team','home_goals','away_goals','status','provider','retrieved_at','capture_mode']
 };
 let db;
 let bookmakerFixtureCache=[];
