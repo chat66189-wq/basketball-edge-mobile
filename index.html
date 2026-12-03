@@ -976,11 +976,10 @@ async function autoTopUpHistoryForFixtures(analysis){
  const selected=candidates.slice(0,1);
  const existingJob=readSavedEspnSyncJob();
  if(existingJob){
-  const resumed=await runSavedHistorySyncJob();
-  let summary=resumed.summary;
-  if(deferred.length)summary+=' Otras competiciones compatibles pendientes para búsquedas posteriores: '+deferred.map(item=>item.label).join(', ')+'.';
-  if(unsupported.length)summary+=' Sin cobertura ESPN: '+unsupported.join(', ')+'.';
-  return {...resumed,summary};
+  return {
+   teamStatsRows:0,gamesAdded:0,
+   summary:'Hay una sincronización anterior pendiente ('+Number(existingJob.completedChunks||0)+'/'+Number(existingJob.totalChunks||0)+' lotes). No se reanudó automáticamente. Podés cancelarla o reanudarla desde los controles de sincronización.'
+  };
  }
  if(!selected.length){
   const deficitText=deficits.length?' Los equipos con muestra corta ya fueron actualizados recientemente o ESPN no puede completar más datos.':'';
@@ -1240,8 +1239,8 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const complete=Number(report.candidate_games_with_complete_scores||0);
    const afterLeague=Number(report.candidate_games_after_league_filter||0);
    const skippedHistory=Number(report.skipped?.historial_insuficiente||0);
-   const shouldRefresh=!report.timed_out&&evaluated<100&&(
-    evaluated===0||skippedHistory>0||considered<100||afterLeague===0||complete===0
+   const shouldRefresh=!report.timed_out&&evaluated<600&&(
+    evaluated<100||skippedHistory>0||considered<100||afterLeague===0||complete===0
    );
    if(!shouldRefresh)return report;
    const fixtureRows=records.filter(r=>r.kind==='dataset'&&r.type==='fixtures').map(r=>r.data||{});
@@ -1254,7 +1253,8 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const byCompetition=new Map(Object.entries(audit).map(([key,value])=>[key,value||{}]));
    const deficits=[];
    const seen=new Set();
-   for(const fixture of inWindow.slice(0,12)){
+   for(const fixture of inWindow.slice(0,40)){
+    if(deficits.length>=12)break;
     const competition=String(fixture.competition||'').trim();
     const home=String(fixture.home_team||fixture.home||'').trim();
     const away=String(fixture.away_team||fixture.away||'').trim();
