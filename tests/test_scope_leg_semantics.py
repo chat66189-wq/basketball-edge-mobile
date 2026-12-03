@@ -24,6 +24,10 @@ def pick(event_id, probability, odds):
         "probability": probability,
         "passes_strict_filters": True,
         "edge_percentage_points": 4.0,
+        "expected_value_per_unit": probability * odds - 1.0,
+        "market_consensus_bookmakers": 2,
+        "quote_age_max_seconds": 30.0,
+        "push_probability": 0.0,
         "score": 1.0,
     }
 
@@ -55,7 +59,7 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
         self.assertIn('"fixture_competitions_in_window": sorted({', APP)
         self.assertNotIn('feed.get("available_competitions", [])[:40]', APP)
         self.assertIn("matches_with_odds_loaded", HTML)
-        self.assertIn("Partidos compatibles con el historial", HTML)
+        self.assertIn("Ligas con historial suficiente", HTML)
 
     def test_birmingham_and_laketown_names_share_one_franchise_history_key(self):
         self.assertIn('if label in {"birminghamsquadron", "laketownsquadron"}', APP)
