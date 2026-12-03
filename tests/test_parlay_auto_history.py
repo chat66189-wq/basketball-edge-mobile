@@ -57,6 +57,23 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         self.assertNotIn("fallbackDeficitLabels", auto_function)
         self.assertNotIn("hasShortHistory&&!deficits.length", auto_function)
 
+    def test_backtest_never_starts_competition_wide_espn_sync(self):
+        backtest_flow = HTML.split("const refreshHistoryBeforeCalibration=async report=>{", 1)[1].split(
+            "const showCalibrationBlock=", 1
+        )[0]
+        self.assertIn("return report;", backtest_flow)
+        self.assertNotIn("autoTopUpHistoryForFixtures(", backtest_flow)
+        self.assertNotIn("history_coverage_audit", backtest_flow)
+
+    def test_saved_sync_can_be_cancelled_without_clearing_imported_history(self):
+        self.assertIn('id="espn-sync-cancel-button"', HTML)
+        cancel_flow = HTML.split("id=\"espn-sync-cancel-button\"", 1)[1].split(
+            "async function autoTopUpHistoryForFixtures", 1
+        )[0]
+        self.assertIn("localStorage.removeItem(ESPN_SYNC_JOB_KEY)", cancel_flow)
+        self.assertIn("renderEspnSyncProgress(null)", cancel_flow)
+        self.assertNotIn("clear", cancel_flow.lower())
+
     def test_automatic_sync_does_not_repeat_recently_synced_team_batches(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
             "const sportApiFixturesMessage=", 1
