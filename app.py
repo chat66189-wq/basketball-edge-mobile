@@ -743,12 +743,8 @@ def _modelable_competition_labels(
         bucket["team_events"].setdefault(away_key, set()).add(event_id)
 
     eligible_labels: list[str] = []
-    audit: dict[str, dict[str, int]] = {}
+    audit: dict[str, dict[str, Any]] = {}
     for comp_key, bucket in by_competition.items():
-        teams_ready = sum(
-            1 for event_ids in bucket["team_events"].values()
-            if len(event_ids) >= minimum_history
-        )
         team_history = [
             {
                 "team": bucket["team_names"].get(team_key, team_key),
