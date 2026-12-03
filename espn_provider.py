@@ -135,7 +135,7 @@ def _get_json(path: str, params: dict | None = None, ttl: int = 3600) -> dict:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ESPNError(
-                    "La respuesta de ESPN superó el límite seguro de 32 MB; se omitió este calendario.",
+                    "La respuesta de ESPN superó el límite seguro de 16 MB; se omitió este calendario.",
                     502,
                 )
             probe = raw.lstrip()
