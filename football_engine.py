@@ -432,23 +432,13 @@ def market_probability(
     line: float | None = None,
     market_context: Mapping[str, Any] | None = None,
 ) -> float:
-    """Return a model probability from the full-time score matrix.
+    """Return an exploratory probability from a goal or count distribution.
 
-    Push markets return the win probability conditional on the stake not being
-    returned. Their unconditional win/push/loss probabilities are available via
-    market_settlement_probabilities and must be used for EV.
+    Push markets return the win probability conditional on no refund. Their
+    unconditional win/push/loss probabilities are returned separately.
     """
-    matrix = _matrix_rows(model)
     market = str(market).strip().lower()
     selection = str(selection).strip().lower()
-
-    def total(predicate) -> float:
-        return sum(
-            probability
-            for home_goals, row in enumerate(matrix)
-            for away_goals, probability in enumerate(row)
-            if predicate(home_goals, away_goals)
-        )
 
     if market in {"count_total", "count_team_home", "count_team_away"}:
         count_matrix = model.get("count_matrix")
@@ -475,6 +465,17 @@ def market_probability(
                 for av, probability in enumerate(row) if av > value
             )
         return float(over if selection == "over" else 1.0 - over)
+
+    matrix = _matrix_rows(model)
+
+    def total(predicate) -> float:
+        return sum(
+            probability
+            for home_goals, row in enumerate(matrix)
+            for away_goals, probability in enumerate(row)
+            if predicate(home_goals, away_goals)
+        )
+
     if market == "one_x_two":
         if selection not in {"home", "draw", "away"}:
             raise ValueError("invalid_1x2_selection")
@@ -483,10 +484,11 @@ def market_probability(
         if selection not in {"1x", "12", "x2"}:
             raise ValueError("invalid_double_chance_selection")
         probs = model["probabilities"]
-        combined = {"1x": probs["home"] + probs["draw"],
-                    "12": probs["home"] + probs["away"],
-                    "x2": probs["draw"] + probs["away"]}[selection]
-        return float(combined)
+        return float({
+            "1x": probs["home"] + probs["draw"],
+            "12": probs["home"] + probs["away"],
+            "x2": probs["draw"] + probs["away"],
+        }[selection])
     if market == "btts":
         if selection not in {"yes", "no"}:
             raise ValueError("invalid_btts_selection")
@@ -505,37 +507,36 @@ def market_probability(
         value = float(line)
         if abs(value % 1.0 - 0.5) > 1e-8:
             raise ValueError("half_goal_team_total_required")
-        if market == "team_total_home":
-            over = total(lambda hg, ag: hg > value)
-        else:
-            over = total(lambda hg, ag: ag > value)
+        over = (
+            total(lambda hg, ag: hg > value)
+            if market == "team_total_home"
+            else total(lambda hg, ag: ag > value)
+        )
         return float(over if selection == "over" else 1.0 - over)
     if market in {"clean_sheet_home", "clean_sheet_away"}:
         if selection not in {"yes", "no"}:
             raise ValueError("invalid_clean_sheet_selection")
-        if market == "clean_sheet_home":
-            yes = total(lambda hg, ag: ag == 0)
-        else:
-            yes = total(lambda hg, ag: hg == 0)
+        yes = (
+            total(lambda hg, ag: ag == 0)
+            if market == "clean_sheet_home"
+            else total(lambda hg, ag: hg == 0)
+        )
         return float(yes if selection == "yes" else 1.0 - yes)
     if market in {"win_to_nil_home", "win_to_nil_away"}:
         if selection not in {"yes", "no"}:
             raise ValueError("invalid_win_to_nil_selection")
-        if market == "win_to_nil_home":
-            yes = total(lambda hg, ag: hg > ag and ag == 0)
-        else:
-            yes = total(lambda hg, ag: ag > hg and hg == 0)
+        yes = (
+            total(lambda hg, ag: hg > ag and ag == 0)
+            if market == "win_to_nil_home"
+            else total(lambda hg, ag: ag > hg and hg == 0)
+        )
         return float(yes if selection == "yes" else 1.0 - yes)
     if market == "odd_even":
         if selection not in {"odd", "even"}:
             raise ValueError("invalid_odd_even_selection")
         odd = total(lambda hg, ag: (hg + ag) % 2 == 1)
         return float(odd if selection == "odd" else 1.0 - odd)
-    if market in {"count_total", "count_team_home", "count_team_away"}:
-        win = market_probability(model, market, selection, line, market_context)
-        push = 0.0
-        loss = max(0.0, 1.0 - win)
-    elif market == "draw_no_bet":
+    if market == "draw_no_bet":
         if selection not in {"home", "away"}:
             raise ValueError("invalid_draw_no_bet_selection")
         probs = model["probabilities"]
@@ -558,16 +559,15 @@ def market_probability(
         else:
             if selection not in {"home", "away"}:
                 raise ValueError("invalid_asian_handicap_selection")
-            # OddsPapi's handicap value is the home-side line; the away
-            # selection receives the mirrored line.
-            if selection == "home":
-                margin = lambda hg, ag: hg - ag + value
-            else:
-                margin = lambda hg, ag: ag - hg - value
+            # OddsPapi's handicap value is the home-side line; mirror it for away.
+            margin = (
+                (lambda hg, ag: hg - ag + value)
+                if selection == "home"
+                else (lambda hg, ag: ag - hg - value)
+            )
             wins = total(lambda hg, ag: margin(hg, ag) > 0)
             pushes = total(lambda hg, ag: margin(hg, ag) == 0)
-        losses = max(0.0, 1.0 - wins - pushes)
-        decisive = wins + losses
+        decisive = wins + max(0.0, 1.0 - wins - pushes)
         if decisive <= 0:
             raise ValueError("asian_market_has_no_decisive_probability")
         return wins / decisive
@@ -612,58 +612,65 @@ def market_settlement_probabilities(
     market_context: Mapping[str, Any] | None = None,
 ) -> dict[str, float]:
     """Return unconditional win/push/loss and conditional decisive-win chance."""
-    matrix = _matrix_rows(model)
     market = str(market).strip().lower()
     selection = str(selection).strip().lower()
-
-    def total(predicate) -> float:
-        return sum(
-            probability
-            for home_goals, row in enumerate(matrix)
-            for away_goals, probability in enumerate(row)
-            if predicate(home_goals, away_goals)
-        )
-
-    if market == "draw_no_bet":
-        if selection not in {"home", "away"}:
-            raise ValueError("invalid_draw_no_bet_selection")
-        win = float(model["probabilities"][selection])
-        push = float(model["probabilities"]["draw"])
-        loss = float(model["probabilities"]["away" if selection == "home" else "home"])
-    elif market == "asian_total":
-        if line is None:
-            raise ValueError("asian_line_required")
-        value = float(line)
-        if value % 1.0 == 0.5:
-            win = market_probability(model, market, selection, value)
-            return {"win": win, "push": 0.0, "loss": max(0.0, 1.0 - win), "conditional_win": win}
-        if selection not in {"over", "under"} or not value.is_integer():
-            raise ValueError("integer_asian_total_required")
-        if selection == "over":
-            win = total(lambda hg, ag: hg + ag > value)
-            loss = total(lambda hg, ag: hg + ag < value)
-        else:
-            win = total(lambda hg, ag: hg + ag < value)
-            loss = total(lambda hg, ag: hg + ag > value)
-        push = total(lambda hg, ag: hg + ag == value)
-    elif market == "asian_handicap":
-        if line is None or not float(line).is_integer():
-            raise ValueError("integer_asian_handicap_required_for_push_settlement")
-        value = float(line)
-        if selection not in {"home", "away"}:
-            raise ValueError("invalid_asian_handicap_selection")
-        # Catalogue handicap is the home-side line; mirror it for away.
-        if selection == "home":
-            margin = lambda hg, ag: hg - ag + value
-        else:
-            margin = lambda hg, ag: ag - hg - value
-        win = total(lambda hg, ag: margin(hg, ag) > 0)
-        loss = total(lambda hg, ag: margin(hg, ag) < 0)
-        push = total(lambda hg, ag: margin(hg, ag) == 0)
-    else:
+    if market in {"count_total", "count_team_home", "count_team_away"}:
         win = market_probability(model, market, selection, line, market_context)
         push = 0.0
         loss = max(0.0, 1.0 - win)
+    else:
+        matrix = _matrix_rows(model)
+
+        def total(predicate) -> float:
+            return sum(
+                probability
+                for home_goals, row in enumerate(matrix)
+                for away_goals, probability in enumerate(row)
+                if predicate(home_goals, away_goals)
+            )
+
+        if market == "draw_no_bet":
+            if selection not in {"home", "away"}:
+                raise ValueError("invalid_draw_no_bet_selection")
+            win = float(model["probabilities"][selection])
+            push = float(model["probabilities"]["draw"])
+            loss = float(model["probabilities"]["away" if selection == "home" else "home"])
+        elif market == "asian_total":
+            if line is None:
+                raise ValueError("asian_line_required")
+            value = float(line)
+            if round(value % 1.0, 8) == 0.5:
+                win = market_probability(model, market, selection, value)
+                push = 0.0
+                loss = max(0.0, 1.0 - win)
+            else:
+                if selection not in {"over", "under"} or not value.is_integer():
+                    raise ValueError("integer_asian_total_required")
+                if selection == "over":
+                    win = total(lambda hg, ag: hg + ag > value)
+                    loss = total(lambda hg, ag: hg + ag < value)
+                else:
+                    win = total(lambda hg, ag: hg + ag < value)
+                    loss = total(lambda hg, ag: hg + ag > value)
+                push = total(lambda hg, ag: hg + ag == value)
+        elif market == "asian_handicap":
+            if line is None or not float(line).is_integer():
+                raise ValueError("integer_asian_handicap_required_for_push_settlement")
+            value = float(line)
+            if selection not in {"home", "away"}:
+                raise ValueError("invalid_asian_handicap_selection")
+            margin = (
+                (lambda hg, ag: hg - ag + value)
+                if selection == "home"
+                else (lambda hg, ag: ag - hg - value)
+            )
+            win = total(lambda hg, ag: margin(hg, ag) > 0)
+            loss = total(lambda hg, ag: margin(hg, ag) < 0)
+            push = total(lambda hg, ag: margin(hg, ag) == 0)
+        else:
+            win = market_probability(model, market, selection, line, market_context)
+            push = 0.0
+            loss = max(0.0, 1.0 - win)
     decisive = win + loss
     if decisive <= 0:
         raise ValueError("market_has_no_decisive_probability")
@@ -673,6 +680,7 @@ def market_settlement_probabilities(
         "loss": float(loss),
         "conditional_win": float(win / decisive),
     }
+
 
 def de_vig_probabilities(
     prices: Mapping[str, float],
