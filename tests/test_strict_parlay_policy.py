@@ -26,6 +26,7 @@ class ExploratoryBestAvailablePolicyTests(unittest.TestCase):
         self.assertNotIn('raise HTTPException(status_code=412', route)
         self.assertIn('all_candidates.extend(candidates)', route)
         self.assertIn('"EXPLORATORY_NOT_VALIDATED"', route)
+        self.assertIn('calibration_gate_ready', route)
 
     def test_manual_quote_flow_also_allows_exploratory_mode(self):
         route = APP.split('@app.post("/api/parlay/bookmaker-recommend")', 1)[1].split(
@@ -64,6 +65,7 @@ class ExploratoryBestAvailablePolicyTests(unittest.TestCase):
         self.assertIn('Buscar picks y combinada automática · mejor ranking', HTML)
         self.assertNotIn('filtro 70%+', HTML)
         self.assertIn('No hay cortes fijos de 70% o 60%', HTML)
+        self.assertNotIn('if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}', HTML)
 
     def test_service_worker_invalidates_previous_cached_interface(self):
         self.assertIn('basketball-edge-v55-exploratory-ranking', SERVICE_WORKER)
