@@ -334,6 +334,141 @@ def _summary_rows(event: dict) -> list[dict]:
     return rows if seen_sides == {"home", "away"} else []
 
 
+
+def _fixture_from_scoreboard(event: dict, spec: dict, start_day: date, end_day: date) -> dict | None:
+    """Parse a future ESPN fixture without requiring a final score or box score."""
+    if not isinstance(event, dict):
+        return None
+    status = event.get("status") or {}
+    status_type = status.get("type") or {}
+    state = str(status_type.get("state") or "").casefold()
+    status_name = str(status_type.get("name") or status_type.get("description") or "").casefold()
+    if status_type.get("completed") or state in {"in", "post"}:
+        return None
+    if any(token in status_name for token in ("postpon", "cancel", "suspend", "final")):
+        return None
+    kickoff = _parse_datetime(event.get("date"))
+    if kickoff is None or not start_day <= kickoff.date() <= end_day:
+        return None
+    competitions = event.get("competitions") or []
+    if not competitions or not isinstance(competitions[0], dict):
+        return None
+    competitors = competitions[0].get("competitors") or []
+    by_side = {}
+    for competitor in competitors:
+        if not isinstance(competitor, dict):
+            continue
+        side = str(competitor.get("homeAway") or "").casefold()
+        team = competitor.get("team") or {}
+        name = team.get("displayName") or team.get("shortDisplayName") or team.get("name")
+        if side in {"home", "away"} and name:
+            by_side[side] = str(name).strip()
+    if set(by_side) != {"home", "away"} or by_side["home"].casefold() == by_side["away"].casefold():
+        return None
+    event_id = str(event.get("id") or "").strip()
+    if not event_id:
+        return None
+    return {
+        "fixture_id": "espn-" + event_id,
+        "competition": spec["competition"],
+        "start_time": kickoff.isoformat(),
+        "home_team": by_side["home"],
+        "away_team": by_side["away"],
+        "status": state or "scheduled",
+    }
+
+
+def fixtures(
+    competitions: str,
+    start_date: str,
+    end_date: str,
+    max_fixtures_per_competition: int = 120,
+) -> dict:
+    """Read cached public ESPN schedules; no odds-provider quota or box-score fan-out."""
+    try:
+        maximum = int(max_fixtures_per_competition)
+    except (TypeError, ValueError):
+        raise ESPNError("max_fixtures_per_competition debe ser un entero.", 422) from None
+    if not 1 <= maximum <= 240:
+        raise ESPNError("El máximo de fixtures por competición debe estar entre 1 y 240.", 422)
+    try:
+        start_day = date.fromisoformat(str(start_date))
+        end_day = date.fromisoformat(str(end_date))
+    except ValueError:
+        raise ESPNError("start_date y end_date deben usar YYYY-MM-DD.", 422) from None
+    if end_day < start_day:
+        raise ESPNError("end_date no puede ser anterior a start_date.", 422)
+    if (end_day - start_day).days + 1 > 31:
+        raise ESPNError("Cada consulta de calendario ESPN puede cubrir como máximo 31 días.", 422)
+
+    labels = [x.strip() for x in re.split(r"[,;|]", str(competitions or "")) if x.strip()]
+    requested_keys = {_competition_key(x) for x in labels}
+    selected = [(key, spec) for key, spec in LEAGUES.items() if key in requested_keys]
+    recognized = {key for key, _ in selected}
+    unsupported = [label for label in labels if _competition_key(label) not in recognized]
+    months = _month_keys(start_day, end_day)
+    results = []
+    failed_scoreboards = 0
+    events_seen = 0
+
+    for _, spec in selected:
+        by_id = {}
+        def fetch_month(month):
+            params = {"dates": month, "limit": 1000}
+            if spec.get("groups"):
+                params["groups"] = spec["groups"]
+            return _get_json(spec["slug"] + "/scoreboard", params, ttl=6 * 3600)
+
+        for offset in range(0, len(months), MAX_SCOREBOARD_WORKERS):
+            batch = months[offset:offset + MAX_SCOREBOARD_WORKERS]
+            with ThreadPoolExecutor(max_workers=MAX_SCOREBOARD_WORKERS) as executor:
+                futures = {executor.submit(fetch_month, month): month for month in batch}
+                for future in as_completed(futures):
+                    try:
+                        scoreboard = future.result()
+                    except ESPNError as exc:
+                        if exc.status == 404:
+                            continue
+                        if exc.status == 429:
+                            raise
+                        failed_scoreboards += 1
+                        continue
+                    except Exception:
+                        failed_scoreboards += 1
+                        continue
+                    rows = scoreboard.get("events") or []
+                    if not isinstance(rows, list):
+                        continue
+                    events_seen += len(rows)
+                    for raw in rows:
+                        fixture = _fixture_from_scoreboard(raw, spec, start_day, end_day)
+                        if fixture:
+                            by_id[fixture["fixture_id"]] = fixture
+                futures.clear()
+        results.extend(sorted(by_id.values(), key=lambda row: row["start_time"])[:maximum])
+
+    results.sort(key=lambda row: row["start_time"])
+    warnings = [
+        "Calendario ESPN público, no oficial y sujeto a cambios; no incluye cuotas ni garantiza cobertura de todas las ligas."
+    ]
+    if unsupported:
+        warnings.append("Competiciones sin mapeo ESPN: " + ", ".join(sorted(set(unsupported))) + ".")
+    if failed_scoreboards:
+        warnings.append(str(failed_scoreboards) + " calendarios mensuales no se pudieron leer.")
+    return {
+        "provider": "ESPN public JSON",
+        "start_date": start_day.isoformat(),
+        "end_date": end_day.isoformat(),
+        "competitions_requested": labels,
+        "competitions_supported": [spec["competition"] for _, spec in selected],
+        "scoreboard_events_seen": events_seen,
+        "fixtures_received": len(results),
+        "failed_scoreboards": failed_scoreboards,
+        "fixtures": results,
+        "warnings": warnings,
+    }
+
+
 def sync(
     competitions: str,
     days: int = 400,
