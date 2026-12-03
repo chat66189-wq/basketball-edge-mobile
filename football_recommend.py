@@ -17,12 +17,18 @@ from football_engine import (
     de_vig_probabilities,
     fit_goal_model,
     market_probability,
+    market_settlement_probabilities,
     median_absolute_deviation,
 )
 from parlay_optimizer import best_automatic_parlay
 
 
-SUPPORTED_MARKETS = {"one_x_two", "double_chance", "btts", "total"}
+SUPPORTED_MARKETS = {
+    "one_x_two", "double_chance", "btts", "total",
+    "team_total_home", "team_total_away", "clean_sheet_home", "clean_sheet_away",
+    "win_to_nil_home", "win_to_nil_away", "odd_even", "correct_score",
+    "three_way_handicap", "draw_no_bet", "asian_total", "asian_handicap",
+}
 MAX_MARKET_DISPERSION_PP = 4.0
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 PROBABILITY_HAIRCUT = 0.03
@@ -53,12 +59,25 @@ def _brand_key(value: str) -> str:
     return "bet365" if key.startswith("bet365") else key
 
 
-def _market_sides(family: str) -> tuple[str, ...]:
+def _market_sides(family: str, market: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    if family == "correct_score":
+        return tuple(str(x) for x in ((market or {}).get("outcome_keys") or []))
     return {
         "one_x_two": ("home", "draw", "away"),
         "double_chance": ("1x", "12", "x2"),
         "btts": ("yes", "no"),
         "total": ("over", "under"),
+        "team_total_home": ("over", "under"),
+        "team_total_away": ("over", "under"),
+        "clean_sheet_home": ("yes", "no"),
+        "clean_sheet_away": ("yes", "no"),
+        "win_to_nil_home": ("yes", "no"),
+        "win_to_nil_away": ("yes", "no"),
+        "odd_even": ("odd", "even"),
+        "draw_no_bet": ("home", "away"),
+        "asian_total": ("over", "under"),
+        "asian_handicap": ("home", "away"),
+        "three_way_handicap": ("home", "draw", "away"),
     }[family]
 
 
@@ -69,8 +88,38 @@ def _selection_label(family: str, side: str, line: float | None) -> tuple[str, s
         return "Doble oportunidad", {"1x": "1X (local o empate)", "12": "12 (gana cualquiera)", "x2": "X2 (empate o visitante)"}[side]
     if family == "btts":
         return "Ambos equipos marcan", {"yes": "Sí", "no": "No"}[side]
-    return "Total de goles", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
-
+    if family == "total":
+        return "Total de goles", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
+    if family in {"team_total_home", "team_total_away"}:
+        team = "local" if family.endswith("_home") else "visitante"
+        return f"Total de goles del {team}", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
+    if family in {"clean_sheet_home", "clean_sheet_away"}:
+        team = "local" if family.endswith("_home") else "visitante"
+        return f"Portería a cero del {team}", "Sí" if side == "yes" else "No"
+    if family in {"win_to_nil_home", "win_to_nil_away"}:
+        team = "local" if family.endswith("_home") else "visitante"
+        return f"El {team} gana sin recibir goles", "Sí" if side == "yes" else "No"
+    if family == "odd_even":
+        return "Total de goles par/impar", "Impar" if side == "odd" else "Par"
+    if family == "correct_score":
+        import re
+        found = re.fullmatch(r"score_(\d+)_(\d+)", side)
+        if found:
+            return "Marcador correcto", f"{found.group(1)}-{found.group(2)}"
+        return "Marcador correcto", {
+            "other_home_win": "Otro resultado a favor del local",
+            "other_draw": "Otro empate",
+            "other_away_win": "Otro resultado a favor del visitante",
+        }[side]
+    if family == "three_way_handicap":
+        return f"Hándicap europeo ({line:+g})", {"home": "Local", "draw": "Empate", "away": "Visitante"}[side]
+    if family == "draw_no_bet":
+        return "Empate no válido", {"home": "Local", "away": "Visitante"}[side]
+    if family == "asian_total":
+        return "Total asiático de goles", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
+    if family == "asian_handicap":
+        return f"Hándicap asiático ({line:+g})", {"home": "Local", "away": "Visitante"}[side]
+    raise ValueError("unsupported_selection_label")
 
 def _competition_labels(matches: Sequence[Mapping[str, Any]]) -> list[str]:
     return sorted({
@@ -106,8 +155,13 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
         "dispersion_over_4pp": 0,
         "unsupported_market": 0,
         "invalid_prices": 0,
+        "markets_with_push": 0,
     }
 
+    line_families = {
+        "total", "team_total_home", "team_total_away", "asian_total",
+        "asian_handicap", "three_way_handicap",
+    }
     for market in fixture.get("markets") or []:
         if not isinstance(market, dict):
             continue
@@ -116,17 +170,34 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             diagnostics["unsupported_market"] += 1
             continue
         line = market.get("line")
-        if family == "total":
+        if family in line_families:
             try:
                 line = float(line)
             except (TypeError, ValueError):
                 diagnostics["unsupported_market"] += 1
                 continue
-            if not (0.5 <= line <= 8.5) or abs(line % 1.0 - 0.5) > 1e-8:
+            if family in {"total", "team_total_home", "team_total_away"}:
+                valid = 0.5 <= line <= 8.5 and abs(line % 1.0 - 0.5) <= 1e-8
+            elif family == "asian_total":
+                valid = 0.5 <= line <= 8.5 and round(line % 1.0, 8) in {0.0, 0.5}
+            elif family == "asian_handicap":
+                valid = -4.0 <= line <= 4.0 and round(line % 1.0, 8) in {0.0, 0.5}
+            else:
+                valid = -3.0 <= line <= 3.0 and line.is_integer() and line != 0
+            if not valid:
                 diagnostics["unsupported_market"] += 1
                 continue
         else:
             line = None
+        if family == "correct_score":
+            keys = set(market.get("outcome_keys") or [])
+            if not {"other_home_win", "other_draw", "other_away_win"}.issubset(keys):
+                diagnostics["unsupported_market"] += 1
+                continue
+        sides = _market_sides(family, market)
+        if len(sides) < 2:
+            diagnostics["unsupported_market"] += 1
+            continue
         diagnostics["groups_seen"] += 1
 
         fair_by_book: dict[str, dict[str, float]] = {}
@@ -135,7 +206,7 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
         for bookmaker, raw_prices in (market.get("bookmakers") or {}).items():
             if not isinstance(raw_prices, dict):
                 continue
-            prices = {side: _finite_price(raw_prices.get(side)) for side in _market_sides(family)}
+            prices = {side: _finite_price(raw_prices.get(side)) for side in sides}
             if any(value is None for value in prices.values()):
                 diagnostics["invalid_prices"] += 1
                 continue
@@ -143,11 +214,12 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             if not identity:
                 continue
             try:
-                fair = de_vig_probabilities(prices)  # type: ignore[arg-type]
+                fair = de_vig_probabilities(
+                    prices, max_overround=2.0 if family == "correct_score" else 1.35
+                )  # type: ignore[arg-type]
             except ValueError:
                 diagnostics["invalid_prices"] += 1
                 continue
-            # Same brand under multiple regional aliases is one independent operator.
             if identity not in fair_by_book:
                 fair_by_book[identity] = fair
                 raw_by_book[identity] = prices  # type: ignore[assignment]
@@ -156,8 +228,6 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
         if len(fair_by_book) < 2:
             continue
         diagnostics["groups_with_consensus"] += 1
-
-        sides = _market_sides(family)
         consensus = {side: median([fair[side] for fair in fair_by_book.values()]) for side in sides}
         ranges_pp = {
             side: (max(fair[side] for fair in fair_by_book.values()) -
@@ -169,11 +239,16 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             diagnostics["dispersion_over_4pp"] += 1
             continue
 
-        model_prices = {}
         try:
-            for side in sides:
-                model_prices[side] = market_probability(model, family, side, line)
-        except ValueError:
+            model_prices = {
+                side: market_probability(model, family, side, line, market)
+                for side in sides
+            }
+            settlements = {
+                side: market_settlement_probabilities(model, family, side, line, market)
+                for side in sides
+            }
+        except (ValueError, KeyError, TypeError):
             diagnostics["unsupported_market"] += 1
             continue
 
@@ -185,13 +260,19 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
             if edge <= 0.0:
                 diagnostics["model_edge_not_positive"] += 1
                 continue
+            settlement = settlements[side]
+            push_probability = max(0.0, min(1.0, float(settlement["push"])))
+            if push_probability > 1e-8:
+                diagnostics["markets_with_push"] += 1
+            conditional_decisive_mass = max(
+                0.0, 1.0 - push_probability
+            )
+            expected_win_mass = conservative_probability * conditional_decisive_mass
             for bookmaker, fair in fair_by_book.items():
-                # A quote is eligible only if the same exact market has a price
-                # at the selected bookmaker and at least two independent peers.
                 raw_price = raw_by_book[bookmaker].get(side)
                 if raw_price is None:
                     continue
-                expected_value = conservative_probability * raw_price - 1.0
+                expected_value = expected_win_mass * raw_price + push_probability - 1.0
                 if expected_value <= 0.0:
                     diagnostics["expected_value_not_positive"] += 1
                     continue
@@ -221,6 +302,9 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "odds": raw_price,
                     "probability": conservative_probability,
                     "raw_model_probability": raw_probability,
+                    "model_unconditional_win_probability": float(settlement["win"]),
+                    "push_probability": push_probability,
+                    "loss_probability": float(settlement["loss"]),
                     "market_probability": market_probability_no_vig,
                     "market_consensus_bookmakers": len(fair_by_book),
                     "market_probability_range_pp": ranges_pp[side],
@@ -228,9 +312,8 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "edge_percentage_points": edge * 100.0,
                     "expected_value_per_unit": expected_value,
                     "quote_age_max_seconds": quote_age,
-                    "push_probability": 0.0,
                     "passes_data_quality_filters": True,
-                    "passes_strict_filters": True,  # compatibility with older pick renderer
+                    "passes_strict_filters": True,
                     "selection_mode": "exploratory",
                     "validation_status": "EXPLORATORY_NOT_VALIDATED",
                     "probability_is_calibrated": False,
@@ -246,7 +329,6 @@ def _analyse_fixture(fixture: dict, history: list[dict], now: datetime) -> tuple
                     "joint_probability_note": "Not applicable to an individual selection.",
                 })
     return candidates, diagnostics
-
 
 def recommend_football_parlay(
     *,
@@ -346,7 +428,7 @@ def recommend_football_parlay(
         "La probabilidad conjunta de la X3 se aproxima multiplicando las probabilidades marginales de tres partidos diferentes; no es un modelo de dependencia entre partidos.",
         "La cobertura histórica depende de los datasets públicos OpenFootball disponibles; las cuotas en vivo dependen del plan de OddsPapi y de los mercados publicados por sus casas.",
         "Cada pierna automática exige al menos 65% de probabilidad estimada conservadora; esto es un filtro, no una tasa de acierto validada ni una garantía.",
-        "Los mercados admitidos en el escáner son 1X2, doble oportunidad, ambos marcan y total de goles con línea .5. No se fuerzan líneas asiáticas, hándicaps, córners, tarjetas ni props sin distribución y reglas específicas.",
+        "El escáner admite los mercados FT que el catálogo de OddsPapi identifica de forma completa: 1X2, doble oportunidad, BTTS, totales, totales por equipo, portería a cero, ganar sin recibir goles, par/impar, marcador correcto y hándicap europeo. DNB y líneas asiáticas enteras se evalúan con devolución y quedan fuera de X3.",
     ]
     if feed.get("provider_warning"):
         warnings.append(str(feed["provider_warning"]))
@@ -358,7 +440,7 @@ def recommend_football_parlay(
         "calibration_gate_ready": False,
         "matches_in_window": int(feed.get("count") or 0),
         "matches_matching_imported_competitions": int(feed.get("matching_fixture_count") or 0),
-        "matches_with_odds_loaded": int(feed.get("matches_with_odds") or len(fixtures)),
+        "matches_with_odds_loaded": int(feed.get("matches_with_odds", len(fixtures)) or 0),
         "matches_analysed": analysed,
         "eligible_market_selections": len(candidates),
         "minimum_leg_probability": MIN_LEG_PROBABILITY,
