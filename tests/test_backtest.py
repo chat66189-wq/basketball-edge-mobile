@@ -304,6 +304,13 @@ class MarketBacktestTests(unittest.TestCase):
 
 @unittest.skipIf(app_module is None, "fastapi is not installed")
 class BacktestHistoryIndexTests(unittest.TestCase):
+    def test_backtest_context_keeps_sorted_availability_index_for_binary_search(self):
+        games, stats = synthetic_league(games=120)
+        contexts, _ = app_module._prepare_backtest_history_contexts(games, stats)
+        context = contexts["nba"]
+        self.assertEqual(context["history_available_times"], sorted(context["history_available_times"]))
+        self.assertEqual(len(context["history_available_times"]), len(context["history_rows"]))
+
     def test_backtest_history_lookback_uses_800_day_shared_scope(self):
         games, stats = synthetic_league(games=180)
         contexts, _ = app_module._prepare_backtest_history_contexts(games, stats)
