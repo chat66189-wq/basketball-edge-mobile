@@ -1722,8 +1722,15 @@ async def recommend_bookmaker_parlay(request: Request):
             best_parlay.pop("rank", None)
             best_parlay["status"] = "EXPLORATORY_NOT_VALIDATED"
 
+        permitted_market_types = sorted(calibration_record["gate"].get("permitted_market_types") or [])
+        permitted_market_labels = {
+            "moneyline": "ganador", "spread": "hándicap", "total": "total del partido",
+            "home_total": "total del local", "away_total": "total del visitante",
+        }
+        permitted_market_text = ", ".join(permitted_market_labels.get(market, market) for market in permitted_market_types)
         warnings = [
-            "EXPLORATORY_NOT_VALIDATED: el modelo no tiene validación walk-forward/holdout aprobada; el 70% no está calibrado ni es una tasa de acierto demostrada.",
+            "Mercados habilitados por backtest independiente: " + (permitted_market_text or "ninguno") + ". La calibración es específica por mercado y competición; no garantiza resultados futuros.",
+            "El backtest de mercado no dispone de cuotas históricas: los hándicaps y totales se contrastan con líneas de referencia explícitas del modelo, no con EV histórico de casas.",
             "Las cuotas se cargaron manualmente; no existe una conexión autenticada ni actualización automática con la casa.",
             "Filtro reforzado: cada pierna debe superar 70% tras un descuento de incertidumbre de 2 puntos; exige simulación bruta >=72%, mercado sin margen >=60%, brecha modelo-mercado <=12 puntos y al menos 12 partidos completos por equipo.",
             "Las cotizaciones manuales usan una sola casa como referencia; no equivalen a consenso de tres operadores.",
@@ -2049,7 +2056,7 @@ async def recommend_parlay(request: Request):
             best_parlay.pop("rank", None)
             best_parlay["status"] = (
                 "BEST_EFFORT_NOT_VALIDATED"
-                if best_effort_fallback_attempted else "EXPLORATORY_NOT_VALIDATED"
+                if best_effort_fallback_attempted else "CALIBRATED_MARKETS_NOT_GUARANTEED"
             )
             best_parlay["passes_strict_filters"] = all(
                 leg.get("passes_strict_filters", False) for leg in best_parlay["legs"]
@@ -2216,8 +2223,16 @@ async def recommend_parlay(request: Request):
                 "minimum_automatic_bookmaker_consensus": MIN_AUTOMATIC_BOOKMAKER_CONSENSUS,
                 "minimum_joint_parlay_probability": MIN_PARLAY_JOINT_PROBABILITY,
                 "required_parlay_legs": 3,
-                "validated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
+                "validated_market_types": permitted_market_types,
                 "permitted_market_competitions": calibration_record["gate"].get("permitted_market_competitions") or {},
+                "reference_line_policy": {
+                    "spread_reference_abs_line": 3.5,
+                    "spread_max_deviation_points": MAX_SPREAD_REFERENCE_LINE_DEVIATION,
+                    "total_reference": "2 * rolling_team_pace * rolling_points_per_possession",
+                    "total_max_deviation_points": MAX_TOTAL_REFERENCE_LINE_DEVIATION,
+                    "team_total_reference": "rolling_team_pace * rolling_points_per_possession",
+                    "team_total_max_deviation_points": MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION,
+                },
                 "base_uncertainty_haircut_pp": PROBABILITY_UNCERTAINTY_HAIRCUT * 100.0,
                 "maximum_dynamic_uncertainty_adjustment_pp": MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT * 100.0,
                 "maximum_market_dispersion_pp": MAX_MARKET_DISPERSION * 100.0,
