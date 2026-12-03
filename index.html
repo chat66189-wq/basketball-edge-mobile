@@ -1212,7 +1212,12 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const analysis={
     fixture_competitions_in_window:labels,
     modelable_competitions:report.history_modelable_competitions||[],
-    history_deficit_examples:report.history_deficit_examples||[],
+    history_deficit_examples:Object.entries(report.history_coverage_audit||{}).flatMap(([competitionKey,audit])=>{
+     const label=labels.find(item=>autoCompetitionKey(item)===competitionKey)||competitionKey;
+     return (audit.team_history||[]).filter(team=>Number(team.games||0)<12).map(team=>({
+      competition:label,home_team:team.team,home_history_games:Number(team.games||0)
+     }));
+    }),
     skipped:{...(report.skipped||{}),historial_insuficiente:Math.max(skippedHistory,fallbackHistoryShort?1:0)},
     competition_history_audit:report.history_coverage_audit||{},
     minimum_history_games:12
