@@ -1174,7 +1174,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   const requestCalibration=async(historyGames,historyStats)=>{
    parlayMessage.textContent='Validando el modelo con partidos históricos fuera de muestra antes de consultar cuotas…';
    const response=await fetch(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-    games:historyGames,team_stats:historyStats,simulations:500,minimum_history_games:12,max_games:600,only_eligible_leagues:true
+    games:historyGames,team_stats:historyStats,simulations:1000,minimum_history_games:12,max_games:600,only_eligible_leagues:true
    })});
    let result;try{result=await response.json();}catch(_){throw new Error('El servidor devolvió un informe de validación no válido.');}
    if(!response.ok)throw new Error(result.detail||('HTTP '+response.status));
