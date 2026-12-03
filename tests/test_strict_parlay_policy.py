@@ -94,6 +94,19 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("superaron la calibración histórica independiente", HTML)
         self.assertIn("no con cuotas históricas de la casa", HTML)
 
+    def test_manual_bookmaker_route_requires_current_calibration_and_exact_x3(self):
+        start = APP.index('@app.post("/api/parlay/bookmaker-recommend")')
+        end = APP.index('@app.get("/api/hoopsapi/status")', start)
+        manual_route = APP[start:end]
+        self.assertIn("CALIBRATION_REPORT_CACHE.get(calibration_id)", manual_route)
+        self.assertIn("_history_fingerprint(all_games, all_stats)", manual_route)
+        self.assertIn("candidate.get(\"passes_strict_filters\", False)", manual_route)
+        self.assertIn("candidate.get(\"market\") in permitted_markets_by_competition", manual_route)
+        self.assertIn("manual_consensus_candidates", manual_route)
+        self.assertIn("manual_consensus_candidates, target_odds, required_legs=3", manual_route)
+        self.assertNotIn("for leg_count in range(1,", manual_route)
+        self.assertIn("MIN_AUTOMATIC_BOOKMAKER_CONSENSUS", manual_route)
+
     def test_one_tap_runs_backtest_before_odds_lookup(self):
         self.assertIn("requestCalibration(games,teamStats)", HTML)
         self.assertLess(HTML.index("let calibration=await requestCalibration(games,teamStats)"), HTML.index("let data=await requestRecommendation(games,teamStats,calibration.calibration_id)"))
