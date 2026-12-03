@@ -88,6 +88,12 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("X3 exacta", HTML)
         self.assertIn('"required_parlay_legs": 3', APP)
 
+    def test_ui_discloses_brier_and_calibrated_but_not_guaranteed_parlay_status(self):
+        self.assertIn("<th>Brier</th>", HTML)
+        self.assertIn("CALIBRATED_MARKETS_NOT_GUARANTEED", APP)
+        self.assertIn("superaron la calibración histórica independiente", HTML)
+        self.assertIn("no con cuotas históricas de la casa", HTML)
+
     def test_one_tap_runs_backtest_before_odds_lookup(self):
         self.assertIn("requestCalibration(games,teamStats)", HTML)
         self.assertLess(HTML.index("let calibration=await requestCalibration(games,teamStats)"), HTML.index("let data=await requestRecommendation(games,teamStats,calibration.calibration_id)"))
