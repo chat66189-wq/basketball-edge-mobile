@@ -1723,7 +1723,7 @@ async def recommend_bookmaker_parlay(request: Request):
             "El backtest de mercado no dispone de cuotas históricas: los hándicaps y totales se contrastan con líneas de referencia explícitas del modelo, no con EV histórico de casas.",
             "Las cuotas se cargaron manualmente; no existe una conexión autenticada ni actualización automática con la casa.",
             "Filtro reforzado: cada pierna debe superar 70% tras un descuento de incertidumbre de 2 puntos; exige simulación bruta >=72%, mercado sin margen >=60%, brecha modelo-mercado <=12 puntos y al menos 12 partidos completos por equipo.",
-            "Las cotizaciones manuales provienen de una sola casa y no equivalen al consenso automático de al menos dos operadores. No se propone una combinada si falta ese consenso independiente.",
+            "Las cotizaciones locales se comparan entre GanamosVIP y Azar247. Cada selección requiere precios recientes de al menos dos operadores y dispersión máxima de 4 puntos porcentuales; las tres piernas finales salen únicamente de la casa seleccionada.",
             "Solo se evalúan ganador, hándicap, total del partido y totales por equipo; cada cotización requiere regla de liquidación confirmada. OT incluido se simula con prórrogas de cinco minutos hasta desempatar; esta extensión usa una aproximación no validada.",
             "No se usan mercados de jugadores, mitades, cuartos, margen, par/impar ni otros mercados no modelados por el motor actual.",
             "El motor no incorpora de forma fiable lesiones, titulares, minutos esperados, descanso ni viajes; se apoya principalmente en puntos y posesiones.",
