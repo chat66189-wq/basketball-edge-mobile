@@ -57,13 +57,37 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         self.assertNotIn("fallbackDeficitLabels", auto_function)
         self.assertNotIn("hasShortHistory&&!deficits.length", auto_function)
 
-    def test_backtest_never_starts_competition_wide_espn_sync(self):
+    def test_calibration_top_up_targets_only_current_fixture_teams(self):
         backtest_flow = HTML.split("const refreshHistoryBeforeCalibration=async report=>{", 1)[1].split(
             "const showCalibrationBlock=", 1
         )[0]
-        self.assertIn("return report;", backtest_flow)
-        self.assertNotIn("autoTopUpHistoryForFixtures(", backtest_flow)
-        self.assertNotIn("history_coverage_audit", backtest_flow)
+        self.assertIn("fixtureRows.filter", backtest_flow)
+        self.assertIn("inWindow.slice(0,40)", backtest_flow)
+        self.assertIn("if(deficits.length>=12)break", backtest_flow)
+        self.assertIn("const compAudit=byCompetition.get(autoCompetitionKey(competition))", backtest_flow)
+        self.assertIn("autoTopUpHistoryForFixtures({", backtest_flow)
+        self.assertIn("history_deficit_examples:deficits", backtest_flow)
+        self.assertNotIn("Object.entries(audit).flatMap", backtest_flow)
+
+    def test_saved_legacy_sync_is_not_resumed_automatically(self):
+        auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
+            "const sportApiFixturesMessage=", 1
+        )[0]
+        self.assertIn("if(existingJob){", auto_function)
+        self.assertIn("No se reanudó automáticamente", auto_function)
+        pending_job_flow = auto_function.split("if(existingJob){", 1)[1].split(
+            "if(!selected.length){", 1
+        )[0]
+        self.assertNotIn("runSavedHistorySyncJob()", pending_job_flow)
+
+    def test_automatic_history_sync_is_one_competition_and_stops_empty_batches(self):
+        auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
+            "const sportApiFixturesMessage=", 1
+        )[0]
+        self.assertIn("const selected=candidates.slice(0,1)", auto_function)
+        self.assertIn("const deferred=candidates.slice(1)", auto_function)
+        self.assertIn("job.noGrowthChunks>=2", HTML)
+        self.assertIn("noDataStoppedCompetitions", HTML)
 
     def test_saved_sync_can_be_cancelled_without_clearing_imported_history(self):
         self.assertIn('id="espn-sync-cancel-button"', HTML)

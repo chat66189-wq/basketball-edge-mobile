@@ -802,6 +802,8 @@ async function runSavedHistorySyncJob(){
  if(espnSyncBusy)return {teamStatsRows:0,gamesAdded:0,summary:'La sincronización ya está en curso.'};
  espnSyncBusy=true;
  espnSyncCancelRequested=false;
+ job.noGrowthChunks=Number(job.noGrowthChunks||0);
+ job.noDataStoppedCompetitions=Array.isArray(job.noDataStoppedCompetitions)?job.noDataStoppedCompetitions:[];
  let lastLabel='';
  renderEspnSyncProgress(job);
  try{
@@ -814,6 +816,7 @@ async function runSavedHistorySyncJob(){
    const competition=job.competitions[job.competitionIndex];
    const chunksForCompetition=Math.ceil(Number(job.days)/Number(job.chunkDays));
    if(job.chunkIndex>=chunksForCompetition){
+    job.noGrowthChunks=0;
     for(const key of competition.cooldownKeys||[])localStorage.setItem(key,String(Date.now()));
     job.competitionIndex+=1;
     job.chunkIndex=0;
@@ -840,9 +843,18 @@ async function runSavedHistorySyncJob(){
    job.duplicateGames=Number(job.duplicateGames||0)+merged.duplicateGames;
    job.teamStatsRowsAdded=Number(job.teamStatsRowsAdded||0)+merged.statsAdded;
    job.warnings=[...new Set([...(job.warnings||[]),...(data.warnings||[])])];
+   job.noGrowthChunks=(merged.gamesAdded>0||merged.statsAdded>0)?0:Number(job.noGrowthChunks||0)+1;
    job.completedChunks=Number(job.completedChunks||0)+1;
    job.chunkIndex+=1;
    job.pendingRange=null;
+   if(job.noGrowthChunks>=2&&job.chunkIndex<chunksForCompetition){
+    const skippedChunks=chunksForCompetition-job.chunkIndex;
+    job.completedChunks=Math.min(Number(job.totalChunks||0),Number(job.completedChunks||0)+skippedChunks);
+    job.chunkIndex=chunksForCompetition;
+    job.noGrowthChunks=0;
+    job.noDataStoppedCompetitions=[...new Set([...(job.noDataStoppedCompetitions||[]),competition.label])];
+    job.warnings=[...new Set([...(job.warnings||[]),'ESPN no agregó partidos ni estadísticas completas en dos lotes consecutivos; se detuvo esa competición para evitar solicitudes vacías.'])];
+   }
    localStorage.setItem(ESPN_SYNC_JOB_KEY,JSON.stringify(job));
    renderEspnSyncProgress(job);
    if(espnSyncCancelRequested){
@@ -868,7 +880,8 @@ async function runSavedHistorySyncJob(){
    teamStatsRows:Number(job.teamStatsRowsAdded||0),
    completedChunks:Number(job.completedChunks||0),
    warnings:job.warnings||[],
-   earlyStoppedCompetitions:job.earlyStoppedCompetitions||[]
+   earlyStoppedCompetitions:job.earlyStoppedCompetitions||[],
+   noDataStoppedCompetitions:job.noDataStoppedCompetitions||[]
   };
   localStorage.removeItem(ESPN_SYNC_JOB_KEY);
   renderEspnSyncProgress(null);
@@ -876,6 +889,7 @@ async function runSavedHistorySyncJob(){
    ' partidos nuevos · '+completed.duplicateGames+' duplicados reconciliados · '+
    completed.teamStatsRows+' registros de equipo nuevos · '+completed.completedChunks+' lotes completados.';
   if(completed.earlyStoppedCompetitions.length)summary+=' Se dejaron de consultar períodos anteriores cuando los equipos objetivo alcanzaron '+Number(job.minimumHistoryGames||12)+' partidos: '+completed.earlyStoppedCompetitions.join(', ')+'.';
+  if(completed.noDataStoppedCompetitions.length)summary+=' Se detuvo antes la importación sin datos nuevos para: '+completed.noDataStoppedCompetitions.join(', ')+'.';
   if(completed.warnings.length)summary+=' '+completed.warnings.join(' ');
   return {...completed,summary};
  }catch(error){
@@ -958,15 +972,14 @@ async function autoTopUpHistoryForFixtures(analysis){
   const bh=Number(audit[b.key]?.estimated_games_to_import||999999);
   return ah-bh||a.label.localeCompare(b.label);
  });
- const deferred=candidates.slice(2);
- const selected=candidates.slice(0,2);
+ const deferred=candidates.slice(1);
+ const selected=candidates.slice(0,1);
  const existingJob=readSavedEspnSyncJob();
  if(existingJob){
-  const resumed=await runSavedHistorySyncJob();
-  let summary=resumed.summary;
-  if(deferred.length)summary+=' Otras competiciones compatibles pendientes para búsquedas posteriores: '+deferred.map(item=>item.label).join(', ')+'.';
-  if(unsupported.length)summary+=' Sin cobertura ESPN: '+unsupported.join(', ')+'.';
-  return {...resumed,summary};
+  return {
+   teamStatsRows:0,gamesAdded:0,
+   summary:'Hay una sincronización anterior pendiente ('+Number(existingJob.completedChunks||0)+'/'+Number(existingJob.totalChunks||0)+' lotes). No se reanudó automáticamente. Podés cancelarla o reanudarla desde los controles de sincronización.'
+  };
  }
  if(!selected.length){
   const deficitText=deficits.length?' Los equipos con muestra corta ya fueron actualizados recientemente o ESPN no puede completar más datos.':'';
@@ -994,6 +1007,8 @@ async function autoTopUpHistoryForFixtures(analysis){
   teamStatsRowsAdded:0,
   warnings:[],
   earlyStoppedCompetitions:[],
+  noGrowthChunks:0,
+  noDataStoppedCompetitions:[],
   pendingRange:null,
   lastError:''
  };
@@ -1216,9 +1231,64 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   // Calibration must evaluate the locally stored historical sample as-is.
   // Broad competition coverage audits are not fixture-level evidence and must
   // never launch a 400-day ESPN import from the backtest path.
+  // Calibration top-ups are restricted to actual teams in the user's fixture window.
   const refreshHistoryBeforeCalibration=async report=>{
    calibrationSyncSummary='';
-   return report;
+   const evaluated=Number(report.games_evaluated||0);
+   const considered=Number(report.games_considered||0);
+   const complete=Number(report.candidate_games_with_complete_scores||0);
+   const afterLeague=Number(report.candidate_games_after_league_filter||0);
+   const skippedHistory=Number(report.skipped?.historial_insuficiente||0);
+   const shouldRefresh=!report.timed_out&&evaluated<600&&(
+    evaluated<100||skippedHistory>0||considered<100||afterLeague===0||complete===0
+   );
+   if(!shouldRefresh)return report;
+   const fixtureRows=records.filter(r=>r.kind==='dataset'&&r.type==='fixtures').map(r=>r.data||{});
+   const inWindow=fixtureRows.filter(item=>{
+    const time=Date.parse(item.start_time||item.event_time||'');
+    return Number.isFinite(time)&&time>=Date.parse(start)&&time<=Date.parse(end);
+   }).sort((x,y)=>String(x.start_time||x.event_time||'').localeCompare(String(y.start_time||y.event_time||'')));
+   if(!inWindow.length)return report;
+   const audit=report.history_coverage_audit||{};
+   const byCompetition=new Map(Object.entries(audit).map(([key,value])=>[key,value||{}]));
+   const deficits=[];
+   const seen=new Set();
+   for(const fixture of inWindow.slice(0,40)){
+    if(deficits.length>=12)break;
+    const competition=String(fixture.competition||'').trim();
+    const home=String(fixture.home_team||fixture.home||'').trim();
+    const away=String(fixture.away_team||fixture.away||'').trim();
+    if(!competition||!home||!away)continue;
+    const key=[autoCompetitionKey(competition),normaliseEspnTeam(home),normaliseEspnTeam(away)].join('|');
+    if(seen.has(key))continue;
+    seen.add(key);
+    const compAudit=byCompetition.get(autoCompetitionKey(competition))||{};
+    const counts=new Map((compAudit.team_history||[]).map(team=>[
+     normaliseEspnTeam(team.team),Number(team.games||0)
+    ]));
+    const homeCount=counts.get(normaliseEspnTeam(home))||0;
+    const awayCount=counts.get(normaliseEspnTeam(away))||0;
+    if(homeCount<12||awayCount<12)deficits.push({
+     competition,home_team:home,away_team:away,
+     home_history_games:homeCount,away_history_games:awayCount,
+     minimum_history_games:12
+    });
+   }
+   if(!deficits.length)return report;
+   const labels=[...new Set(deficits.map(item=>item.competition))];
+   const update=await autoTopUpHistoryForFixtures({
+    fixture_competitions_in_window:labels,
+    history_deficit_examples:deficits,
+    competition_history_audit:audit,
+    minimum_history_games:12
+   });
+   calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
+   if(Number(update.teamStatsRows||0)<=0)return report;
+   records=await allRecords();
+   games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
+   teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
+   parlayMessage.textContent=calibrationSyncSummary+' Volviendo a ejecutar el backtest con el historial actualizado…';
+   return await requestCalibration(games,teamStats);
   };
   const showCalibrationBlock=report=>{
    const gate=report.calibration_gate||{};

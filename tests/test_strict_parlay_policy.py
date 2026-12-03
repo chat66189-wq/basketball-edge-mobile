@@ -68,7 +68,7 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("if(label.startsWith('nbagleague'))return 'nbagleague'", HTML)
 
     def test_service_worker_refreshes_navigation_and_invalidates_prior_cache(self):
-        self.assertIn("basketball-edge-v48-backtest-no-broad-sync", SERVICE_WORKER)
+        self.assertIn("basketball-edge-v49-targeted-history-sync", SERVICE_WORKER)
         self.assertIn("event.request.mode==='navigate'", SERVICE_WORKER)
 
     def test_automatic_parlay_requires_current_walk_forward_calibration(self):
@@ -90,7 +90,7 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("simulations:1000", HTML)
 
 
-    def test_backtest_does_not_trigger_automatic_espn_top_up_before_gate(self):
+    def test_backtest_only_top_ups_teams_in_the_selected_fixture_window(self):
         self.assertIn("refreshHistoryBeforeCalibration", HTML)
         self.assertLess(
             HTML.index("calibration=await refreshHistoryBeforeCalibration(calibration)"),
@@ -99,9 +99,11 @@ class StrictParlayPolicyTests(unittest.TestCase):
         refresh_flow = HTML.split("const refreshHistoryBeforeCalibration=async report=>{", 1)[1].split(
             "const showCalibrationBlock=", 1
         )[0]
-        self.assertIn("return report;", refresh_flow)
-        self.assertNotIn("autoTopUpHistoryForFixtures(", refresh_flow)
-        self.assertNotIn("history_coverage_audit", refresh_flow)
+        self.assertIn("fixtureRows.filter", refresh_flow)
+        self.assertIn("inWindow.slice(0,40)", refresh_flow)
+        self.assertIn("if(deficits.length>=12)break", refresh_flow)
+        self.assertIn("autoTopUpHistoryForFixtures({", refresh_flow)
+        self.assertNotIn("Object.entries(audit).flatMap", refresh_flow)
 
     def test_backtest_uses_normalized_team_matching_but_keeps_12_game_forecast_minimum(self):
         self.assertIn('team_key = _normalise_team_label(row.get("team"))', APP)
