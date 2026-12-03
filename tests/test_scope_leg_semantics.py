@@ -1,7 +1,7 @@
 from pathlib import Path
 import unittest
 
-from parlay_optimizer import MIN_PARLAY_JOINT_PROBABILITY, best_automatic_parlay
+from parlay_optimizer import best_automatic_parlay
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,29 +29,27 @@ def pick(event_id, probability, odds):
 
 
 class ScopeAndLegProbabilityTests(unittest.TestCase):
-    def test_each_leg_must_be_at_least_seventy_percent_but_combo_need_not_be(self):
+    def test_best_available_mode_has_no_individual_or_joint_probability_floor(self):
         result, _ = best_automatic_parlay([
             pick("event-1", 0.70, 2.00),
             pick("event-2", 0.70, 2.00),
         ], 4.00)
 
         self.assertIsNotNone(result)
-        self.assertTrue(all(leg["probability"] >= 0.70 for leg in result["legs"]))
+        self.assertTrue(all(leg["probability"] == 0.70 for leg in result["legs"]))
         self.assertAlmostEqual(result["estimated_hit_probability"], 0.49, places=6)
         self.assertLess(result["estimated_hit_probability"], 0.70)
-        self.assertGreaterEqual(
-            result["estimated_hit_probability"], MIN_PARLAY_JOINT_PROBABILITY
-        )
-        self.assertEqual(result["minimum_leg_probability"], 0.70)
+        self.assertIsNone(result["minimum_leg_probability"])
+        self.assertIsNone(result["minimum_joint_probability"])
 
-    def test_a_single_leg_below_seventy_percent_is_rejected(self):
+    def test_a_lower_probability_leg_is_not_rejected_by_a_fixed_floor(self):
         result, search = best_automatic_parlay([
             pick("event-1", 0.69, 2.00),
             pick("event-2", 0.95, 2.00),
         ], 4.00)
 
-        self.assertIsNone(result)
-        self.assertEqual(search["strict_candidate_selections"], 1)
+        self.assertIsNotNone(result)
+        self.assertEqual(search["strict_candidate_selections"], 2)
 
     def test_history_top_up_uses_real_odds_fixtures_not_global_catalogue(self):
         self.assertIn('"fixture_competitions_in_window": sorted({', APP)
@@ -86,12 +84,11 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
         self.assertIn("Equipos por debajo del mínimo", HTML)
         self.assertIn("quotaAndProvider", HTML)
 
-    def test_probability_threshold_scope_is_explicit(self):
-        self.assertIn('"minimum_estimated_leg_probability": MIN_ESTIMATED_LEG_PROBABILITY', APP)
-        self.assertIn('"minimum_probability_scope": "each_parlay_leg_individually"', APP)
-        self.assertIn('"minimum_joint_probability_scope": "whole_parlay_product_estimate"', APP)
-        self.assertIn("CADA pick individual de la combinada", HTML)
-        self.assertIn("el conjunto no necesita 70%", HTML)
+    def test_probability_floor_is_absent_and_exploratory_status_is_disclosed(self):
+        self.assertIn('"minimum_probability_scope": "ranking_only_no_probability_floor"', APP)
+        self.assertIn('"minimum_joint_probability_scope": "reported_estimate_only_no_joint_floor"', APP)
+        self.assertIn("No hay cortes fijos de 70% o 60%", HTML)
+        self.assertIn("EXPLORATORY_NOT_VALIDATED", APP)
 
     def test_espn_history_imports_are_processed_with_bounded_memory(self):
         self.assertIn("MAX_SCOREBOARD_WORKERS = 1", ESPN)
