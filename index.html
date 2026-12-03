@@ -1202,8 +1202,8 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
   lastRecommendation=data;
   const stats='<p>Casa: '+safe(data.house)+' · Partidos en ventana: '+data.matches_in_window+' · Analizados: '+data.matches_analysed+' · Selecciones elegibles: '+data.eligible_market_selections+'</p>'+
-   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones con mercado no calibrado excluidas: '+Number(data.unvalidated_market_quotes||0)+' · Sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+'</p>'+
-   '<p>Mercados calibrados: '+(data.calibrated_market_types||[]).map(safe).join(', ')+' · Selecciones con consenso independiente: '+Number(data.manual_consensus_eligible_selections||0)+'</p>';
+   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+' · Mercados no soportados excluidos: '+data.unsupported_market_quotes+'</p>'+
+   '<p>Calibración histórica aprobada: '+(data.calibration_gate_ready?'Sí':'No; ranking exploratorio')+' · Selecciones con consenso independiente: '+Number(data.manual_consensus_eligible_selections||0)+'</p>';
   const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">No analizados: '+Object.entries(data.skipped).map(([k,v])=>safe(k)+' ('+v+')').join(' · ')+'</p>':'';
   let body='<div class="panel"><div class="row"><h3>Resultado con cuotas de '+safe(house)+'</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
   if(data.top_picks&&data.top_picks.length){
@@ -1220,7 +1220,7 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   }else{
    body+='<p class="notice">'+(Number(data.manual_consensus_eligible_selections||0)<3?
     'No se generó una X3: las cuotas cargadas de '+safe(house)+' no aportan consenso independiente de al menos dos operadores para cada selección. La ruta automática con OddsPapi utiliza varias casas y puede buscar una X3 en un solo operador.':
-    'No se encontró una X3 exacta dentro de la banda de ±5% de la cuota objetivo que mantenga el 70% conservador por pierna y el 30% de probabilidad conjunta.')+'</p>';
+    'No se encontró una X3 exacta dentro de la banda de ±5% de la cuota objetivo con tres eventos distintos, un mismo operador y los controles de historial, consenso y valor positivo.')+'</p>';
   }
   body+='<h3>Advertencias del análisis</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul></div>';
   parlayResult.innerHTML=body;
@@ -1535,10 +1535,10 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   if(data.top_picks&&data.top_picks.length){
    body+='<h3>Mejores picks individuales encontrados</h3>'+data.top_picks.slice(0,8).map((c,i)=>parlayCandidateHtml(c,i)).join('');
   }else{
-   body+='<p class="notice">'+(data.best_effort?.fallback_attempted?'No se encontró ninguna selección o combinada alternativa que cumpliera incluso los filtros mínimos de mejor esfuerzo.':'Ningún mercado superó todos los filtros reforzados (70% conservador, simulación y mercado concordantes, muestra suficiente y cuotas frescas). No se fuerza una recomendación.')+'</p>';
+   body+='<p class="notice">No se encontró una selección con ventaja estimada y valor esperado positivos entre los mercados, horarios y cuotas disponibles. No se fuerza una recomendación.</p>';
   }
   if(data.best_parlay){
-   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Combinada propuesta</h3>'+
+   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Mejor X3 exploratoria</h3>'+
     '<p><strong>Operador:</strong> '+safe(data.best_parlay.bookmaker)+'</p>'+
     '<p><strong>Cuota objetivo:</strong> '+Number(data.target_odds).toFixed(2)+' · Banda permitida ±'+Number(data.target_odds_band?.tolerance_percent||5).toFixed(0)+'% ('+Number(data.target_odds_band?.minimum||data.target_odds*0.95).toFixed(2)+'–'+Number(data.target_odds_band?.maximum||data.target_odds*1.05).toFixed(2)+')</p>'+
      '<p><strong>Cuota combinada:</strong> '+Number(data.best_parlay.combined_odds).toFixed(2)+' · Desvío '+(Number(data.best_parlay.odds_deviation)>=0?'+':'')+Number(data.best_parlay.odds_deviation).toFixed(2)+' ('+(Number(data.best_parlay.odds_deviation_percent)>=0?'+':'')+Number(data.best_parlay.odds_deviation_percent).toFixed(1)+'%) · <strong>Probabilidad estimada:</strong> '+pct(data.best_parlay.estimated_hit_probability)+'</p>'+
