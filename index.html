@@ -1693,7 +1693,7 @@ document.getElementById('football-find-leagues').addEventListener('click',async(
  const select=document.getElementById('football-league');
  try{
   const season=String(document.getElementById('football-season').value||'').trim();
-  if(!/^\\d{4}$/.test(season))throw new Error('La temporada debe ser un año de cuatro cifras, por ejemplo 2026.');
+  if(!/^\d{4}$/.test(season))throw new Error('La temporada debe ser un año de cuatro cifras, por ejemplo 2026.');
   footballImportMessage.textContent='Buscando ligas de fútbol para la temporada '+season+'…';
   const search=document.getElementById('football-league-search').value.trim();
   const params=new URLSearchParams({season,...(search?{search}:{})});
@@ -1739,7 +1739,7 @@ document.getElementById('football-import-history').addEventListener('click',asyn
  }catch(error){output.textContent='No se pudo importar el historial de fútbol: '+error.message;}
 });
 
-function footballPickHtml(candidate){
+function footballPickHtml(candidate,index){
  return '<article class="record"><strong>'+safe(candidate.game)+'</strong>'+
   '<p>'+safe(candidate.competition)+' · '+new Date(candidate.start_time).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'</p>'+
   '<p><strong>'+safe(candidate.market_label)+' · '+safe(candidate.selection)+'</strong></p>'+
@@ -1749,7 +1749,8 @@ function footballPickHtml(candidate){
   ' · Total '+Number(candidate.expected_total_goals).toFixed(2)+'</p>'+
   '<p>Ventaja estimada '+Number(candidate.edge_percentage_points).toFixed(1)+' pp · EV teórico '+(Number(candidate.expected_value_per_unit)*100).toFixed(1)+'%</p>'+
   '<p class="small">Historial usado: '+Number(candidate.historical_games_used)+' partidos de la competición · '+Number(candidate.home_history_games)+' registros del local y '+Number(candidate.away_history_games)+' del visitante.</p>'+
-  '<p class="small">Supera controles de integridad, consenso y valor; sigue sin validación histórica.</p></article>';
+  '<p class="small">Supera controles de integridad, consenso y valor; sigue sin validación histórica.</p>'+
+  '<button class="action secondary" type="button" data-football-save-index="'+index+'">Guardar este pick</button></article>';
 }
 
 document.getElementById('football-build-parlay').addEventListener('click',async()=>{
@@ -1789,7 +1790,7 @@ document.getElementById('football-build-parlay').addEventListener('click',async(
   const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">Omitidos: '+Object.entries(data.skipped).map(([key,value])=>safe(key)+' ('+Number(value)+')').join(' · ')+'</p>':'';
   let body='<div class="panel"><div class="row"><h3>Resultado de fútbol</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
   if(data.top_picks&&data.top_picks.length){
-   body+='<h3>Mejores picks individuales</h3>'+data.top_picks.slice(0,8).map(footballPickHtml).join('');
+   body+='<h3>Mejores picks individuales</h3>'+data.top_picks.slice(0,8).map((candidate,index)=>footballPickHtml(candidate,index)).join('');
   }else{
    body+='<p class="notice">No se encontró una selección con ventaja y EV positivos entre los mercados disponibles y el historial compatible. No se fuerza un pick.</p>';
   }
@@ -1816,14 +1817,18 @@ document.getElementById('football-build-parlay').addEventListener('click',async(
 });
 
 footballResult.addEventListener('click',async event=>{
- if(event.target.dataset.footballSaveCombo!=='1'||!lastFootballRecommendation?.best_parlay)return;
- const legs=lastFootballRecommendation.best_parlay.legs||[];
- if(legs.length!==3)return;
+ const saveIndex=event.target.dataset.footballSaveIndex;
+ const saveCombo=event.target.dataset.footballSaveCombo;
+ if(!lastFootballRecommendation)return;
+ let selections=[];
+ if(saveCombo==='1'&&lastFootballRecommendation.best_parlay)selections=lastFootballRecommendation.best_parlay.legs||[];
+ else if(saveIndex!==undefined&&lastFootballRecommendation.top_picks?.[Number(saveIndex)])selections=[lastFootballRecommendation.top_picks[Number(saveIndex)]];
+ if(!selections.length)return;
  const stamp=Date.now();
- for(let i=0;i<legs.length;i++){
-  const leg=legs[i];
+ for(let i=0;i<selections.length;i++){
+  const leg=selections[i];
   await putRecord({
-   key:'pick:'+stamp+':football:'+i,
+   key:'pick:'+stamp+':football:'+i+':'+String(leg.event_id||''),
    kind:'pick',
    sport:'football',
    event:leg.game,
@@ -1839,7 +1844,7 @@ footballResult.addEventListener('click',async event=>{
   });
  }
  await refresh();
- footballMessage.textContent='Se guardaron las tres selecciones de fútbol en el historial general de picks.';
+ footballMessage.textContent=selections.length===3?'Se guardaron las tres selecciones de fútbol en el historial general de picks.':'Se guardó el pick de fútbol en el historial general.';
 });
 
 document.getElementById('analysis-asof').value=localDateTimeValue(new Date());
