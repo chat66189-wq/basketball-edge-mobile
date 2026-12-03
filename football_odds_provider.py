@@ -33,9 +33,9 @@ def _period_key(value: Any) -> str | None:
     key = _key(value)
     if key in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}:
         return "full_time"
-    if key in {"firsthalf", "1sthalf", "half1", "h1", "1h", "firstperiod", "period1"}:
+    if key in {"firsthalf", "halftime", "1sthalf", "half1", "h1", "1h", "firstperiod", "period1", "ht"}:
         return "first_half"
-    if key in {"secondhalf", "2ndhalf", "half2", "h2", "2h", "secondperiod", "period2"}:
+    if key in {"secondhalf", "2ndhalf", "half2", "h2", "2h", "secondperiod", "period2", "2ht"}:
         return "second_half"
     return None
 
@@ -87,6 +87,8 @@ def _stat_metric(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
     period = _period_key(row.get("period"))
+    if any(token in name for token in ("hometeam", "awayteam", "participant1", "participant2")):
+        return None
     if "corner" in name:
         metric = (
             "corners_first_half" if period == "first_half"
