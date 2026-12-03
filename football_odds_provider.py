@@ -283,10 +283,12 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
     matching = list(fixtures_by_id.values())
     matching.sort(key=lambda x: str(x.get("startTime") or ""))
     if not matching:
-        remaining = int(account.get("requests_remaining") or 0)
+        after_fixtures = account_status(force_refresh=True)
+        remaining = int(after_fixtures.get("requests_remaining") or 0)
         return {
             "games": [], "count": 0, "matching_fixture_count": 0,
             "odds_requests_made": fixture_calls,
+            "total_requests_made": fixture_calls,
             "quota_remaining_before_scan": account.get("requests_remaining"),
             "quota_remaining_after_scan": remaining,
             "bookmakers_requested": selected,
@@ -306,8 +308,13 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
     groups = [chosen_tournaments[i:i + MAX_TOURNAMENT_IDS_PER_CALL]
               for i in range(0, len(chosen_tournaments), MAX_TOURNAMENT_IDS_PER_CALL)]
     if not groups:
+        after_fixtures = account_status(force_refresh=True)
         return {
             "games": [], "count": len(matching), "matching_fixture_count": len(matching),
+            "odds_requests_made": fixture_calls,
+            "total_requests_made": fixture_calls,
+            "quota_remaining_before_scan": account.get("requests_remaining"),
+            "quota_remaining_after_scan": after_fixtures.get("requests_remaining"),
             "provider_warning": "Los fixtures de OddsPapi no incluyeron tournamentId; no es posible consultar cuotas en bloque.",
         }
 
@@ -326,18 +333,20 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         )
     catalogue = _catalogue()
     boards_by_fixture: dict[str, dict] = {}
-    requests_made = fixture_calls
+    requests_made = fixture_calls + market_request_cost
+    odds_calls_made = 0
     for bookmaker in selected:
         for group in groups:
+            if odds_calls_made:
+                # OddsPapi documents a one-second cooldown between bulk calls.
+                time.sleep(1.05)
             payload = _get(
                 "odds-by-tournaments",
                 {"tournamentIds": ",".join(group), "bookmaker": bookmaker, "language": "en", "verbosity": 3},
                 ttl=30,
             )
             requests_made += 1
-            if requests_made > fixture_calls:
-                # OddsPapi documents a one-second cooldown for this bulk endpoint.
-                time.sleep(1.05)
+            odds_calls_made += 1
             for row in _fixture_rows(payload):
                 fixture_id = str(row.get("fixtureId") or "")
                 if fixture_id not in fixtures_by_id:
@@ -363,6 +372,8 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "matching_fixture_count": len(matching),
         "matches_with_odds": len(games_out),
         "odds_requests_made": requests_made,
+        "total_requests_made": requests_made,
+        "bulk_odds_requests_made": odds_calls_made,
         "fixture_requests_made": fixture_calls,
         "quota_remaining_before_scan": account.get("requests_remaining"),
         "quota_remaining_after_scan": final_account.get("requests_remaining"),
