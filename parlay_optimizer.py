@@ -20,16 +20,21 @@ def _parlay_rank(hit_probability: float, combined_odds: float,
 
 
 def best_automatic_parlay(source: list[dict], target_odds: float,
-                          required_legs: int | None = None) -> tuple[dict | None, dict]:
+                          required_legs: int | None = None,
+                          minimum_leg_probability: float = 0.65) -> tuple[dict | None, dict]:
     """Search exploratory X3s while preserving alternatives and integrity checks per event."""
     if required_legs is not None and not 1 <= int(required_legs) <= 8:
         raise ValueError("required_legs_must_be_between_1_and_8")
+    minimum_probability = float(minimum_leg_probability)
+    if not math.isfinite(minimum_probability) or not 0.0 < minimum_probability <= 1.0:
+        raise ValueError("minimum_leg_probability_must_be_between_0_and_1")
     counts_to_search = [int(required_legs)] if required_legs is not None else range(1, 9)
     target_min, target_max = _parlay_odds_band(target_odds)
     target_log = math.log(target_odds)
     minimum_log = math.log(target_min)
     maximum_log = math.log(target_max)
     by_bookmaker: dict[str, dict[str, dict[tuple, dict]]] = {}
+    rejected_below_probability_floor = 0
 
     def candidate_rank(item: dict) -> tuple[float, float, float, float]:
         return (
@@ -59,6 +64,9 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
             quote_age = float(item.get("quote_age_max_seconds"))
             push_probability = float(item.get("push_probability") or 0.0)
         except (TypeError, ValueError):
+            continue
+        if probability < minimum_probability:
+            rejected_below_probability_floor += 1
             continue
         if (
             not all(math.isfinite(value) for value in (
@@ -96,6 +104,8 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
         "log_odds_bucket_step": 0.05,
         "dynamic_programming_log_odds_resolution": 0.0005,
         "required_legs": int(required_legs) if required_legs is not None else None,
+        "minimum_leg_probability": minimum_probability,
+        "rejected_below_probability_floor": rejected_below_probability_floor,
     }
     step = 0.0005
     for bookmaker, events in by_bookmaker.items():
@@ -174,9 +184,9 @@ def best_automatic_parlay(source: list[dict], target_odds: float,
                         "odds_deviation": combined_odds - target_odds,
                         "odds_deviation_percent": ((combined_odds / target_odds) - 1.0) * 100.0,
                         "estimated_hit_probability": hit_probability,
-                        "minimum_leg_probability": None,
+                        "minimum_leg_probability": minimum_probability,
                         "minimum_joint_probability": None,
-                        "probability_scope": "ranking_only_no_probability_floor",
+                        "probability_scope": "minimum_conservative_estimated_leg_probability_0_65",
                         "joint_probability_method": "product_of_leg_estimates_assuming_approximate_independence",
                         "optimization_method": "grouped_log_odds_dynamic_programming",
                         "legs": list(legs),

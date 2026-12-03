@@ -22,10 +22,11 @@ from football_engine import (
 from parlay_optimizer import best_automatic_parlay
 
 
-SUPPORTED_MARKETS = {"one_x_two", "btts", "total"}
+SUPPORTED_MARKETS = {"one_x_two", "double_chance", "btts", "total"}
 MAX_MARKET_DISPERSION_PP = 4.0
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 PROBABILITY_HAIRCUT = 0.03
+MIN_LEG_PROBABILITY = 0.65
 MAX_FIXTURES_TO_ANALYSE = 120
 
 
@@ -55,6 +56,7 @@ def _brand_key(value: str) -> str:
 def _market_sides(family: str) -> tuple[str, ...]:
     return {
         "one_x_two": ("home", "draw", "away"),
+        "double_chance": ("1x", "12", "x2"),
         "btts": ("yes", "no"),
         "total": ("over", "under"),
     }[family]
@@ -63,6 +65,8 @@ def _market_sides(family: str) -> tuple[str, ...]:
 def _selection_label(family: str, side: str, line: float | None) -> tuple[str, str]:
     if family == "one_x_two":
         return "Resultado final 1X2", {"home": "Local", "draw": "Empate", "away": "Visitante"}[side]
+    if family == "double_chance":
+        return "Doble oportunidad", {"1x": "1X (local o empate)", "12": "12 (gana cualquiera)", "x2": "X2 (empate o visitante)"}[side]
     if family == "btts":
         return "Ambos equipos marcan", {"yes": "Sí", "no": "No"}[side]
     return "Total de goles", ("Más de " if side == "over" else "Menos de ") + f"{line:g}"
@@ -316,10 +320,15 @@ def recommend_football_parlay(
             key = str(exc).split(":")[0]
             skipped[key] = skipped.get(key, 0) + 1
 
-    candidates = [
+    data_quality_candidates = [
         item for item in all_candidates
         if item.get("passes_data_quality_filters")
     ]
+    candidates = [
+        item for item in data_quality_candidates
+        if float(item.get("probability") or 0.0) >= MIN_LEG_PROBABILITY
+    ]
+    excluded_below_probability_floor = len(data_quality_candidates) - len(candidates)
     by_event = {str(item.get("event_id")) for item in candidates if item.get("event_id")}
     top_picks = sorted(
         candidates,
@@ -335,8 +344,9 @@ def recommend_football_parlay(
         "Modelo propio de goles Poisson ataque/defensa, con ponderación temporal y regularización; no utiliza porcentajes predictivos de terceros.",
         "MODO EXPLORATORIO: no hay validación walk-forward por liga/mercado integrada todavía. Las probabilidades no están calibradas ni garantizan resultados.",
         "La probabilidad conjunta de la X3 se aproxima multiplicando las probabilidades marginales de tres partidos diferentes; no es un modelo de dependencia entre partidos.",
-        "La cobertura depende del historial de cada competición, la suscripción de API-Football y los mercados/casas de OddsPapi disponibles.",
-        "Los mercados admitidos en esta primera versión son 1X2, ambos equipos marcan y total de goles con línea .5. No se fuerzan líneas enteras/asiáticas, handicaps, córners, tarjetas ni props.",
+        "La cobertura histórica depende de los datasets públicos OpenFootball disponibles; las cuotas en vivo dependen del plan de OddsPapi y de los mercados publicados por sus casas.",
+        "Cada pierna automática exige al menos 65% de probabilidad estimada conservadora; esto es un filtro, no una tasa de acierto validada ni una garantía.",
+        "Los mercados admitidos en el escáner son 1X2, doble oportunidad, ambos marcan y total de goles con línea .5. No se fuerzan líneas asiáticas, hándicaps, córners, tarjetas ni props sin distribución y reglas específicas.",
     ]
     if feed.get("provider_warning"):
         warnings.append(str(feed["provider_warning"]))
@@ -351,6 +361,8 @@ def recommend_football_parlay(
         "matches_with_odds_loaded": int(feed.get("matches_with_odds") or len(fixtures)),
         "matches_analysed": analysed,
         "eligible_market_selections": len(candidates),
+        "minimum_leg_probability": MIN_LEG_PROBABILITY,
+        "excluded_below_probability_floor": excluded_below_probability_floor,
         "eligible_games_with_candidates": len(by_event),
         "minimum_history_games": MIN_TEAM_HISTORY,
         "minimum_league_history": MIN_LEAGUE_HISTORY,

@@ -252,6 +252,14 @@ def market_probability(model: Mapping[str, Any], market: str, selection: str, li
         if selection not in {"home", "draw", "away"}:
             raise ValueError("invalid_1x2_selection")
         return float(model["probabilities"][selection])
+    if market == "double_chance":
+        if selection not in {"1x", "12", "x2"}:
+            raise ValueError("invalid_double_chance_selection")
+        probs = model["probabilities"]
+        combined = {"1x": probs["home"] + probs["draw"],
+                    "12": probs["home"] + probs["away"],
+                    "x2": probs["draw"] + probs["away"]}[selection]
+        return float(combined)
     if market == "btts":
         if selection not in {"yes", "no"}:
             raise ValueError("invalid_btts_selection")

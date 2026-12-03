@@ -33,7 +33,7 @@ def pick(event_id, probability, odds):
 
 
 class ScopeAndLegProbabilityTests(unittest.TestCase):
-    def test_best_available_mode_has_no_individual_or_joint_probability_floor(self):
+    def test_best_available_mode_applies_per_leg_floor_but_no_joint_floor(self):
         result, _ = best_automatic_parlay([
             pick("event-1", 0.70, 2.00),
             pick("event-2", 0.70, 2.00),
@@ -43,10 +43,10 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
         self.assertTrue(all(leg["probability"] == 0.70 for leg in result["legs"]))
         self.assertAlmostEqual(result["estimated_hit_probability"], 0.49, places=6)
         self.assertLess(result["estimated_hit_probability"], 0.70)
-        self.assertIsNone(result["minimum_leg_probability"])
+        self.assertEqual(result["minimum_leg_probability"], 0.65)
         self.assertIsNone(result["minimum_joint_probability"])
 
-    def test_a_lower_probability_leg_is_not_rejected_by_a_fixed_floor(self):
+    def test_a_leg_above_65_percent_is_eligible(self):
         result, search = best_automatic_parlay([
             pick("event-1", 0.69, 2.00),
             pick("event-2", 0.95, 2.00),
@@ -54,6 +54,15 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
 
         self.assertIsNotNone(result)
         self.assertEqual(search["strict_candidate_selections"], 2)
+        self.assertEqual(search["minimum_leg_probability"], 0.65)
+
+    def test_below_65_percent_leg_is_excluded(self):
+        result, search = best_automatic_parlay([
+            pick("event-1", 0.64, 2.00),
+            pick("event-2", 0.95, 2.00),
+        ], 4.00)
+        self.assertIsNone(result)
+        self.assertEqual(search["rejected_below_probability_floor"], 1)
 
     def test_history_top_up_uses_real_odds_fixtures_not_global_catalogue(self):
         self.assertIn('"fixture_competitions_in_window": sorted({', APP)
@@ -88,10 +97,10 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
         self.assertIn("Equipos por debajo del mínimo", HTML)
         self.assertIn("quotaAndProvider", HTML)
 
-    def test_probability_floor_is_absent_and_exploratory_status_is_disclosed(self):
-        self.assertIn('"minimum_probability_scope": "ranking_only_no_probability_floor"', APP)
+    def test_probability_floor_and_exploratory_status_are_disclosed(self):
+        self.assertIn('"minimum_probability_scope": "minimum_conservative_estimated_leg_probability_0_65"', APP)
         self.assertIn('"minimum_joint_probability_scope": "reported_estimate_only_no_joint_floor"', APP)
-        self.assertIn("No hay cortes fijos de 70% o 60%", HTML)
+        self.assertIn("65% de probabilidad conservadora estimada", HTML)
         self.assertIn("EXPLORATORY_NOT_VALIDATED", APP)
 
     def test_espn_history_imports_are_processed_with_bounded_memory(self):

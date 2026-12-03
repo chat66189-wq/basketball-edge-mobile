@@ -39,6 +39,8 @@ def _outcome_key(value: Any, family: str) -> str | None:
         return {"1": "home", "home": "home", "participant1": "home", "team1": "home",
                 "x": "draw", "draw": "draw", "tie": "draw",
                 "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
+    if family == "double_chance":
+        return {"1x": "1x", "12": "12", "x2": "x2", "homedraw": "1x", "homeaway": "12", "drawaway": "x2"}.get(label)
     if family == "btts":
         return {"yes": "yes", "no": "no"}.get(label)
     if family == "total":
@@ -51,6 +53,8 @@ def _family(row: dict) -> str | None:
     kind = _key(row.get("marketType"))
     if kind == "1x2" or name in {"fulltimeresult", "matchresult", "fulltime1x2", "1x2"}:
         return "one_x_two"
+    if "doublechance" in name or "doublechance" in kind:
+        return "double_chance"
     if "bothteamstoscore" in name or name in {"btts", "bothteamsscore"}:
         return "btts"
     if "overunderfulltime" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
@@ -73,6 +77,7 @@ def _catalogue() -> dict[str, dict]:
             continue
         expected = {
             "one_x_two": {"home", "draw", "away"},
+            "double_chance": {"1x", "12", "x2"},
             "btts": {"yes", "no"},
             "total": {"over", "under"},
         }[family]
@@ -184,6 +189,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 changed[side] = str(player.get("changedAt") or player.get("bookmakerChangedAt") or "")
             expected = {
                 "one_x_two": {"home", "draw", "away"},
+                "double_chance": {"1x", "12", "x2"},
                 "btts": {"yes", "no"},
                 "total": {"over", "under"},
             }[family]
@@ -205,6 +211,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
             "market": family,
             "market_label": {
                 "one_x_two": "Resultado final 1X2",
+                "double_chance": "Doble oportunidad",
                 "btts": "Ambos equipos marcan",
                 "total": "Total de goles",
             }[family],
@@ -381,5 +388,5 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "bookmaker_count": len(selected),
         "tournaments_queried": chosen_tournaments,
         "market_catalogue_size": len(catalogue),
-        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hubo mercados full-time 1X2, BTTS o totales que cumplieran los controles de catálogo y consenso.",
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hubo mercados full-time 1X2, doble oportunidad, BTTS o totales .5 que cumplieran los controles de catálogo y consenso.",
     }

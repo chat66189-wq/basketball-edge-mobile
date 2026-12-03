@@ -50,7 +50,7 @@ from scripts.edge_v15.market_pricing import price_game_market, ev_per_unit  # no
 app = FastAPI(
     title="Basketball & Football Edge Analyst v20 API",
     description="API de análisis exploratorio de básquet y fútbol. Las probabilidades no se consideran validadas ni garantizan resultados.",
-    version="20.7.0-football-exploratory",
+    version="20.8.0-public-football-markets",
 )
 
 frontend_origin = os.environ.get("FRONTEND_ORIGIN", "https://chat66189-wq.github.io")
@@ -65,9 +65,9 @@ app.add_middleware(
 TERMINAL_STATUSES = {"final", "finished", "complete", "completed", "ended", "ft", "post", "closed"}
 SUPPORTED_MARKETS = {"moneyline", "spread", "total", "home_total", "away_total"}
 
-# Best-available mode: no hard per-leg or joint-probability cutoff.
-# Candidate ranking still requires a positive model edge and positive estimated EV,
-# plus real history, fresh paired odds, bookmaker consensus and settlement checks.
+# Automatic X3 leg floor: conservative model probability must be at least 65%.
+# There is no minimum joint-parlay floor; the joint estimate remains exploratory.
+MIN_AUTOMATIC_LEG_PROBABILITY = 0.65
 MIN_AUTOMATIC_BOOKMAKER_CONSENSUS = 2
 MAX_MARKET_DISPERSION = 0.04
 MAX_QUOTE_AGE_SECONDS = 15 * 60
@@ -300,12 +300,14 @@ def capabilities():
         "engine_version": "v20 source package with v15 projection and simulation modules",
         "supported_markets": sorted(SUPPORTED_MARKETS),
         "supported_sports": ["basketball", "football"],
-        "football_supported_markets": ["one_x_two", "btts", "total_half_goal_lines"],
+        "football_history_provider": "OpenFootball",
+        "football_history_api_key_required": False,
+        "football_supported_markets": ["one_x_two", "double_chance", "btts", "total_half_goal_lines"],
         "football_validation_status": "EXPLORATORY_NOT_VALIDATED",
         "stateless_requests": True,
         "persistent_server_storage": False,
         "validation_status": "EXPLORATORY_NOT_VALIDATED",
-        "note": "No authenticated GanamosVIP/Azar247 odds feed is configured. The API accepts manually captured bookmaker quote pairs for supported full-game markets; all output remains exploratory.",
+        "note": "Basketball and football market support is documented separately. Football public results use OpenFootball (no API key); real-time bookmaker prices still require an available odds feed. All output remains exploratory.",
     }
 
 
@@ -493,6 +495,55 @@ def sportapi_fixtures(league: str, date: str, limit: int = 80):
         if isinstance(exc, SportAPIError):
             raise HTTPException(status_code=exc.status, detail=str(exc))
         raise HTTPException(status_code=500, detail="sportapi_fixtures_failed")
+
+@app.get("/api/market-catalog")
+def market_catalog():
+    try:
+        from market_catalog import get_market_catalog
+        return get_market_catalog()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="market_catalog_failed") from exc
+
+
+@app.get("/api/football/public/status")
+def football_public_status():
+    try:
+        from football_public_data import status
+        return status()
+    except Exception as exc:
+        from football_public_data import PublicFootballDataError
+        if isinstance(exc, PublicFootballDataError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_public_status_failed") from exc
+
+
+@app.get("/api/football/public/leagues")
+def football_public_leagues(season: str = "2026-27", search: str | None = None):
+    try:
+        from football_public_data import catalog
+        return catalog(season, search)
+    except Exception as exc:
+        from football_public_data import PublicFootballDataError
+        if isinstance(exc, PublicFootballDataError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_public_leagues_failed") from exc
+
+
+@app.get("/api/football/public/import")
+def football_public_import(
+    code: str,
+    season: str | None = None,
+    max_seasons: int = 6,
+):
+    try:
+        from football_public_data import import_competition
+        return import_competition(code, selected_season=season, max_seasons=max_seasons)
+    except Exception as exc:
+        from football_public_data import PublicFootballDataError
+        if isinstance(exc, PublicFootballDataError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_public_import_failed") from exc
+
 
 @app.get("/api/football/provider/status")
 def football_provider_status():
@@ -1864,7 +1915,7 @@ async def recommend_bookmaker_parlay(request: Request):
             "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
             "calibration_id": calibration_id,
             "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
-            "minimum_estimated_leg_probability": None,
+            "minimum_estimated_leg_probability": probability_floor,
             "minimum_history_games": minimum_history,
             "top_picks": top_picks,
             "best_parlay": best_parlay,
@@ -1927,9 +1978,8 @@ async def recommend_parlay(request: Request):
         if not 8 <= minimum_history <= 30:
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
         minimum_history = max(MIN_HISTORICAL_GAMES, minimum_history)
-        # Candidate selection has no fixed individual or joint probability floor.
-        # Ignore legacy best_effort flags: data integrity, market consensus,
-        # positive model edge and positive EV remain mandatory.
+        # A fixed conservative 65% per-leg floor is applied to individual ranked picks
+        # and automatic X3 legs. No minimum joint probability is imposed.
         all_games = payload.get("games")
         all_stats = payload.get("team_stats")
         if not isinstance(all_games, list) or not isinstance(all_stats, list):
@@ -2062,9 +2112,16 @@ async def recommend_parlay(request: Request):
                 skipped["analysis_error"] = skipped.get("analysis_error", 0) + 1
 
         # All returned candidates pass structural safeguards plus positive edge and EV.
-        probability_floor = None
-        candidates_before_probability_filter = len(all_candidates)
-        strict_candidates = [x for x in all_candidates if x.get("passes_strict_filters")]
+        probability_floor = MIN_AUTOMATIC_LEG_PROBABILITY
+        strict_candidates_before_probability_filter = [
+            x for x in all_candidates if x.get("passes_strict_filters")
+        ]
+        candidates_before_probability_filter = len(strict_candidates_before_probability_filter)
+        strict_candidates = [
+            x for x in strict_candidates_before_probability_filter
+            if float(x.get("probability") or 0.0) >= probability_floor
+        ]
+        excluded_below_probability_floor = len(strict_candidates_before_probability_filter) - len(strict_candidates)
 
         def _top_picks(source: list[dict]) -> list[dict]:
             best_by_selection = {}
@@ -2087,7 +2144,8 @@ async def recommend_parlay(request: Request):
             )[:12]
 
         strict_best_parlay, parlay_search_diagnostics = best_automatic_parlay(
-            strict_candidates, target_odds, required_legs=3
+            strict_candidates, target_odds, required_legs=3,
+            minimum_leg_probability=probability_floor
         )
         best_effort_fallback_attempted = False
         active_candidates = strict_candidates
@@ -2103,7 +2161,7 @@ async def recommend_parlay(request: Request):
         warnings = [
             "MODO EXPLORATORIO: la validación walk-forward no aprobó. Los picks se ordenan por probabilidad estimada, ventaja frente al mercado y valor esperado; esas estimaciones no son tasas de acierto demostradas.",
             ("El modelo simula prórrogas de forma aproximada para mercados que las incluyen; no equivale a una liquidación oficial exacta." if provider_name == "OddsPapi" else "El modelo base simula tiempo reglamentario; las cuotas FT de HoopsAPI incluyen prórroga. La comparación de probabilidades no es perfectamente equivalente."),
-            "No hay un umbral fijo de probabilidad individual ni conjunta. Se elige la mejor combinación estimada dentro de la cuota objetivo, priorizando mayor probabilidad conjunta estimada, edge positivo y EV positivo; esto no garantiza el resultado.",
+            "Cada pierna de la X3 y cada pick individual listado debe superar el 65% de probabilidad conservadora estimada. No hay un mínimo de probabilidad conjunta; la estimación conjunta no está calibrada ni garantiza el resultado.",
             "Los filtros de integridad siguen vigentes: 12 partidos históricos completos por equipo, dos casas independientes, dispersión máxima de 4 puntos porcentuales, cuotas de hasta 15 minutos, liquidación confirmada y probabilidad de push controlada.",
             "El análisis automático exige precios emparejados de al menos 2 casas y dispersión máxima de 4 puntos porcentuales entre ellas.",
             "Se exigen al menos 12 partidos históricos completos por equipo y cuotas capturadas en los últimos 15 minutos.",
@@ -2237,14 +2295,15 @@ async def recommend_parlay(request: Request):
             "eligible_games_with_candidates": len({
                 str(x.get("event_id") or "") for x in strict_candidates if x.get("event_id")
             }),
-            "candidate_eligibility_scope": "data_quality_consensus_positive_edge_and_positive_ev_only",
+            "candidate_eligibility_scope": "data_quality_consensus_positive_edge_positive_ev_and_minimum_0_65_probability",
             "model_validation_status": calibration_record["gate"].get("validation_status"),
             "markets_validated_by_backtest": permitted_market_types,
             "active_market_selections": len(active_candidates),
             "relaxed_candidate_count": max(0, len(all_candidates) - len(strict_candidates)),
             "candidates_before_probability_filter": candidates_before_probability_filter,
-            "minimum_estimated_leg_probability": None,
-            "active_minimum_estimated_leg_probability": None,
+            "excluded_below_probability_floor": excluded_below_probability_floor,
+            "minimum_estimated_leg_probability": probability_floor,
+            "active_minimum_estimated_leg_probability": probability_floor,
             "best_effort": {
                 "requested": False,
                 "fallback_attempted": False,
@@ -2254,8 +2313,8 @@ async def recommend_parlay(request: Request):
             },
             "minimum_history_games": minimum_history,
             "risk_controls": {
-                "minimum_estimated_leg_probability": None,
-                "minimum_probability_scope": "ranking_only_no_probability_floor",
+                "minimum_estimated_leg_probability": probability_floor,
+                "minimum_probability_scope": "minimum_conservative_estimated_leg_probability_0_65",
                 "minimum_joint_probability_scope": "reported_estimate_only_no_joint_floor",
                 "minimum_raw_model_probability": None,
                 "minimum_market_probability": None,
@@ -2279,7 +2338,7 @@ async def recommend_parlay(request: Request):
                 "maximum_quote_age_minutes": MAX_QUOTE_AGE_SECONDS / 60.0,
                 "uncertainty_haircut_pp": PROBABILITY_UNCERTAINTY_HAIRCUT * 100.0,
                 "best_effort_mode": False,
-                "eligibility_rule": "positive_model_edge_and_positive_expected_value_without_fixed_probability_floors",
+                "eligibility_rule": "positive_model_edge_positive_expected_value_and_conservative_leg_probability_at_least_0_65",
             },
             "top_picks": top_picks,
             "best_parlay": best_parlay,

@@ -9,14 +9,14 @@ OPTIMIZER = (ROOT / "parlay_optimizer.py").read_text(encoding="utf-8")
 
 
 class ExploratoryBestAvailablePolicyTests(unittest.TestCase):
-    def test_probability_cutoffs_no_longer_block_each_leg_or_joint_parlay(self):
-        self.assertNotIn("MIN_ESTIMATED_LEG_PROBABILITY = 0.70", APP)
+    def test_automatic_parlay_applies_65_percent_leg_floor_without_joint_floor(self):
+        self.assertIn("MIN_AUTOMATIC_LEG_PROBABILITY = 0.65", APP)
         self.assertNotIn("MIN_RAW_MODEL_PROBABILITY = 0.72", APP)
         self.assertNotIn("MIN_MARKET_PROBABILITY = 0.60", APP)
         self.assertNotIn("MIN_PARLAY_JOINT_PROBABILITY = 0.30", APP)
-        self.assertNotIn("MIN_ESTIMATED_LEG_PROBABILITY", OPTIMIZER)
+        self.assertIn("minimum_leg_probability: float = 0.65", OPTIMIZER)
         self.assertNotIn("MIN_PARLAY_JOINT_PROBABILITY", OPTIMIZER)
-        self.assertIn('"probability_scope": "ranking_only_no_probability_floor"', OPTIMIZER)
+        self.assertIn('"probability_scope": "minimum_conservative_estimated_leg_probability_0_65"', OPTIMIZER)
 
     def test_calibration_gate_is_disclosed_but_does_not_block_automatic_search(self):
         route = APP.split('@app.post("/api/parlay/recommend")', 1)[1].split(
@@ -70,14 +70,14 @@ class ExploratoryBestAvailablePolicyTests(unittest.TestCase):
         self.assertIn('MAX_TOTAL_REFERENCE_LINE_DEVIATION = 6.0', APP)
         self.assertIn('MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION = 4.0', APP)
 
-    def test_one_tap_button_no_longer_advertises_a_probability_floor(self):
+    def test_one_tap_button_discloses_65_percent_floor(self):
         self.assertIn('Buscar picks y combinada automática · mejor ranking', HTML)
         self.assertNotIn('filtro 70%+', HTML)
-        self.assertIn('No hay cortes fijos de 70% o 60%', HTML)
+        self.assertIn("65% de probabilidad conservadora estimada", HTML)
         self.assertNotIn('if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}', HTML)
 
     def test_service_worker_invalidates_previous_cached_interface(self):
-        self.assertIn('basketball-edge-v58-football-module', SERVICE_WORKER)
+        self.assertIn('basketball-edge-v59-public-football-markets', SERVICE_WORKER)
 
 
 if __name__ == "__main__":
