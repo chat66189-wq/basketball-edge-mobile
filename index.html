@@ -1165,12 +1165,23 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   if(!games.length||!teamStats.length)throw new Error('Primero necesitás historial y estadísticas locales de equipos.');
   if(!offers.length)throw new Error('No hay cuotas guardadas para '+house+'. Guardá al menos un mercado de un partido.');
   const base=apiBase();localStorage.setItem('bea-v20-api-url',base);
-  button.disabled=true;button.textContent='Analizando cuotas de '+house+'…';parlayResult.innerHTML='';
-  parlayMessage.textContent='Enviando '+offers.length+' mercados guardados de '+house+' y el historial local al modelo…';
+  button.disabled=true;button.textContent='Validando y analizando cuotas de '+house+'…';parlayResult.innerHTML='';
+  parlayMessage.textContent='Validando primero el modelo con el historial local…';
+  const calibrationResponse=await fetch(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   games,team_stats:teamStats,simulations:1000,minimum_history_games:12,max_games:600,only_eligible_leagues:true
+  })});
+  let calibration;try{calibration=await calibrationResponse.json();}catch(_){throw new Error('El servidor devolvió una validación no válida.');}
+  if(!calibrationResponse.ok)throw new Error(calibration.detail||('HTTP '+calibrationResponse.status));
+  if(!calibration.calibration_gate?.ready){
+   parlayMessage.textContent='No se consultaron las cuotas de '+house+': el modelo no superó la calibración independiente por mercado. Ejecutá la búsqueda automática para recuperar historial y revisar el diagnóstico.';
+   parlayResult.innerHTML='<div class="panel"><h3>Control de calibración bloqueado</h3><p>La casa no se consultó y no se generó una combinada. Los mercados deben superar su propia validación histórica.</p><p class="small">'+(calibration.calibration_gate?.reasons||[]).map(safe).join(' · ')+'</p></div>';
+   return;
+  }
+  parlayMessage.textContent='El modelo superó la calibración. Analizando ahora las cuotas guardadas de '+house+'…';
   const response=await fetch(base+'/api/parlay/bookmaker-recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    house,window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),
    target_odds:target,simulations:25000,minimum_history_games:12,
-   games,team_stats:teamStats,offers
+   calibration_id:calibration.calibration_id,games,team_stats:teamStats,offers
   })});
   let data;try{data=await response.json();}catch(_){throw new Error('El servidor devolvió una respuesta no válida.');}
   if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
