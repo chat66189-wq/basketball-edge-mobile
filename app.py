@@ -2433,7 +2433,14 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         # Do not spend the game budget on leagues that never reach the minimum
         # history (for example NCAA with hundreds of teams).
         latest = candidates[-1][0] + timedelta(hours=25)
-        eligible_labels, league_filter_audit = _modelable_competition_labels(all_games, all_stats, minimum_history, latest)
+        # This is only a league-discovery screen. Each individual historical
+        # forecast is still required to have the full minimum_history below.
+        # Requiring 12 games at league-screen level can wrongly remove a league
+        # before we even inspect newer teams that do have 12 prior games.
+        eligibility_minimum_history = max(8, minimum_history - 4)
+        eligible_labels, league_filter_audit = _modelable_competition_labels(
+            all_games, all_stats, eligibility_minimum_history, latest
+        )
         eligible_keys = {_normalise_competition(label) for label in eligible_labels}
         kept = [
             item for item in candidates
