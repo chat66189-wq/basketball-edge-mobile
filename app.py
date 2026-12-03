@@ -2752,7 +2752,9 @@ async def backtest(request: Request):
         minimum_history = int(payload.get("minimum_history_games", MIN_HISTORICAL_GAMES))
         if not 8 <= minimum_history <= 30:
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
-        max_games = int(payload.get("max_games", 250))
+        # Calibration must use the same minimum history required by production picks.
+        minimum_history = max(MIN_HISTORICAL_GAMES, minimum_history)
+        max_games = int(payload.get("max_games", 600))
         if not 20 <= max_games <= 600:
             raise ValueError("max_games_must_be_between_20_and_600")
         competition = str(payload.get("competition") or "").strip()
