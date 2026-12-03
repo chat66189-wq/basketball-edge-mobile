@@ -106,13 +106,6 @@ def _uncertainty_haircut(
     total_adjustment = min(MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT, sum(adjustments.values()))
     return PROBABILITY_UNCERTAINTY_HAIRCUT + total_adjustment, adjustments
 
-# Best-effort is a visibly weaker fallback, never a substitute for strict screening.
-BEST_EFFORT_MIN_RAW_MODEL_PROBABILITY = 0.60
-BEST_EFFORT_MIN_MARKET_PROBABILITY = 0.55
-BEST_EFFORT_MAX_MODEL_MARKET_GAP = 0.15
-BEST_EFFORT_MIN_ESTIMATED_LEG_PROBABILITY = 0.58
-BEST_EFFORT_MIN_EXPECTED_VALUE = -0.08
-
 
 def _parlay_odds_band(target_odds: float) -> tuple[float, float]:
     """Allow a narrow band around the requested combined price, not a minimum-only floor."""
@@ -1748,10 +1741,12 @@ async def recommend_bookmaker_parlay(request: Request):
             "eligible_market_selections": len(strict_candidates),
             "manual_consensus_eligible_selections": len(manual_consensus_candidates),
             "unvalidated_market_quotes": unvalidated_market_quotes,
+            "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
             "calibration_gate": calibration_record["gate"],
             "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
             "calibration_id": calibration_id,
             "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
+            "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
             "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
             "minimum_estimated_leg_probability": None,
             "minimum_history_games": minimum_history,
@@ -1949,10 +1944,8 @@ async def recommend_parlay(request: Request):
             except Exception:
                 skipped["analysis_error"] = skipped.get("analysis_error", 0) + 1
 
-        # Keep strict candidates separate from relaxed alternatives. Best-effort never
-        # relaxes history, matching, paired prices, bookmaker consensus, dispersion,
-        # freshness, or push-probability safeguards inside _score_fixture.
-        probability_floor = MIN_ESTIMATED_LEG_PROBABILITY
+        # All returned candidates pass structural safeguards plus positive edge and EV.
+        probability_floor = None
         candidates_before_probability_filter = len(all_candidates)
         strict_candidates = [x for x in all_candidates if x.get("passes_strict_filters")]
 
@@ -2129,14 +2122,11 @@ async def recommend_parlay(request: Request):
             "minimum_estimated_leg_probability": None,
             "active_minimum_estimated_leg_probability": None,
             "best_effort": {
-                "requested": best_effort_requested,
-                "fallback_attempted": best_effort_fallback_attempted,
-                "fallback_found": bool(best_effort_fallback_attempted and best_parlay),
-                "minimum_raw_model_probability": BEST_EFFORT_MIN_RAW_MODEL_PROBABILITY,
-                "minimum_market_probability": BEST_EFFORT_MIN_MARKET_PROBABILITY,
-                "maximum_model_market_gap_pp": BEST_EFFORT_MAX_MODEL_MARKET_GAP * 100.0,
-                "minimum_estimated_leg_probability": BEST_EFFORT_MIN_ESTIMATED_LEG_PROBABILITY,
-                "minimum_expected_value": BEST_EFFORT_MIN_EXPECTED_VALUE,
+                "requested": False,
+                "fallback_attempted": False,
+                "fallback_found": False,
+                "enabled": False,
+                "mode": "best_available_ranking",
             },
             "minimum_history_games": minimum_history,
             "risk_controls": {
