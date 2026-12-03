@@ -73,6 +73,10 @@ MIN_AUTOMATIC_BOOKMAKER_CONSENSUS = 2
 MAX_MARKET_DISPERSION = 0.04
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 MIN_HISTORICAL_GAMES = 12
+HISTORY_LOOKBACK_DAYS = 800
+MAX_SPREAD_REFERENCE_LINE_DEVIATION = 1.0
+MAX_TOTAL_REFERENCE_LINE_DEVIATION = 6.0
+MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION = 4.0
 PROBABILITY_UNCERTAINTY_HAIRCUT = 0.02
 MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT = 0.005
 MIN_PARLAY_JOINT_PROBABILITY = 0.30
@@ -710,7 +714,7 @@ def _modelable_competition_labels(
     as_of: datetime,
 ) -> tuple[list[str], dict[str, dict[str, int]]]:
     """Keep only leagues with at least two teams backed by complete, point-in-time box scores."""
-    lookback_start = as_of - timedelta(days=400)
+    lookback_start = as_of - timedelta(days=HISTORY_LOOKBACK_DAYS)
     stats_by_event: dict[str, dict[str, dict[str, Any]]] = {}
     for row in all_stats:
         if not isinstance(row, dict):
@@ -817,10 +821,10 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
             f"imported_competitions={imported_labels[:12]!r}"
         )
 
-    # Use a rolling 400-day window across seasons of the SAME normalized
+    # Use a rolling 800-day window across seasons of the SAME normalized
     # competition. This supplies early-season context without mixing leagues.
     # _build_history still enforces point-in-time availability (+24h).
-    lookback_start = start_time - timedelta(days=400)
+    lookback_start = start_time - timedelta(days=HISTORY_LOOKBACK_DAYS)
     eligible_rows: list[tuple[datetime, dict]] = []
     parseable_dates = 0
     invalid_dates = 0
@@ -846,12 +850,12 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
             f"fixture_competition={competition!r}:normalized={normalized_competition!r}:"
             f"matching_rows={len(comp_rows)}:parseable_dates={parseable_dates}:"
             f"invalid_dates={invalid_dates}:latest_event_time={latest_text}:"
-            f"fixture_start_time={start_time.isoformat()}:lookback_days=400"
+            f"fixture_start_time={start_time.isoformat()}:lookback_days={HISTORY_LOOKBACK_DAYS}"
         )
 
     eligible_rows.sort(key=lambda item: item[0])
     scope_competition = str(eligible_rows[-1][1].get("competition") or competition)
-    history_season = "rolling-400d"
+    history_season = "rolling-800d"
     scoped_games = [
         dict(row, competition=scope_competition, season=history_season)
         for _, row in eligible_rows
@@ -924,7 +928,7 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
         raise ValueError(
             "fixture_team_names_do_not_match_imported_history:"
             f"fixture_home={fixture_home_name!r}:fixture_away={fixture_away_name!r}:"
-            f"imported_team_names={imported_team_names[:40]!r}:history_window_days=400"
+            f"imported_team_names={imported_team_names[:40]!r}:history_window_days={HISTORY_LOOKBACK_DAYS}"
         )
 
     scoped_ids = set(event_teams)
@@ -1020,6 +1024,23 @@ def _fixture_market_groups(fixture: dict, now: datetime) -> dict:
     return groups
 
 
+def _market_line_in_validation_band(market: str, line: float | None, priors: LeaguePriors) -> bool:
+    if market == "moneyline":
+        return line is None
+    if line is None:
+        return False
+    value = float(line)
+    if market == "spread":
+        return abs(abs(value) - 3.5) <= MAX_SPREAD_REFERENCE_LINE_DEVIATION
+    if market == "total":
+        reference = 2.0 * float(priors.pace) * float(priors.points_per_possession)
+        return abs(value - reference) <= MAX_TOTAL_REFERENCE_LINE_DEVIATION
+    if market in ("home_total", "away_total"):
+        reference = float(priors.pace) * float(priors.points_per_possession)
+        return abs(value - reference) <= MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION
+    return False
+
+
 def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                    simulations: int, minimum_history: int, now: datetime,
                    manual_groups: dict | None = None,
@@ -1059,6 +1080,12 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
     # Limit the influence of an unvalidated local model; anchor it to market consensus.
     shrink = min(0.35, min(home_rates.games, away_rates.games) / 40.0)
     for (market, line), quotes in groups.items():
+        # Production lines must stay close to the reference lines actually
+        # evaluated out-of-sample; do not extrapolate a market pass to arbitrary
+        # spreads or totals that the backtest did not cover.
+        if not _market_line_in_validation_band(market, line, priors):
+            reject("market_line_outside_validation_reference_band")
+            continue
         fair_samples = []
         for quote in quotes:
             inv_a, inv_b = 1.0 / quote["price_a"], 1.0 / quote["price_b"]
@@ -1085,7 +1112,7 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 else "bookmaker_groups_3plus_houses"
             )
             diagnostics[consensus_key] = diagnostics.get(consensus_key, 0) + 1
-        if manual_groups is None and bookmaker_count < MIN_AUTOMATIC_BOOKMAKER_CONSENSUS:
+        if bookmaker_count < MIN_AUTOMATIC_BOOKMAKER_CONSENSUS:
             reject("fewer_than_2_bookmakers")
             continue
 
@@ -1100,7 +1127,7 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
             )
             market_ranges_pp[fair_side] = (values[-1] - values[0]) * 100.0
         max_dispersion_pp = max(market_ranges_pp.values(), default=0.0)
-        if manual_groups is None and max_dispersion_pp > MAX_MARKET_DISPERSION * 100.0:
+        if max_dispersion_pp > MAX_MARKET_DISPERSION * 100.0:
             reject("market_dispersion_over_4pp")
             continue
 
@@ -1446,7 +1473,7 @@ async def preview_parlay(request: Request):
             "LOCAL_ONLY_PREVIEW: esta ejecución no consulta HoopsAPI ni obtiene cuotas.",
             "Las probabilidades proceden de simulaciones exploratorias y no están calibradas ni validadas.",
             "Las proyecciones y probabilidades usan el historial local disponible y la muestra indicada por equipo.",
-            "El historial usa una ventana móvil de hasta 400 días de la misma competición e incluye temporadas anteriores; los cambios de plantel no están modelados.",
+            "El historial usa una ventana móvil de hasta 800 días de la misma competición e incluye temporadas anteriores; los cambios de plantel no están modelados.",
             "El umbral 100+ equivale a superar 99,5 puntos en tiempo reglamentario; no incluye prórroga.",
             "Esta vista no genera una combinada ni calcula valor esperado: eso requiere cuotas actuales y comparables.",
         ]
@@ -1483,6 +1510,27 @@ async def recommend_bookmaker_parlay(request: Request):
         payload = await request.json()
         if not isinstance(payload, dict):
             raise ValueError("request_body_must_be_object")
+        all_games = payload.get("games")
+        all_stats = payload.get("team_stats")
+        if not isinstance(all_games, list) or not isinstance(all_stats, list):
+            raise ValueError("local_games_and_team_stats_must_be_arrays")
+        calibration_id = str(payload.get("calibration_id") or "").strip()
+        calibration_record = CALIBRATION_REPORT_CACHE.get(calibration_id)
+        if not calibration_record:
+            raise HTTPException(status_code=428, detail="Primero ejecutá la validación walk-forward; no se analizarán cuotas manuales sin un informe vigente.")
+        if not calibration_record["gate"].get("ready"):
+            raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración; no se generará una combinada con cuotas manuales.")
+        if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
+            raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de analizar cuotas manuales.")
+        permitted_market_competitions = calibration_record["gate"].get("permitted_market_competitions") or {
+            "moneyline": calibration_record["gate"].get("eligible_competitions", [])
+        }
+        permitted_markets_by_competition: dict[str, set[str]] = {}
+        for market_name, competition_names in permitted_market_competitions.items():
+            for competition_name in competition_names or []:
+                competition_key = _normalise_competition(competition_name)
+                if competition_key:
+                    permitted_markets_by_competition.setdefault(competition_key, set()).add(str(market_name))
         house = str(payload.get("house") or "").strip()
         if house not in {"GanamosVIP", "Azar247"}:
             raise ValueError("house_must_be_GanamosVIP_or_Azar247")
@@ -1503,11 +1551,7 @@ async def recommend_bookmaker_parlay(request: Request):
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
         minimum_history = max(MIN_HISTORICAL_GAMES, minimum_history)
 
-        all_games = payload.get("games")
-        all_stats = payload.get("team_stats")
         offers = payload.get("offers")
-        if not isinstance(all_games, list) or not isinstance(all_stats, list):
-            raise ValueError("local_games_and_team_stats_must_be_arrays")
         if not isinstance(offers, list) or not offers:
             raise ValueError("save_bookmaker_quotes_before_analysis")
         if len(all_games) > 20000 or len(all_stats) > 40000 or len(offers) > 500:
@@ -1517,11 +1561,15 @@ async def recommend_bookmaker_parlay(request: Request):
         fixtures_by_id: dict[str, dict] = {}
         groups_by_id: dict[str, dict] = {}
         unsupported_market_quotes = 0
+        unvalidated_market_quotes = 0
         unconfirmed_settlement_quotes = 0
         accepted_quote_groups = 0
 
         for item in offers:
-            if not isinstance(item, dict) or str(item.get("house") or "").strip() != house:
+            if not isinstance(item, dict):
+                continue
+            quote_house = str(item.get("house") or "").strip()
+            if quote_house not in {"GanamosVIP", "Azar247"}:
                 continue
             market = str(item.get("market") or "").strip().lower()
             if market not in SUPPORTED_MARKETS:
@@ -1534,6 +1582,9 @@ async def recommend_bookmaker_parlay(request: Request):
 
             event_id = str(item.get("event_id") or "").strip()
             competition = str(item.get("competition") or "").strip()
+            if market not in permitted_markets_by_competition.get(_normalise_competition(competition), set()):
+                unvalidated_market_quotes += 1
+                continue
             home = str(item.get("home_team") or "").strip()
             away = str(item.get("away_team") or "").strip()
             if not event_id or not competition or not home or not away or home == away:
@@ -1584,7 +1635,7 @@ async def recommend_bookmaker_parlay(request: Request):
             event_groups = groups_by_id.setdefault(event_id, {})
             settlement_groups = event_groups.setdefault(settlement, {})
             settlement_groups.setdefault(group_key, []).append({
-                "bookmaker": house,
+                "bookmaker": quote_house,
                 "captured_at": str(captured),
                 "price_a": price_a,
                 "price_b": price_b,
@@ -1634,85 +1685,52 @@ async def recommend_bookmaker_parlay(request: Request):
                 except Exception:
                     skipped["analysis_error"] = skipped.get("analysis_error", 0) + 1
 
-        best_by_selection = {}
-        for candidate in all_candidates:
-            key = (candidate["event_id"], candidate["market"], candidate["side"], candidate["line"], candidate["settlement"])
-            previous = best_by_selection.get(key)
-            if previous is None or candidate["odds"] > previous["odds"]:
-                best_by_selection[key] = candidate
-        best_by_game = {}
-        for candidate in best_by_selection.values():
-            previous = best_by_game.get(candidate["event_id"])
-            if previous is None or (
-                candidate["probability"], candidate["edge_percentage_points"], candidate["score"]
-            ) > (previous["probability"], previous["edge_percentage_points"], previous["score"]):
-                best_by_game[candidate["event_id"]] = candidate
+        strict_candidates = [
+            candidate for candidate in all_candidates
+            if candidate.get("bookmaker") == house
+            and candidate.get("passes_strict_filters", False)
+            and candidate.get("market") in permitted_markets_by_competition.get(
+                _normalise_competition(candidate.get("competition")), set()
+            )
+        ]
+        # These saved quotes contain only the selected local operator. Keep
+        # individual picks diagnostic unless two independent bookmakers are
+        # actually present for the same market; a single-house quote is not
+        # multi-bookmaker consensus.
+        manual_consensus_candidates = [
+            candidate for candidate in strict_candidates
+            if int(candidate.get("market_consensus_bookmakers") or 0) >= MIN_AUTOMATIC_BOOKMAKER_CONSENSUS
+        ]
+        best_parlay, parlay_search_diagnostics = best_automatic_parlay(
+            manual_consensus_candidates, target_odds, required_legs=3
+        )
         top_picks = sorted(
-            best_by_game.values(),
+            strict_candidates,
             key=lambda item: (item["probability"], item["edge_percentage_points"], item["score"]),
             reverse=True,
         )[:12]
-
-        by_bookmaker: dict[str, list[dict]] = {}
-        for candidate in all_candidates:
-            by_bookmaker.setdefault(candidate["bookmaker"], []).append(candidate)
-        best_parlay = None
-        for bookmaker, items in by_bookmaker.items():
-            per_game = {}
-            for item in items:
-                old = per_game.get(item["event_id"])
-                if old is None or (
-                    item["probability"], item["edge_percentage_points"], item["score"]
-                ) > (old["probability"], old["edge_percentage_points"], old["score"]):
-                    per_game[item["event_id"]] = item
-            pool = sorted(
-                per_game.values(),
-                key=lambda item: (item["probability"], item["edge_percentage_points"], item["score"]),
-                reverse=True,
-            )[:18]
-            local_best = None
-            target_min, target_max = _parlay_odds_band(target_odds)
-            for leg_count in range(1, min(8, len(pool)) + 1):
-                for combo in combinations(pool, leg_count):
-                    combined_odds = math.prod(item["odds"] for item in combo)
-                    if combined_odds < target_min - 1e-9 or combined_odds > target_max + 1e-9:
-                        continue
-                    hit_probability = math.prod(item["probability"] for item in combo)
-                    rank = _parlay_rank(hit_probability, combined_odds, target_odds, leg_count)
-                    if local_best is None or rank > local_best["rank"]:
-                        local_best = {
-                            "rank": rank,
-                            "bookmaker": bookmaker,
-                            "combined_odds": combined_odds,
-                            "target_odds": target_odds,
-                            "target_odds_min": target_min,
-                            "target_odds_max": target_max,
-                            "odds_deviation": combined_odds - target_odds,
-                            "odds_deviation_percent": ((combined_odds / target_odds) - 1.0) * 100.0,
-                            "estimated_hit_probability": hit_probability,
-                            "legs": list(combo),
-                        }
-            if local_best and (
-                best_parlay is None or local_best["rank"] > best_parlay["rank"]
-            ):
-                best_parlay = local_best
-
         if best_parlay:
             best_parlay.pop("rank", None)
-            best_parlay["status"] = "EXPLORATORY_NOT_VALIDATED"
-
+            best_parlay["status"] = "CALIBRATED_MARKETS_NOT_GUARANTEED"
+        permitted_market_types = sorted(calibration_record["gate"].get("permitted_market_types") or [])
+        permitted_market_labels = {
+            "moneyline": "ganador", "spread": "hándicap", "total": "total del partido",
+            "home_total": "total del local", "away_total": "total del visitante",
+        }
+        permitted_market_text = ", ".join(permitted_market_labels.get(market, market) for market in permitted_market_types)
         warnings = [
-            "EXPLORATORY_NOT_VALIDATED: el modelo no tiene validación walk-forward/holdout aprobada; el 70% no está calibrado ni es una tasa de acierto demostrada.",
+            "Mercados habilitados por backtest independiente: " + (permitted_market_text or "ninguno") + ". La calibración es específica por mercado y competición; no garantiza resultados futuros.",
+            "El backtest de mercado no dispone de cuotas históricas: los hándicaps y totales se contrastan con líneas de referencia explícitas del modelo, no con EV histórico de casas.",
             "Las cuotas se cargaron manualmente; no existe una conexión autenticada ni actualización automática con la casa.",
             "Filtro reforzado: cada pierna debe superar 70% tras un descuento de incertidumbre de 2 puntos; exige simulación bruta >=72%, mercado sin margen >=60%, brecha modelo-mercado <=12 puntos y al menos 12 partidos completos por equipo.",
-            "Las cotizaciones manuales usan una sola casa como referencia; no equivalen a consenso de tres operadores.",
+            "Las cotizaciones locales se comparan entre GanamosVIP y Azar247. Cada selección requiere precios recientes de al menos dos operadores y dispersión máxima de 4 puntos porcentuales; las tres piernas finales salen únicamente de la casa seleccionada.",
             "Solo se evalúan ganador, hándicap, total del partido y totales por equipo; cada cotización requiere regla de liquidación confirmada. OT incluido se simula con prórrogas de cinco minutos hasta desempatar; esta extensión usa una aproximación no validada.",
             "No se usan mercados de jugadores, mitades, cuartos, margen, par/impar ni otros mercados no modelados por el motor actual.",
             "El motor no incorpora de forma fiable lesiones, titulares, minutos esperados, descanso ni viajes; se apoya principalmente en puntos y posesiones.",
             "La combinada se busca dentro de una banda de +/-5% de la cuota objetivo; se admite quedar ligeramente por debajo o por encima, pero no fuera de ese rango.",
             "La probabilidad combinada multiplica las probabilidades de las piernas y supone independencia aproximada entre partidos.",
             "Las cuotas manuales deben haberse capturado en los últimos 15 minutos y pueden cambiar antes de apostar.",
-            "El historial usa una ventana móvil de hasta 400 días de la misma competición; los cambios de plantel no están modelados.",
+            "El historial usa una ventana móvil de hasta 800 días de la misma competición; los cambios de plantel no están modelados.",
         ]
         if unconfirmed_settlement_quotes:
             warnings.append(
@@ -1738,7 +1756,7 @@ async def recommend_bookmaker_parlay(request: Request):
             }
         )
         return {
-            "status": "EXPLORATORY_NOT_VALIDATED",
+            "status": "CALIBRATED_MARKETS_NOT_GUARANTEED" if best_parlay else "MANUAL_QUOTES_NOT_ENOUGH_CONSENSUS",
             "mode": "MANUAL_BOOKMAKER_QUOTES",
             "house": house,
             "window": {"start": start_time.isoformat(), "end": end_time.isoformat()},
@@ -1766,7 +1784,12 @@ async def recommend_bookmaker_parlay(request: Request):
             "quote_market_groups_used": accepted_quote_groups,
             "unconfirmed_settlement_quotes": unconfirmed_settlement_quotes,
             "unsupported_market_quotes": unsupported_market_quotes,
-            "eligible_market_selections": len(all_candidates),
+            "eligible_market_selections": len(strict_candidates),
+            "manual_consensus_eligible_selections": len(manual_consensus_candidates),
+            "unvalidated_market_quotes": unvalidated_market_quotes,
+            "calibration_gate": calibration_record["gate"],
+            "calibration_id": calibration_id,
+            "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
             "minimum_estimated_leg_probability": MIN_ESTIMATED_LEG_PROBABILITY,
             "minimum_history_games": minimum_history,
             "top_picks": top_picks,
@@ -1848,10 +1871,17 @@ async def recommend_parlay(request: Request):
             raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración. No se consultaron cuotas ni se generaron picks.")
         if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
             raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de buscar picks.")
-        eligible_competition_keys = {
-            _normalise_competition(label)
-            for label in calibration_record["gate"].get("eligible_competitions", [])
+        gate = calibration_record["gate"]
+        permitted_market_competitions = gate.get("permitted_market_competitions") or {
+            "moneyline": gate.get("eligible_competitions", [])
         }
+        permitted_markets_by_competition: dict[str, set[str]] = {}
+        for market_name, competition_names in permitted_market_competitions.items():
+            for competition_name in competition_names or []:
+                key = _normalise_competition(competition_name)
+                if key:
+                    permitted_markets_by_competition.setdefault(key, set()).add(str(market_name))
+        eligible_competition_keys = set(permitted_markets_by_competition)
         imported_competition_labels = sorted({
             str(g.get("competition") or "").strip()
             for g in all_games
@@ -1958,15 +1988,19 @@ async def recommend_parlay(request: Request):
                         })
                 else:
                     analysed += 1
-                    unvalidated_market_count = sum(1 for candidate in candidates if candidate.get("market") != "moneyline")
-                    if unvalidated_market_count:
+                    competition_key = _normalise_competition(fixture.get("competition"))
+                    permitted_for_competition = permitted_markets_by_competition.get(competition_key, set())
+                    permitted_candidates = [
+                        candidate for candidate in candidates
+                        if candidate.get("market") in permitted_for_competition
+                    ]
+                    blocked_market_count = len(candidates) - len(permitted_candidates)
+                    if blocked_market_count:
                         filter_diagnostics["market_type_not_validated_by_backtest"] = (
                             filter_diagnostics.get("market_type_not_validated_by_backtest", 0)
-                            + unvalidated_market_count
+                            + blocked_market_count
                         )
-                    all_candidates.extend(
-                        candidate for candidate in candidates if candidate.get("market") == "moneyline"
-                    )
+                    all_candidates.extend(permitted_candidates)
             except ValueError as exc:
                 detail = str(exc)
                 key = detail.split(":")[0]
@@ -2017,7 +2051,7 @@ async def recommend_parlay(request: Request):
             best_parlay.pop("rank", None)
             best_parlay["status"] = (
                 "BEST_EFFORT_NOT_VALIDATED"
-                if best_effort_fallback_attempted else "EXPLORATORY_NOT_VALIDATED"
+                if best_effort_fallback_attempted else "CALIBRATED_MARKETS_NOT_GUARANTEED"
             )
             best_parlay["passes_strict_filters"] = all(
                 leg.get("passes_strict_filters", False) for leg in best_parlay["legs"]
@@ -2034,7 +2068,7 @@ async def recommend_parlay(request: Request):
             "El motor actual no incorpora de forma fiable lesiones, titulares confirmados, minutos esperados, descanso ni viajes; los cambios de plantel no están modelados.",
             "El motor se apoya principalmente en puntos y posesiones; todavía no aprovecha de forma completa tiro, rebotes, pérdidas ni métricas de jugadores.",
             "Solo se analizan competiciones y equipos con estadísticas históricas locales suficientes; no se inventan datos faltantes.",
-            "El historial usa una ventana móvil de hasta 400 días de la misma competición e incluye temporadas anteriores.",
+            "El historial usa una ventana móvil de hasta 800 días de la misma competición e incluye temporadas anteriores.",
             "Las cuotas de terceros pueden cambiar antes de apostar.",
         ]
         if best_effort_fallback_attempted:
@@ -2065,7 +2099,7 @@ async def recommend_parlay(request: Request):
         if excluded_competitions:
             warnings.append(
                 "Se excluyeron antes de consultar cuotas las competiciones sin al menos dos equipos "
-                f"con {minimum_history} partidos completos en los últimos 400 días: "
+                f"con {minimum_history} partidos completos en los últimos 800 días: "
                 + ", ".join(excluded_competitions)
                 + "."
             )
@@ -2102,7 +2136,7 @@ async def recommend_parlay(request: Request):
         if total_in_window > 200:
             warnings.append("La ventana contiene más de 200 partidos; se procesan primero los partidos con historial compatible.")
         return {
-            "status": "BEST_EFFORT_NOT_VALIDATED" if best_effort_fallback_attempted else "EXPLORATORY_NOT_VALIDATED",
+            "status": "BEST_EFFORT_NOT_VALIDATED" if best_effort_fallback_attempted else "CALIBRATED_MARKETS_NOT_GUARANTEED",
             "window": {"start": start_time.isoformat(), "end": end_time.isoformat()},
             "target_odds": target_odds,
             "target_odds_band": {
@@ -2122,6 +2156,8 @@ async def recommend_parlay(request: Request):
             "modelable_competitions": modelable_competition_labels,
             "uncalibrated_modelable_competitions": uncalibrated_modelable_competitions,
             "calibration_gate": calibration_record["gate"],
+            "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
+            "calibrated_market_competitions": calibration_record["gate"].get("permitted_market_competitions") or {},
             "calibration_id": calibration_id,
             "competition_history_audit": competition_history_audit,
             "filter_diagnostics": filter_diagnostics,
@@ -2182,7 +2218,16 @@ async def recommend_parlay(request: Request):
                 "minimum_automatic_bookmaker_consensus": MIN_AUTOMATIC_BOOKMAKER_CONSENSUS,
                 "minimum_joint_parlay_probability": MIN_PARLAY_JOINT_PROBABILITY,
                 "required_parlay_legs": 3,
-                "validated_market_types": ["moneyline"],
+                "validated_market_types": permitted_market_types,
+                "permitted_market_competitions": calibration_record["gate"].get("permitted_market_competitions") or {},
+                "reference_line_policy": {
+                    "spread_reference_abs_line": 3.5,
+                    "spread_max_deviation_points": MAX_SPREAD_REFERENCE_LINE_DEVIATION,
+                    "total_reference": "2 * rolling_team_pace * rolling_points_per_possession",
+                    "total_max_deviation_points": MAX_TOTAL_REFERENCE_LINE_DEVIATION,
+                    "team_total_reference": "rolling_team_pace * rolling_points_per_possession",
+                    "team_total_max_deviation_points": MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION,
+                },
                 "base_uncertainty_haircut_pp": PROBABILITY_UNCERTAINTY_HAIRCUT * 100.0,
                 "maximum_dynamic_uncertainty_adjustment_pp": MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT * 100.0,
                 "maximum_market_dispersion_pp": MAX_MARKET_DISPERSION * 100.0,
@@ -2272,102 +2317,203 @@ def _backtest_threshold(summary: dict, threshold: float = 0.70) -> dict:
 
 
 def _assess_calibration_gate(result: dict) -> dict:
-    """Require complete, high-volume OOS evidence before automatic moneyline picks."""
-    summary = result.get("summary") or {}
-    global_high = _backtest_threshold(summary, 0.70)
-    global_n = int(summary.get("games") or 0)
-    high_n = int(global_high.get("games") or 0)
-    high_lower = global_high.get("hit_rate_95_lower_bound")
-    try:
-        high_lower = float(high_lower) if high_lower is not None else None
-    except (TypeError, ValueError):
-        high_lower = None
-    reasons = []
-    if result.get("timed_out"):
-        reasons.append("backtest_incompleto_por_tiempo")
-    if global_n == 0:
-        reasons.append("sin_partidos_historicos_evaluables")
-    else:
-        if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
-            reasons.append("menos_de_100_partidos_fuera_de_muestra")
-        if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
-            reasons.append("acierto_global_del_favorito_inferior_al_60pct")
-        if not summary.get("brier_beats_baseline", False):
-            reasons.append("brier_no_supera_la_referencia")
-        if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
-        if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+    """Grant market permissions only where that market independently passes OOS checks."""
+    legacy_summary = result.get("summary") or {}
+    market_backtests = result.get("market_backtests") or {}
+    timed_out = bool(result.get("timed_out"))
+    market_audit: dict[str, dict] = {}
+    permitted_market_competitions: dict[str, list[str]] = {}
+    blocked_reasons: list[str] = []
 
-    qualified = []
-    league_audit = {}
-    for competition, comp_summary in (result.get("by_competition") or {}).items():
-        high = _backtest_threshold(comp_summary, 0.70)
-        n = int(comp_summary.get("games") or 0)
-        n_high = int(high.get("games") or 0)
+    def assess_market(summary: dict, by_competition: dict) -> tuple[list[str], dict, list[str]]:
+        global_n = int(summary.get("games") or 0)
+        global_accuracy = summary.get("accuracy", summary.get("favourite_accuracy"))
+        try:
+            global_accuracy = float(global_accuracy) if global_accuracy is not None else 0.0
+        except (TypeError, ValueError):
+            global_accuracy = 0.0
+        high = _backtest_threshold(summary, 0.70)
+        high_n = int(high.get("games") or 0)
         lower = high.get("hit_rate_95_lower_bound")
         try:
             lower = float(lower) if lower is not None else None
         except (TypeError, ValueError):
             lower = None
-        reasons_for_comp = []
-        if n < CALIBRATION_MIN_COMPETITION_GAMES:
-            reasons_for_comp.append("muestra_total_insuficiente")
-        if float(comp_summary.get("favourite_accuracy") or 0.0) < 0.60:
-            reasons_for_comp.append("acierto_global_menor_al_60pct")
-        if not comp_summary.get("brier_beats_baseline", False):
-            reasons_for_comp.append("brier_no_supera_referencia")
-        if n_high < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            reasons_for_comp.append("menos_de_50_pronosticos_del_70pct")
-        if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            reasons_for_comp.append("limite_inferior_95pct_menor_al_70pct")
-        league_audit[competition] = {
-            "games": n,
-            "favourite_accuracy": comp_summary.get("favourite_accuracy"),
-            "brier_beats_baseline": bool(comp_summary.get("brier_beats_baseline", False)),
-            "high_confidence_games": n_high,
+
+        global_reasons = []
+        if timed_out:
+            global_reasons.append("backtest_incompleto_por_tiempo")
+        if global_n == 0:
+            global_reasons.append("sin_partidos_historicos_evaluables")
+        else:
+            if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+                global_reasons.append("menos_de_100_pronosticos_fuera_de_muestra")
+            if global_accuracy < 0.60:
+                global_reasons.append("acierto_global_menor_al_60pct")
+            if not summary.get("brier_beats_baseline", False):
+                global_reasons.append("brier_no_supera_la_referencia")
+            if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+                global_reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+            if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+                global_reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+
+        eligible_competitions = []
+        competition_audit = {}
+        for competition, comp_summary in (by_competition or {}).items():
+            n = int(comp_summary.get("games") or 0)
+            accuracy = comp_summary.get("accuracy", comp_summary.get("favourite_accuracy"))
+            try:
+                accuracy = float(accuracy) if accuracy is not None else 0.0
+            except (TypeError, ValueError):
+                accuracy = 0.0
+            comp_high = _backtest_threshold(comp_summary, 0.70)
+            comp_high_n = int(comp_high.get("games") or 0)
+            comp_lower = comp_high.get("hit_rate_95_lower_bound")
+            try:
+                comp_lower = float(comp_lower) if comp_lower is not None else None
+            except (TypeError, ValueError):
+                comp_lower = None
+            reasons_for_comp = []
+            if timed_out:
+                reasons_for_comp.append("backtest_incompleto")
+            if n < CALIBRATION_MIN_COMPETITION_GAMES:
+                reasons_for_comp.append("muestra_total_insuficiente")
+            if accuracy < 0.60:
+                reasons_for_comp.append("acierto_global_menor_al_60pct")
+            if not comp_summary.get("brier_beats_baseline", False):
+                reasons_for_comp.append("brier_no_supera_referencia")
+            if comp_high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+                reasons_for_comp.append("menos_de_50_pronosticos_del_70pct")
+            if comp_lower is None or comp_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+                reasons_for_comp.append("limite_inferior_95pct_menor_al_70pct")
+            competition_audit[competition] = {
+                "games": n,
+                "accuracy": accuracy,
+                "brier_beats_baseline": bool(comp_summary.get("brier_beats_baseline", False)),
+                "high_confidence_games": comp_high_n,
+                "high_confidence_hit_rate": comp_high.get("hit_rate"),
+                "high_confidence_95pct_lower_bound": comp_lower,
+                "eligible": not reasons_for_comp,
+                "reasons": reasons_for_comp,
+            }
+            if not reasons_for_comp:
+                eligible_competitions.append(competition)
+
+        permitted = bool(not global_reasons and eligible_competitions)
+        reasons = list(global_reasons)
+        if not eligible_competitions:
+            reasons.append("ninguna_competicion_supera_la_validacion_individual")
+        return reasons, {
+            "evaluated_games": global_n,
+            "accuracy": global_accuracy,
+            "brier_beats_baseline": bool(summary.get("brier_beats_baseline", False)),
+            "high_confidence_games": high_n,
             "high_confidence_hit_rate": high.get("hit_rate"),
             "high_confidence_95pct_lower_bound": lower,
-            "eligible": not reasons_for_comp,
-            "reasons": reasons_for_comp,
+            "eligible_competitions": sorted(eligible_competitions),
+            "competition_audit": competition_audit,
+            "eligible": permitted,
+            "reasons": reasons,
+        }, sorted(eligible_competitions)
+
+    # Backwards compatibility: older cached reports only contain the moneyline
+    # summary. New reports contain an independently evaluated entry per market.
+    source_markets = dict(market_backtests)
+    if "moneyline" not in source_markets:
+        source_markets["moneyline"] = {
+            "summary": legacy_summary,
+            "by_competition": result.get("by_competition") or {},
         }
-        if not reasons_for_comp:
-            qualified.append(competition)
-    if not qualified:
-        reasons.append("ninguna_competicion_supera_la_validacion_individual")
-    ready = not reasons and bool(qualified)
+
+    for market in MARKET_BACKTEST_TYPES:
+        entry = source_markets.get(market)
+        if not isinstance(entry, dict):
+            market_audit[market] = {
+                "eligible": False,
+                "evaluated_games": 0,
+                "reasons": ["mercado_sin_backtest_independiente"],
+                "eligible_competitions": [],
+                "competition_audit": {},
+            }
+            blocked_reasons.extend(["mercado_sin_backtest_independiente"])
+            continue
+        reasons, audit, eligible_comps = assess_market(
+            entry.get("summary") or {},
+            entry.get("by_competition") or {},
+        )
+        market_audit[market] = audit
+        if audit.get("eligible"):
+            permitted_market_competitions[market] = eligible_comps
+        else:
+            blocked_reasons.extend(reasons)
+
+    permitted_markets = sorted(permitted_market_competitions)
+    eligible_competitions = sorted({
+        competition
+        for competitions in permitted_market_competitions.values()
+        for competition in competitions
+    })
+    ready = bool(permitted_markets and eligible_competitions)
+
+    # Legacy moneyline fields remain for clients that display the original card.
+    moneyline = market_audit.get("moneyline") or {}
+    moneyline_summary = source_markets.get("moneyline", {}).get("summary") or {}
+    legacy_high = _backtest_threshold(legacy_summary, 0.70)
+    if not market_backtests:
+        legacy_high = _backtest_threshold(legacy_summary, 0.70)
+        legacy_global = {
+            "evaluated_games": int(legacy_summary.get("games") or 0),
+            "favourite_accuracy": legacy_summary.get("favourite_accuracy"),
+            "brier_beats_baseline": bool(legacy_summary.get("brier_beats_baseline", False)),
+            "high_confidence_games": int(legacy_high.get("games") or 0),
+            "high_confidence_hit_rate": legacy_high.get("hit_rate"),
+            "high_confidence_95pct_lower_bound": legacy_high.get("hit_rate_95_lower_bound"),
+        }
+        legacy_competition_audit = moneyline.get("competition_audit") or {}
+    else:
+        legacy_global = {
+            "evaluated_games": moneyline.get("evaluated_games", 0),
+            "favourite_accuracy": moneyline.get("accuracy"),
+            "brier_beats_baseline": moneyline.get("brier_beats_baseline", False),
+            "high_confidence_games": moneyline.get("high_confidence_games", 0),
+            "high_confidence_hit_rate": moneyline.get("high_confidence_hit_rate"),
+            "high_confidence_95pct_lower_bound": moneyline.get("high_confidence_95pct_lower_bound"),
+        }
+        legacy_competition_audit = moneyline.get("competition_audit") or {}
+
+    reasons = [] if ready else sorted(set(blocked_reasons))
     return {
         "ready": ready,
         "validation_status": "CALIBRATION_GATE_PASSED" if ready else "CALIBRATION_GATE_BLOCKED",
-        "eligible_competitions": sorted(qualified),
+        "eligible_competitions": eligible_competitions,
+        "permitted_market_types": permitted_markets,
+        "permitted_market_competitions": permitted_market_competitions,
+        "market_audit": market_audit,
         "global": {
-            "evaluated_games": global_n,
-            "favourite_accuracy": summary.get("favourite_accuracy"),
-            "brier_beats_baseline": bool(summary.get("brier_beats_baseline", False)),
-            "high_confidence_games": high_n,
-            "high_confidence_hit_rate": global_high.get("hit_rate"),
-            "high_confidence_95pct_lower_bound": high_lower,
-            "backtest_timed_out": bool(result.get("timed_out")),
+            **legacy_global,
+            "backtest_timed_out": timed_out,
             "games_considered": int(result.get("games_considered") or 0),
             "candidate_games_with_complete_scores": int(result.get("candidate_games_with_complete_scores") or 0),
             "candidate_games_after_league_filter": int(result.get("candidate_games_after_league_filter") or 0),
         },
-        "competition_audit": league_audit,
+        "competition_audit": legacy_competition_audit,
         "requirements": {
-            "minimum_evaluated_games": CALIBRATION_MIN_EVALUATED_GAMES,
-            "minimum_high_confidence_games": CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES,
+            "minimum_evaluated_games_per_market": CALIBRATION_MIN_EVALUATED_GAMES,
+            "minimum_high_confidence_games_per_market": CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES,
             "minimum_high_confidence_95pct_lower_bound": CALIBRATION_REQUIRED_LOWER_BOUND,
-            "minimum_competition_games": CALIBRATION_MIN_COMPETITION_GAMES,
-            "minimum_favourite_accuracy": 0.60,
-            "brier_must_beat_baseline": True,
+            "minimum_competition_games_per_market": CALIBRATION_MIN_COMPETITION_GAMES,
+            "minimum_market_accuracy": 0.60,
+            "brier_must_beat_baseline_per_market": True,
             "backtest_must_be_complete": True,
         },
         "reasons": reasons,
-        "permitted_market_types": ["moneyline"] if ready else [],
-        "note": "El backtest disponible solo valida ganador del partido. Hándicap y totales permanecen bloqueados hasta tener validaciones walk-forward específicas para esos mercados.",
+        "note": (
+            "Cada mercado de partido completo se valida por separado con pronósticos walk-forward. "
+            "Totales y hándicap usan líneas de referencia históricas definidas por el modelo porque no se guardan cuotas históricas. "
+            "La validación del mercado no demuestra EV histórico ni sustituye la comparación con cuotas actuales. "
+            "Mitades, cuartos y props de jugadores permanecen bloqueados hasta tener datos y backtests específicos."
+        ),
     }
-
-
 
 
 def _wilson_lower_bound(hits: int, n: int, z: float = 1.96) -> float | None:
@@ -2449,7 +2595,7 @@ def _prepare_backtest_history_contexts(
     The old backtest called _history_scope_for_fixture for every candidate. That
     repeatedly scanned every local row and rebuilt the same TeamGame history,
     making a 600-game sample exceed the request budget. This index preserves
-    the same 400-day rolling window and 24-hour availability delay while
+    the same 800-day rolling window and 24-hour availability delay while
     reusing the immutable, pre-built history for each league.
     """
     stats_by_event: dict[str, dict[str, dict[str, Any]]] = {}
@@ -2536,7 +2682,7 @@ def _prepare_backtest_history_contexts(
                 home_key: canonical_home,
                 away_key: canonical_away,
             }
-            accepted_games.append(dict(game, competition=scope_competition, season="rolling-400d"))
+            accepted_games.append(dict(game, competition=scope_competition, season="rolling-800d"))
             for team_key, stat_row in ((home_key, home_row), (away_key, away_row)):
                 canonical = event_teams[event_id].get(team_key)
                 if canonical:
@@ -2553,7 +2699,7 @@ def _prepare_backtest_history_contexts(
                     "games": accepted_games,
                     "team_stats": scoped_stats,
                     "competition": scope_competition,
-                    "season": "rolling-400d",
+                    "season": "rolling-800d",
                 },
                 build_as_of,
             )
@@ -2577,7 +2723,7 @@ def _prepare_backtest_history_contexts(
             "history_rows": available_rows,
             "team_lookup": team_lookup,
             "competition": scope_competition,
-            "season": "rolling-400d",
+            "season": "rolling-800d",
             "counters": counters,
         }
         diagnostics["history_competitions_indexed"] += 1
@@ -2588,9 +2734,9 @@ def _prepare_backtest_history_contexts(
 def _backtest_history_scope_from_context(
     fixture: dict, context: dict[str, Any], start_time: datetime
 ) -> tuple:
-    """Get a 400-day, 24-hour-lagged slice from a prebuilt league history."""
+    """Get an 800-day, 24-hour-lagged slice from a prebuilt league history."""
     as_of = start_time - timedelta(seconds=1)
-    lookback_available_from = start_time - timedelta(days=400) + timedelta(hours=24)
+    lookback_available_from = start_time - timedelta(days=HISTORY_LOOKBACK_DAYS) + timedelta(hours=24)
     history = [
         item for available_at, item in context["history_rows"]
         if lookback_available_from <= available_at < as_of
@@ -2619,6 +2765,154 @@ def _backtest_history_scope_from_context(
         history, context["counters"], context["competition"], context["season"],
         home, away, priors, home_rates, away_rates,
     )
+
+
+
+MARKET_BACKTEST_TYPES = ("moneyline", "spread", "total", "home_total", "away_total")
+
+
+def _nearest_half_point(value: float) -> float:
+    """Use half-point reference lines so historical settled scores cannot push."""
+    return math.floor(float(value) * 2.0 + 0.5) / 2.0
+
+
+def _empirical_quantile(values: list[float], probability: float) -> float:
+    if not values:
+        raise ValueError("market_backtest_distribution_empty")
+    ordered = sorted(float(value) for value in values)
+    position = min(len(ordered) - 1, max(0, int(round(probability * (len(ordered) - 1)))))
+    return ordered[position]
+
+
+def _market_backtest_forecasts(
+    simulation: GameSimulation,
+    projection: Any,
+    priors: LeaguePriors,
+    actual_home: float,
+    actual_away: float,
+) -> dict[str, dict]:
+    """Create one point-in-time forecast per full-game market at fixed reference lines.
+
+    Historical sportsbook lines are not stored in this product's dataset. Therefore
+    this audit uses fixed, disclosed reference lines: a 3.5-point spread and the
+    contemporaneous league scoring priors for totals. It tests forecast distributions,
+    not historical bookmaker pricing or EV.
+    """
+    home_scores = [float(value) for value in simulation.home_scores]
+    away_scores = [float(value) for value in simulation.away_scores]
+    if not home_scores or len(home_scores) != len(away_scores):
+        raise ValueError("market_backtest_simulation_shape_invalid")
+    margins = [home - away for home, away in zip(home_scores, away_scores)]
+    totals = [home + away for home, away in zip(home_scores, away_scores)]
+    league_team_points = float(priors.pace) * float(priors.points_per_possession)
+    league_total = 2.0 * league_team_points
+    home_probability = sum(1 for value in margins if value > 0) / len(margins)
+    forecasts: dict[str, dict] = {}
+
+    # Moneyline: the more likely winner is the sole selection for this game.
+    ml_side = "home" if home_probability >= 0.5 else "away"
+    ml_probability = home_probability if ml_side == "home" else 1.0 - home_probability
+    ml_hit = (actual_home > actual_away) if ml_side == "home" else (actual_away > actual_home)
+    forecasts["moneyline"] = {"probability": ml_probability, "hit": bool(ml_hit)}
+
+    # Spread: test the model's favourite against a fixed 3.5-point handicap.
+    spread_line = -3.5 if ml_side == "home" else 3.5
+    if ml_side == "home":
+        spread_probability = sum(1 for value in margins if value + spread_line > 0) / len(margins)
+        spread_hit = actual_home - actual_away + spread_line > 0
+    else:
+        spread_probability = sum(1 for value in margins if value + spread_line < 0) / len(margins)
+        spread_hit = actual_home - actual_away + spread_line < 0
+    forecasts["spread"] = {
+        "probability": spread_probability,
+        "hit": bool(spread_hit),
+        "reference_line": spread_line,
+    }
+
+    # Game total: direction comes from the model-vs-league-mean projection.
+    total_side = "over" if (projection.home_points_mean + projection.away_points_mean) >= league_total else "under"
+    total_line = _nearest_half_point(league_total)
+    if total_side == "over":
+        total_probability = sum(1 for value in totals if value > total_line) / len(totals)
+        total_hit = actual_home + actual_away > total_line
+    else:
+        total_probability = sum(1 for value in totals if value < total_line) / len(totals)
+        total_hit = actual_home + actual_away < total_line
+    forecasts["total"] = {
+        "probability": total_probability,
+        "hit": bool(total_hit),
+        "reference_line": total_line,
+        "side": total_side,
+    }
+
+    # Team totals: each team is compared with the league's contemporaneous
+    # points-per-team prior, with the direction selected before the outcome.
+    team_specs = (
+        ("home_total", home_scores, float(projection.home_points_mean), float(actual_home)),
+        ("away_total", away_scores, float(projection.away_points_mean), float(actual_away)),
+    )
+    for market, values, projected_points, actual_points in team_specs:
+        side = "over" if projected_points >= league_team_points else "under"
+        line = _nearest_half_point(league_team_points)
+        if side == "over":
+            probability = sum(1 for value in values if value > line) / len(values)
+            hit = actual_points > line
+        else:
+            probability = sum(1 for value in values if value < line) / len(values)
+            hit = actual_points < line
+        forecasts[market] = {
+            "probability": probability,
+            "hit": bool(hit),
+            "reference_line": line,
+            "side": side,
+        }
+    return forecasts
+
+
+def _summarise_market_backtest(rows: list[dict]) -> dict:
+    """Summarise one market's out-of-sample probability calibration."""
+    count = len(rows)
+    if not count:
+        return {"games": 0, "accuracy": None, "brier_score": None, "brier_beats_baseline": False}
+    probabilities = [min(1.0, max(0.0, float(row["probability"]))) for row in rows]
+    outcomes = [1.0 if row["hit"] else 0.0 for row in rows]
+    base_rate = sum(outcomes) / count
+    brier = sum((p - outcome) ** 2 for p, outcome in zip(probabilities, outcomes)) / count
+    baseline_brier = sum((base_rate - outcome) ** 2 for outcome in outcomes) / count
+    thresholds = []
+    for threshold in BACKTEST_THRESHOLDS:
+        picked = [(p, hit) for p, hit in zip(probabilities, outcomes) if p >= threshold]
+        hits = sum(1 for _, hit in picked if hit)
+        n = len(picked)
+        thresholds.append({
+            "model_probability_at_least": threshold,
+            "games": n,
+            "hit_rate": hits / n if n else None,
+            "hit_rate_95_lower_bound": _wilson_lower_bound(hits, n),
+            "mean_predicted_probability": sum(p for p, _ in picked) / n if n else None,
+        })
+    buckets = []
+    for low, high in zip(BACKTEST_BUCKET_EDGES[:-1], BACKTEST_BUCKET_EDGES[1:]):
+        picked = [(p, hit) for p, hit in zip(probabilities, outcomes) if low <= p < high]
+        hits = sum(1 for _, hit in picked if hit)
+        n = len(picked)
+        buckets.append({
+            "range": f"{low:.2f}-{min(high, 1.0):.2f}",
+            "games": n,
+            "mean_predicted_probability": sum(p for p, _ in picked) / n if n else None,
+            "hit_rate": hits / n if n else None,
+        })
+    return {
+        "games": count,
+        "accuracy": sum(outcomes) / count,
+        "favourite_accuracy": sum(outcomes) / count,
+        "base_rate": base_rate,
+        "brier_score": brier,
+        "brier_score_baseline": baseline_brier,
+        "brier_beats_baseline": brier < baseline_brier,
+        "by_threshold": thresholds,
+        "calibration_buckets": buckets,
+    }
 
 
 def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int,
@@ -2696,6 +2990,8 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
     )
     rows: list[dict] = []
     per_competition: dict[str, list[dict]] = {}
+    market_rows: dict[str, list[dict]] = {market: [] for market in MARKET_BACKTEST_TYPES}
+    market_rows_by_competition: dict[str, dict[str, list[dict]]] = {}
     skipped: dict[str, int] = {}
     timed_out = False
     # Newest first: if the time budget runs out, the oldest games are the ones dropped.
@@ -2754,12 +3050,51 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             "actual_margin": actual_home - actual_away,
         }
         rows.append(row)
-        per_competition.setdefault(str(comp), []).append(row)
+        competition_name = str(comp)
+        per_competition.setdefault(competition_name, []).append(row)
+        try:
+            forecasts = _market_backtest_forecasts(
+                simulation, projection, priors, actual_home, actual_away
+            )
+            comp_market_rows = market_rows_by_competition.setdefault(
+                competition_name, {market: [] for market in MARKET_BACKTEST_TYPES}
+            )
+            for market, forecast in forecasts.items():
+                forecast_row = {
+                    "probability": float(forecast["probability"]),
+                    "hit": bool(forecast["hit"]),
+                    "event_id": event_id,
+                }
+                market_rows[market].append(forecast_row)
+                comp_market_rows[market].append(forecast_row)
+        except (ValueError, TypeError, AttributeError, ZeroDivisionError):
+            skipped["market_distribution_forecast_error"] = (
+                skipped.get("market_distribution_forecast_error", 0) + 1
+            )
 
     summary = _summarise_backtest(rows)
+    market_backtests = {
+        market: {
+            "summary": _summarise_market_backtest(market_rows[market]),
+            "by_competition": {
+                name: _summarise_market_backtest(items.get(market, []))
+                for name, items in sorted(market_rows_by_competition.items())
+                if items.get(market)
+            },
+            "reference_method": (
+                "moneyline_favourite"
+                if market == "moneyline"
+                else "fixed_3_5_point_spread_vs_favourite"
+                if market == "spread"
+                else "model_direction_vs_rolling_league_mean_reference_line"
+            ),
+        }
+        for market in MARKET_BACKTEST_TYPES
+    }
     return {
         "status": "WALK_FORWARD_BACKTEST",
         "summary": summary,
+        "market_backtests": market_backtests,
         "by_competition": {name: _summarise_backtest(items) for name, items in sorted(per_competition.items())},
         "games_considered": len(candidates),
         "candidate_games_with_complete_scores": candidate_games_with_complete_scores,

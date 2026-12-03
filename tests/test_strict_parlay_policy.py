@@ -68,7 +68,7 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("if(label.startsWith('nbagleague'))return 'nbagleague'", HTML)
 
     def test_service_worker_refreshes_navigation_and_invalidates_prior_cache(self):
-        self.assertIn("basketball-edge-v50-automatic-espn-fixtures", SERVICE_WORKER)
+        self.assertIn("basketball-edge-v52-market-calibrated-x3", SERVICE_WORKER)
         self.assertIn("event.request.mode==='navigate'", SERVICE_WORKER)
 
     def test_automatic_parlay_requires_current_walk_forward_calibration(self):
@@ -78,11 +78,47 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("_history_fingerprint(all_games, all_stats)", APP)
         self.assertIn("market_type_not_validated_by_backtest", HTML)
 
-    def test_automatic_parlay_is_exactly_three_legs_and_moneyline_only(self):
+    def test_automatic_parlay_is_exactly_three_legs_and_market_specific_validation(self):
         self.assertIn("required_legs=3", APP)
-        self.assertIn('candidate.get("market") == "moneyline"', APP)
+        self.assertIn("MARKET_BACKTEST_TYPES = (", APP)
+        self.assertIn("_market_backtest_forecasts(", APP)
+        self.assertIn("candidate.get(\"market\") in permitted_for_competition", APP)
+        self.assertIn('"permitted_market_competitions": permitted_market_competitions', APP)
+        self.assertIn("Calibración independiente por mercado", HTML)
         self.assertIn("X3 exacta", HTML)
         self.assertIn('"required_parlay_legs": 3', APP)
+
+    def test_manual_quote_consensus_requires_two_houses_but_keeps_selected_house(self):
+        start = APP.index('@app.post("/api/parlay/bookmaker-recommend")')
+        end = APP.index('@app.get("/api/hoopsapi/status")', start)
+        manual_route = APP[start:end]
+        self.assertIn('quote_house not in {"GanamosVIP", "Azar247"}', manual_route)
+        self.assertIn('"bookmaker": quote_house', manual_route)
+        self.assertIn('candidate.get("bookmaker") == house', manual_route)
+        score_start = APP.index("def _score_fixture")
+        score_end = APP.index("def _score_fixture_preview", score_start)
+        score = APP[score_start:score_end]
+        self.assertIn("if bookmaker_count < MIN_AUTOMATIC_BOOKMAKER_CONSENSUS:", score)
+        self.assertIn("if max_dispersion_pp > MAX_MARKET_DISPERSION * 100.0:", score)
+
+    def test_ui_discloses_brier_and_calibrated_but_not_guaranteed_parlay_status(self):
+        self.assertIn("<th>Brier</th>", HTML)
+        self.assertIn("CALIBRATED_MARKETS_NOT_GUARANTEED", APP)
+        self.assertIn("superaron la calibración histórica independiente", HTML)
+        self.assertIn("no con cuotas históricas de la casa", HTML)
+
+    def test_manual_bookmaker_route_requires_current_calibration_and_exact_x3(self):
+        start = APP.index('@app.post("/api/parlay/bookmaker-recommend")')
+        end = APP.index('@app.get("/api/hoopsapi/status")', start)
+        manual_route = APP[start:end]
+        self.assertIn("CALIBRATION_REPORT_CACHE.get(calibration_id)", manual_route)
+        self.assertIn("_history_fingerprint(all_games, all_stats)", manual_route)
+        self.assertIn("candidate.get(\"passes_strict_filters\", False)", manual_route)
+        self.assertIn("candidate.get(\"market\") in permitted_markets_by_competition", manual_route)
+        self.assertIn("manual_consensus_candidates", manual_route)
+        self.assertIn("manual_consensus_candidates, target_odds, required_legs=3", manual_route)
+        self.assertNotIn("for leg_count in range(1,", manual_route)
+        self.assertIn("MIN_AUTOMATIC_BOOKMAKER_CONSENSUS", manual_route)
 
     def test_one_tap_runs_backtest_before_odds_lookup(self):
         self.assertIn("requestCalibration(games,teamStats)", HTML)

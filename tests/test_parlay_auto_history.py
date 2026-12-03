@@ -4,6 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "index.html").read_text(encoding="utf-8")
+APP_SOURCE = (ROOT / "app.py").read_text(encoding="utf-8")
 
 
 class ParlayAutomaticHistoryTests(unittest.TestCase):
@@ -80,6 +81,16 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         )[0]
         self.assertNotIn("runSavedHistorySyncJob()", pending_job_flow)
 
+    def test_manual_bookmaker_ui_runs_calibration_and_sends_calibration_id(self):
+        manual_flow = HTML.split("document.getElementById('build-bookmaker-parlay')", 1)[1].split(
+            "let lastLocalPreview=", 1
+        )[0]
+        self.assertIn("fetch(base+'/api/backtest'", manual_flow)
+        self.assertIn("if(!calibration.calibration_gate?.ready)", manual_flow)
+        self.assertIn("calibration_id:calibration.calibration_id", manual_flow)
+        self.assertIn("r.house==='GanamosVIP'||r.house==='Azar247'", manual_flow)
+        self.assertIn("No se consultaron las cuotas de '+house", manual_flow)
+
     def test_calibration_discovers_upcoming_espn_fixtures_without_odds_provider(self):
         refresh_flow = HTML.split("const refreshHistoryBeforeCalibration=async report=>{", 1)[1].split(
             "const showCalibrationBlock=", 1
@@ -89,13 +100,27 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         self.assertIn("type:'fixtures'", refresh_flow)
         self.assertIn("competitions:\"NBA,NBA G League,NBL,WNBA,NCAA Division I Men's Basketball,NCAA Division I Women's Basketball\"", refresh_flow)
 
+    def test_backtest_backfill_uses_the_older_400_day_window_for_an_800_day_history(self):
+        backfill_flow = HTML.split("async function autoBackfillHistoryForCalibration(report){", 1)[1].split(
+            "async function autoTopUpHistoryForFixtures", 1
+        )[0]
+        self.assertIn("Object.entries(audit)", backfill_flow)
+        self.assertIn("ncaadivision1men", backfill_flow)
+        self.assertIn("ncaadivision1women", backfill_flow)
+        self.assertIn("const selected=candidates.slice(0,1)", backfill_flow)
+        self.assertIn("historyMode:'backtest_older_window'", backfill_flow)
+        self.assertIn("new Date(Date.now()-HISTORY_RECENT_WINDOW_DAYS*86400000)", backfill_flow)
+        self.assertIn("noGrowthStopAfter:9", backfill_flow)
+        self.assertIn("HISTORY_RECENT_WINDOW_DAYS=400", HTML)
+        self.assertIn("HISTORY_LOOKBACK_DAYS = 800", APP_SOURCE)
+
     def test_automatic_history_sync_is_one_competition_and_stops_empty_batches(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
             "const sportApiFixturesMessage=", 1
         )[0]
         self.assertIn("const selected=candidates.slice(0,1)", auto_function)
         self.assertIn("const deferred=candidates.slice(1)", auto_function)
-        self.assertIn("job.noGrowthChunks>=2", HTML)
+        self.assertIn("job.noGrowthChunks>=Number(job.noGrowthStopAfter||2)", HTML)
         self.assertIn("noDataStoppedCompetitions", HTML)
 
     def test_saved_sync_can_be_cancelled_without_clearing_imported_history(self):

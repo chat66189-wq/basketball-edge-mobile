@@ -102,7 +102,7 @@
       </div>
 
       <div class="panel"><h2>Cuotas reales · GanamosVIP / Azar247</h2>
-        <p class="small">No hay una API pública documentada/verificada para consultar estas casas automáticamente. Esta sección guarda en este iPhone las cuotas que ingreses y permite analizarlas con el historial local.</p>
+        <p class="small">No hay una API pública documentada/verificada para consultar estas casas automáticamente. Guardá la misma línea de GanamosVIP y Azar247 para que el modelo pueda comprobar consenso entre ambas; las tres piernas de la X3 saldrán de la casa seleccionada.</p>
         <form id="bookmaker-offer-form">
           <label for="bookmaker-house">Casa de apuestas</label>
           <select id="bookmaker-house"><option value="GanamosVIP">GanamosVIP</option><option value="Azar247">Azar247</option></select>
@@ -728,6 +728,7 @@ async function persistEspnHistoryWithoutDuplicates(data){
 }
 const ESPN_SYNC_JOB_KEY='bea-v20-espn-history-sync-job-v1';
 const ESPN_SYNC_CHUNK_DAYS=28;
+const HISTORY_RECENT_WINDOW_DAYS=400;
 const ESPN_SYNC_MAX_GAMES=45;
 let espnSyncBusy=false;
 let espnSyncCancelRequested=false;
@@ -754,6 +755,7 @@ function renderEspnSyncProgress(job=readSavedEspnSyncJob()){
  const percent=Math.round(done/total*100);
  const currentText=current?current.label:'finalizando';
  label.textContent=(job.lastError?'Sincronización interrumpida. ':'Historial ESPN · ')+
+  (job.historyMode==='backtest_older_window'?'período histórico anterior · ':'')+
   currentText+' · '+done+'/'+total+' lotes ('+percent+'%). '+
   Number(job.gamesAdded||0)+' partidos nuevos y '+Number(job.teamStatsRowsAdded||0)+' registros guardados.';
  bar.max=total;bar.value=done;
@@ -847,13 +849,13 @@ async function runSavedHistorySyncJob(){
    job.completedChunks=Number(job.completedChunks||0)+1;
    job.chunkIndex+=1;
    job.pendingRange=null;
-   if(job.noGrowthChunks>=2&&job.chunkIndex<chunksForCompetition){
+   if(job.noGrowthChunks>=Number(job.noGrowthStopAfter||2)&&job.chunkIndex<chunksForCompetition){
     const skippedChunks=chunksForCompetition-job.chunkIndex;
     job.completedChunks=Math.min(Number(job.totalChunks||0),Number(job.completedChunks||0)+skippedChunks);
     job.chunkIndex=chunksForCompetition;
     job.noGrowthChunks=0;
     job.noDataStoppedCompetitions=[...new Set([...(job.noDataStoppedCompetitions||[]),competition.label])];
-    job.warnings=[...new Set([...(job.warnings||[]),'ESPN no agregó partidos ni estadísticas completas en dos lotes consecutivos; se detuvo esa competición para evitar solicitudes vacías.'])];
+    job.warnings=[...new Set([...(job.warnings||[]),'ESPN no agregó partidos ni estadísticas completas en '+Number(job.noGrowthStopAfter||2)+' lotes consecutivos; se detuvo esa competición para evitar solicitudes vacías.'])];
    }
    localStorage.setItem(ESPN_SYNC_JOB_KEY,JSON.stringify(job));
    renderEspnSyncProgress(job);
@@ -891,6 +893,7 @@ async function runSavedHistorySyncJob(){
   if(completed.earlyStoppedCompetitions.length)summary+=' Se dejaron de consultar períodos anteriores cuando los equipos objetivo alcanzaron '+Number(job.minimumHistoryGames||12)+' partidos: '+completed.earlyStoppedCompetitions.join(', ')+'.';
   if(completed.noDataStoppedCompetitions.length)summary+=' Se detuvo antes la importación sin datos nuevos para: '+completed.noDataStoppedCompetitions.join(', ')+'.';
   if(completed.warnings.length)summary+=' '+completed.warnings.join(' ');
+  if(job.historyMode==='backtest_older_window')summary+=' Período anterior consultado: '+espnChunkRange(job,job.totalChunks-1).start+' a '+job.windowEnd+'.';
   return {...completed,summary};
  }catch(error){
   job.lastError=String(error?.message||error||'Error desconocido');
@@ -926,6 +929,68 @@ document.getElementById('espn-sync-cancel-button').addEventListener('click',()=>
  renderEspnSyncProgress(null);
  document.getElementById('parlay-message').textContent='Sincronización pendiente cancelada. Los partidos y estadísticas ya guardados en este iPhone se conservaron.';
 });
+
+async function autoBackfillHistoryForCalibration(report){
+ const existingJob=readSavedEspnSyncJob();
+ if(existingJob){
+  return {teamStatsRows:0,gamesAdded:0,summary:'Hay una sincronización anterior pendiente ('+Number(existingJob.completedChunks||0)+'/'+Number(existingJob.totalChunks||0)+' lotes). No se reanudó automáticamente.'};
+ }
+ const supported={
+  nba:'NBA',
+  nbagleague:'NBA G League',
+  nbl:'NBL',
+  wnba:'WNBA',
+  ncaadivision1men:"NCAA Division I Men's Basketball",
+  ncaadivision1women:"NCAA Division I Women's Basketball"
+ };
+ const audit=report.history_coverage_audit||{};
+ // Include NCAA even when it does not yet pass the 12-game league screen:
+ // its partial box scores may be exactly what the extended backtest needs.
+ const candidates=Object.entries(audit)
+  .map(([key,info])=>{
+   const canonical=supported[key];
+   if(!canonical)return null;
+   const cooldownKey='bea-v20-espn-history:backtest-older-window:'+key;
+   const last=Number(localStorage.getItem(cooldownKey)||0);
+   if(last&&Date.now()-last<24*60*60*1000)return null;
+   return {
+    label:canonical,key,cooldownKeys:[cooldownKey],
+    completeGames:Number(info?.complete_games||0),
+    teamsWithHistory:Number(info?.teams_with_minimum_history||0)
+   };
+  })
+  .filter(item=>item&&item.completeGames>0)
+  .sort((a,b)=>b.completeGames-a.completeGames||b.teamsWithHistory-a.teamsWithHistory||a.label.localeCompare(b.label));
+ const selected=candidates.slice(0,1);
+ if(!selected.length){
+  return {teamStatsRows:0,gamesAdded:0,summary:'No hay otra competición ESPN con historial elegible pendiente para ampliar el backtest; se evita repetir una descarga sin datos.'};
+ }
+ const days=400,chunkDays=ESPN_SYNC_CHUNK_DAYS;
+ const chunksPerCompetition=Math.ceil(days/chunkDays);
+ // Import the preceding window, ending just before the existing recent window.
+ const windowEnd=new Date(Date.now()-HISTORY_RECENT_WINDOW_DAYS*86400000).toISOString().slice(0,10);
+ const job={
+  version:1,historyMode:'backtest_older_window',
+  createdAt:new Date().toISOString(),windowEnd,days,chunkDays,
+  maxGamesPerChunk:ESPN_SYNC_MAX_GAMES,minimumHistoryGames:12,
+  noGrowthStopAfter:9,
+  competitions:selected.map(item=>({
+   label:item.label,key:item.key,cooldownKeys:item.cooldownKeys,targetTeams:[]
+  })),
+  competitionIndex:0,chunkIndex:0,completedChunks:0,
+  totalChunks:selected.length*chunksPerCompetition,
+  gamesAdded:0,duplicateGames:0,teamStatsRowsAdded:0,
+  warnings:[],earlyStoppedCompetitions:[],noGrowthChunks:0,
+  noDataStoppedCompetitions:[],pendingRange:null,lastError:''
+ };
+ localStorage.setItem(ESPN_SYNC_JOB_KEY,JSON.stringify(job));
+ renderEspnSyncProgress(job);
+ const result=await runSavedHistorySyncJob();
+ return {
+  ...result,
+  summary:result.summary+' Se eligió la competición con mayor historial utilizable para ampliar la muestra fuera de los últimos 400 días.'
+ };
+}
 
 async function autoTopUpHistoryForFixtures(analysis){
  const labels=Array.isArray(analysis.fixture_competitions_in_window)?analysis.fixture_competitions_in_window:[];
@@ -1091,7 +1156,9 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   const records=await allRecords();
   const games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
   const teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
-  const offers=records.filter(r=>r.kind==='bookmaker_offer'&&r.house===house).map(q=>({
+  // Use both local houses as independent price references; the selected
+  // house remains the operator for all three final X3 legs.
+  const offers=records.filter(r=>r.kind==='bookmaker_offer'&&(r.house==='GanamosVIP'||r.house==='Azar247')).map(q=>({
    house:q.house,event_id:q.event_id,competition:q.competition,home_team:q.home_team,
    away_team:q.away_team,start_time:q.start_time,market:q.market,line:q.line,
    side_a:q.side_a,side_b:q.side_b,price_a:q.price_a,price_b:q.price_b,
@@ -1100,18 +1167,30 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   if(!games.length||!teamStats.length)throw new Error('Primero necesitás historial y estadísticas locales de equipos.');
   if(!offers.length)throw new Error('No hay cuotas guardadas para '+house+'. Guardá al menos un mercado de un partido.');
   const base=apiBase();localStorage.setItem('bea-v20-api-url',base);
-  button.disabled=true;button.textContent='Analizando cuotas de '+house+'…';parlayResult.innerHTML='';
-  parlayMessage.textContent='Enviando '+offers.length+' mercados guardados de '+house+' y el historial local al modelo…';
+  button.disabled=true;button.textContent='Validando y analizando cuotas de '+house+'…';parlayResult.innerHTML='';
+  parlayMessage.textContent='Validando primero el modelo con el historial local…';
+  const calibrationResponse=await fetch(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+   games,team_stats:teamStats,simulations:1000,minimum_history_games:12,max_games:600,only_eligible_leagues:true
+  })});
+  let calibration;try{calibration=await calibrationResponse.json();}catch(_){throw new Error('El servidor devolvió una validación no válida.');}
+  if(!calibrationResponse.ok)throw new Error(calibration.detail||('HTTP '+calibrationResponse.status));
+  if(!calibration.calibration_gate?.ready){
+   parlayMessage.textContent='No se consultaron las cuotas de '+house+': el modelo no superó la calibración independiente por mercado. Ejecutá la búsqueda automática para recuperar historial y revisar el diagnóstico.';
+   parlayResult.innerHTML='<div class="panel"><h3>Control de calibración bloqueado</h3><p>La casa no se consultó y no se generó una combinada. Los mercados deben superar su propia validación histórica.</p><p class="small">'+(calibration.calibration_gate?.reasons||[]).map(safe).join(' · ')+'</p></div>';
+   return;
+  }
+  parlayMessage.textContent='El modelo superó la calibración. Analizando ahora las cuotas guardadas de '+house+'…';
   const response=await fetch(base+'/api/parlay/bookmaker-recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    house,window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),
    target_odds:target,simulations:25000,minimum_history_games:12,
-   games,team_stats:teamStats,offers
+   calibration_id:calibration.calibration_id,games,team_stats:teamStats,offers
   })});
   let data;try{data=await response.json();}catch(_){throw new Error('El servidor devolvió una respuesta no válida.');}
   if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
   lastRecommendation=data;
   const stats='<p>Casa: '+safe(data.house)+' · Partidos en ventana: '+data.matches_in_window+' · Analizados: '+data.matches_analysed+' · Selecciones elegibles: '+data.eligible_market_selections+'</p>'+
-   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+'</p>';
+   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones con mercado no calibrado excluidas: '+Number(data.unvalidated_market_quotes||0)+' · Sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+'</p>'+
+   '<p>Mercados calibrados: '+(data.calibrated_market_types||[]).map(safe).join(', ')+' · Selecciones con consenso independiente: '+Number(data.manual_consensus_eligible_selections||0)+'</p>';
   const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">No analizados: '+Object.entries(data.skipped).map(([k,v])=>safe(k)+' ('+v+')').join(' · ')+'</p>':'';
   let body='<div class="panel"><div class="row"><h3>Resultado con cuotas de '+safe(house)+'</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
   if(data.top_picks&&data.top_picks.length){
@@ -1126,7 +1205,9 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
     data.best_parlay.legs.map(c=>'<article class="record"><strong>'+safe(c.game)+'</strong><p>'+safe(c.competition)+' · '+safe(c.market_label)+' · '+safe(c.selection)+'</p><p>Cuota '+Number(c.odds).toFixed(2)+' · '+safe(c.bookmaker)+' · Probabilidad '+pct(c.probability)+'</p></article>').join('')+
     '<button class="action" type="button" data-save-combo="1">Guardar las piernas de la combinada</button>';
   }else{
-   body+='<p class="notice">No se encontró una combinada de esta casa dentro de la banda de ±5% de la cuota objetivo que mantenga todos los filtros de probabilidad.</p>';
+   body+='<p class="notice">'+(Number(data.manual_consensus_eligible_selections||0)<3?
+    'No se generó una X3: las cuotas cargadas de '+safe(house)+' no aportan consenso independiente de al menos dos operadores para cada selección. La ruta automática con OddsPapi utiliza varias casas y puede buscar una X3 en un solo operador.':
+    'No se encontró una X3 exacta dentro de la banda de ±5% de la cuota objetivo que mantenga el 70% conservador por pierna y el 30% de probabilidad conjunta.')+'</p>';
   }
   body+='<h3>Advertencias del análisis</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul></div>';
   parlayResult.innerHTML=body;
@@ -1270,7 +1351,6 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     const time=Date.parse(item.start_time||item.event_time||'');
     return Number.isFinite(time)&&time>=Date.parse(start)&&time<=Date.parse(end);
    }).sort((x,y)=>String(x.start_time||x.event_time||'').localeCompare(String(y.start_time||y.event_time||'')));
-   if(!inWindow.length)return report;
    const audit=report.history_coverage_audit||{};
    const byCompetition=new Map(Object.entries(audit).map(([key,value])=>[key,value||{}]));
    const deficits=[];
@@ -1296,15 +1376,30 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
      minimum_history_games:12
     });
    }
-   if(!deficits.length)return report;
-   const labels=[...new Set(deficits.map(item=>item.competition))];
-   const update=await autoTopUpHistoryForFixtures({
-    fixture_competitions_in_window:labels,
-    history_deficit_examples:deficits,
-    competition_history_audit:audit,
-    minimum_history_games:12
-   });
-   calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
+   let update={teamStatsRows:0,gamesAdded:0,summary:''};
+   if(deficits.length){
+    const labels=[...new Set(deficits.map(item=>item.competition))];
+    update=await autoTopUpHistoryForFixtures({
+     fixture_competitions_in_window:labels,
+     history_deficit_examples:deficits,
+     competition_history_audit:audit,
+     minimum_history_games:12
+    });
+    calibrationSyncSummary=update.summary||'No se agregó historial nuevo.';
+   }
+   // A short out-of-sample sample cannot be fixed by scanning current fixtures
+   // alone. Fetch the preceding 400-day block for one ESPN competition, in the
+   // same attempt, whether or not current-fixture top-up added some rows.
+   if(!report.timed_out&&Number(report.games_evaluated||0)<100){
+    const backfill=await autoBackfillHistoryForCalibration(report);
+    if(Number(backfill.teamStatsRows||0)>0){
+     update.teamStatsRows=Number(update.teamStatsRows||0)+Number(backfill.teamStatsRows||0);
+     update.gamesAdded=Number(update.gamesAdded||0)+Number(backfill.gamesAdded||0);
+     calibrationSyncSummary=[calibrationSyncSummary,backfill.summary].filter(Boolean).join(' ');
+    }else if(!calibrationSyncSummary){
+     calibrationSyncSummary=backfill.summary||'No hay una ampliación histórica automática disponible.';
+    }
+   }
    if(Number(update.teamStatsRows||0)<=0)return report;
    records=await allRecords();
    games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
@@ -1320,6 +1415,11 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const leagues=Object.entries(gate.competition_audit||{}).map(([name,item])=>
     '<tr><td>'+safe(name)+'</td><td>'+Number(item.games||0)+'</td><td>'+Number(item.high_confidence_games||0)+'</td><td>'+pctValue(item.high_confidence_hit_rate)+'</td><td>'+pctValue(item.high_confidence_95pct_lower_bound)+'</td><td>'+(item.eligible?'Aprobada':'Bloqueada')+'</td></tr>'
    ).join('');
+   const marketNames={moneyline:'Ganador',spread:'Hándicap',total:'Total del partido',home_total:'Total del local',away_total:'Total del visitante'};
+   const marketRows=Object.entries(gate.market_audit||{}).map(([market,item])=>
+    '<tr><td>'+safe(marketNames[market]||market)+'</td><td>'+Number(item.evaluated_games||0)+'</td><td>'+Number(item.high_confidence_games||0)+'</td><td>'+pctValue(item.high_confidence_hit_rate)+'</td><td>'+pctValue(item.high_confidence_95pct_lower_bound)+'</td><td>'+(item.brier_beats_baseline?'Sí':'No')+'</td><td>'+(item.eligible?'Aprobado':'Bloqueado')+'</td></tr>'
+   ).join('');
+   const marketTable=marketRows?'<details open><summary>Calibración independiente por mercado</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Mercado</th><th>Evaluados</th><th>≥70%</th><th>Acierto ≥70%</th><th>Límite 95%</th><th>Brier</th><th>Estado</th></tr></thead><tbody>'+marketRows+'</tbody></table><p class="small">Cada mercado requiere sus propios partidos fuera de muestra, acierto, Brier y límite de confianza. Los totales y hándicaps se evalúan con líneas de referencia históricas del modelo, no con cuotas pasadas de casas.</p></details>':'';
    const historyAudit=Object.entries(report.history_coverage_audit||{}).map(([name,item])=>
     '<tr><td>'+safe(name)+'</td><td>'+Number(item.complete_games||0)+'</td><td>'+Number(item.teams_with_minimum_history||0)+'/'+Number(item.teams_total||0)+'</td><td>'+Number(item.max_games_for_one_team||0)+'</td><td>'+Number(item.estimated_games_to_import||0)+'</td></tr>'
    ).join('');
@@ -1340,6 +1440,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     '<p>Partidos fuera de muestra: '+Number(g.evaluated_games||0)+' · Acierto del favorito: '+pctValue(g.favourite_accuracy)+' · Pronósticos ≥70%: '+Number(g.high_confidence_games||0)+' · Acierto del grupo: '+pctValue(g.high_confidence_hit_rate)+' · Límite inferior 95%: '+pctValue(g.high_confidence_95pct_lower_bound)+'</p>'+
     '<p>Brier mejor que la referencia: '+brierText+' · Límite de tiempo agotado: '+(g.backtest_timed_out?'Sí':'No')+'</p>'+
     (reasons?'<p><strong>Motivos por los que no se habilitan picks:</strong></p><ul>'+reasons+'</ul>':'')+
+    marketTable+
     diagnostics+
     (leagues?'<details><summary>Validación por competición</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Eval.</th><th>≥70%</th><th>Acierto</th><th>Límite 95%</th><th>Estado</th></tr></thead><tbody>'+leagues+'</tbody></table></details>':'')+
     '<p class="notice">No se consultaron cuotas de OddsPapi y no se generó ninguna combinada. El sistema necesita historial evaluable y evidencia real; los filtros de probabilidad no se relajan.</p></div>';
@@ -1377,9 +1478,9 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    }
   }
   lastRecommendation=data;
-  const stats='<p>Calendario global de OddsPapi en la ventana (todos los torneos): '+data.matches_in_window+' · Partidos compatibles con el historial: '+Number(data.matches_matching_imported_competitions||0)+' (solo ligas con calibración aprobada) · Partidos con cuotas consultadas: '+Number(data.matches_with_odds_loaded||0)+' · Analizados: '+data.matches_analysed+' · Picks estrictos: '+data.eligible_market_selections+'</p><p><strong>Probabilidad exigida:</strong> mínimo '+pct(data.active_minimum_estimated_leg_probability??data.minimum_estimated_leg_probability)+' en CADA pick individual de la combinada; el conjunto no necesita 70%, pero debe superar '+pct(data.risk_controls?.minimum_joint_probability??0.30)+'.</p><p><strong>Combinada:</strong> X3 exacta, tres partidos distintos y solo ganador (único mercado validado por el backtest). <strong>Otros filtros:</strong> '+Number(data.minimum_history_games||12)+' partidos históricos por equipo · cuotas recientes y consenso de al menos 2 casas · una misma casa para las tres selecciones.</p>';
+  const stats='<p>Calendario global de OddsPapi en la ventana (todos los torneos): '+data.matches_in_window+' · Partidos compatibles con el historial: '+Number(data.matches_matching_imported_competitions||0)+' (solo ligas con calibración aprobada) · Partidos con cuotas consultadas: '+Number(data.matches_with_odds_loaded||0)+' · Analizados: '+data.matches_analysed+' · Picks estrictos: '+data.eligible_market_selections+'</p><p><strong>Probabilidad exigida:</strong> mínimo '+pct(data.active_minimum_estimated_leg_probability??data.minimum_estimated_leg_probability)+' en CADA pick individual de la combinada; el conjunto no necesita 70%, pero debe superar '+pct(data.risk_controls?.minimum_joint_probability??0.30)+'.</p><p><strong>Combinada:</strong> X3 exacta, tres partidos distintos . Mercados permitidos por calibración: '+((data.calibrated_market_types||data.risk_controls?.validated_market_types||[]).map(m=>safe(({moneyline:'Ganador',spread:'Hándicap',total:'Total del partido',home_total:'Total del local',away_total:'Total del visitante'})[m]||m)).join(', ')||'ninguno')+'. <strong>Otros filtros:</strong> '+Number(data.minimum_history_games||12)+' partidos históricos por equipo · cuotas recientes y consenso de al menos 2 casas · una misma casa para las tres selecciones.</p>';
   const quotaAndProvider='<p><strong>Cuota OddsPapi:</strong> '+(data.quota_remaining_before_scan==null?'no disponible':Number(data.quota_remaining_before_scan)+' antes / '+Number(data.quota_remaining_after_scan??data.quota_remaining_before_scan)+' después')+' · llamadas para cuotas: '+Number(data.odds_requests_made||0)+' · método: '+safe(data.odds_scan_method||'no informado')+' · casas consultadas: '+(data.bookmakers_requested||[]).map(safe).join(', ')+'</p>'+(data.provider_warning?'<p class="notice">'+safe(data.provider_warning)+'</p>':'');
-  const filterLabels={market_type_not_validated_by_backtest:'mercados de hándicap/totales sin validación histórica',market_groups_seen:'grupos de mercados encontrados',no_paired_market_prices:'mercados sin precios emparejados',fewer_than_2_bookmakers:'mercados con menos de 2 casas',bookmaker_groups_1_house:'grupos de mercados con 1 casa',bookmaker_groups_2_houses:'grupos de mercados con 2 casas',bookmaker_groups_3plus_houses:'grupos de mercados con 3 o más casas',market_dispersion_over_4pp:'mercados con dispersión mayor a 4 pp',push_probability_over_0_5pp:'selecciones con probabilidad de devolución alta',model_probability_below_72pct:'probabilidad bruta menor al 72%',no_vig_market_probability_below_60pct:'probabilidad de mercado menor al 60%',model_market_gap_over_12pp:'diferencia modelo-mercado mayor a 12 pp',conservative_probability_below_70pct:'probabilidad conservadora menor al 70%',edge_or_expected_value_not_positive_enough:'ventaja o valor esperado insuficiente',best_effort_model_probability_below_60pct:'probabilidad bruta menor al 60% (mejor esfuerzo)',best_effort_market_probability_below_55pct:'probabilidad de mercado menor al 55% (mejor esfuerzo)',best_effort_model_market_gap_over_15pp:'diferencia modelo-mercado mayor a 15 pp (mejor esfuerzo)',best_effort_conservative_probability_below_58pct:'probabilidad conservadora menor al 58% (mejor esfuerzo)',best_effort_expected_value_below_minus_8pct:'EV inferior a -8% (mejor esfuerzo)',selections_passing_all_filters:'selecciones que pasan filtros estrictos'};
+  const filterLabels={market_type_not_validated_by_backtest:'mercados sin validación histórica independiente',market_line_outside_validation_reference_band:'líneas fuera del rango evaluado en el backtest',market_groups_seen:'grupos de mercados encontrados',no_paired_market_prices:'mercados sin precios emparejados',fewer_than_2_bookmakers:'mercados con menos de 2 casas',bookmaker_groups_1_house:'grupos de mercados con 1 casa',bookmaker_groups_2_houses:'grupos de mercados con 2 casas',bookmaker_groups_3plus_houses:'grupos de mercados con 3 o más casas',market_dispersion_over_4pp:'mercados con dispersión mayor a 4 pp',push_probability_over_0_5pp:'selecciones con probabilidad de devolución alta',model_probability_below_72pct:'probabilidad bruta menor al 72%',no_vig_market_probability_below_60pct:'probabilidad de mercado menor al 60%',model_market_gap_over_12pp:'diferencia modelo-mercado mayor a 12 pp',conservative_probability_below_70pct:'probabilidad conservadora menor al 70%',edge_or_expected_value_not_positive_enough:'ventaja o valor esperado insuficiente',best_effort_model_probability_below_60pct:'probabilidad bruta menor al 60% (mejor esfuerzo)',best_effort_market_probability_below_55pct:'probabilidad de mercado menor al 55% (mejor esfuerzo)',best_effort_model_market_gap_over_15pp:'diferencia modelo-mercado mayor a 15 pp (mejor esfuerzo)',best_effort_conservative_probability_below_58pct:'probabilidad conservadora menor al 58% (mejor esfuerzo)',best_effort_expected_value_below_minus_8pct:'EV inferior a -8% (mejor esfuerzo)',selections_passing_all_filters:'selecciones que pasan filtros estrictos'};
   const filterAudit='<p><strong>Motivos de descarte:</strong> '+(Object.entries(data.filter_diagnostics||{}).map(([k,v])=>safe(filterLabels[k]||k)+': '+Number(v)).join(' · ')||'No se registraron mercados evaluables')+'</p>';
   const nearMissRows=Array.isArray(data.near_miss_markets)?data.near_miss_markets:[];
   const nearMissHtml=nearMissRows.length?'<details class="small"><summary>Mercados más cercanos a los filtros (diagnóstico, NO son picks)</summary>'+
@@ -1420,7 +1521,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     '<p><strong>Operador:</strong> '+safe(data.best_parlay.bookmaker)+'</p>'+
     '<p><strong>Cuota objetivo:</strong> '+Number(data.target_odds).toFixed(2)+' · Banda permitida ±'+Number(data.target_odds_band?.tolerance_percent||5).toFixed(0)+'% ('+Number(data.target_odds_band?.minimum||data.target_odds*0.95).toFixed(2)+'–'+Number(data.target_odds_band?.maximum||data.target_odds*1.05).toFixed(2)+')</p>'+
      '<p><strong>Cuota combinada:</strong> '+Number(data.best_parlay.combined_odds).toFixed(2)+' · Desvío '+(Number(data.best_parlay.odds_deviation)>=0?'+':'')+Number(data.best_parlay.odds_deviation).toFixed(2)+' ('+(Number(data.best_parlay.odds_deviation_percent)>=0?'+':'')+Number(data.best_parlay.odds_deviation_percent).toFixed(1)+'%) · <strong>Probabilidad estimada:</strong> '+pct(data.best_parlay.estimated_hit_probability)+'</p>'+
-    (data.best_parlay.status==='BEST_EFFORT_NOT_VALIDATED'?'<p class="notice"><strong>BEST_EFFORT_NOT_VALIDATED:</strong> no apareció una combinada que pasara todos los filtros estrictos. Esta alternativa usa umbrales relajados y no está validada.</p>':'')+
+    (data.best_parlay.status==='BEST_EFFORT_NOT_VALIDATED'?'<p class="notice"><strong>BEST_EFFORT_NOT_VALIDATED:</strong> no apareció una combinada que pasara todos los filtros estrictos. Esta alternativa usa umbrales relajados y no está validada.</p>':data.best_parlay.status==='CALIBRATED_MARKETS_NOT_GUARANTEED'?'<p class="notice">Los mercados de estas selecciones superaron la calibración histórica independiente para sus competiciones. Esto no garantiza resultados futuros; hándicap y totales se validaron con líneas de referencia del modelo, no con cuotas históricas de la casa.</p>':'')+
     data.best_parlay.legs.map((c,i)=>'<article class="record"><strong>'+safe(c.game)+'</strong><p>'+safe(c.competition)+' · '+safe(c.market_label)+' · '+safe(c.selection)+'</p><p>Cuota '+Number(c.odds).toFixed(2)+' · '+safe(c.bookmaker)+' · Probabilidad individual '+pct(c.probability)+'</p><p class="small">'+(c.passes_strict_filters?'Cumple filtros estrictos':'No cumple filtros estrictos · mejor esfuerzo')+'</p></article>').join('')+
     '<button class="action" type="button" data-save-combo="1">Guardar las piernas de la combinada</button>';
   }else{
@@ -1444,7 +1545,7 @@ parlayResult.addEventListener('click',async event=>{
   const key='pick:'+Date.now()+':'+Math.random().toString(36).slice(2,7);
   await putRecord({key,kind:'pick',event:c.game,competition:c.competition+' / '+c.season,market:c.market_label,selection:c.selection,
    odds:String(c.odds),probability:String((c.probability*100).toFixed(1)),decision:'exploratory',
-   notes:'Operador: '+c.bookmaker+' · Diferencia de mercado: '+c.edge_percentage_points.toFixed(1)+' pp · '+(c.passes_strict_filters?'EXPLORATORY_NOT_VALIDATED':'BEST_EFFORT_NOT_VALIDATED: no cumple filtros estrictos'),
+   notes:'Operador: '+c.bookmaker+' · Diferencia de mercado: '+c.edge_percentage_points.toFixed(1)+' pp · '+(c.passes_strict_filters?'CALIBRATED_MARKETS_NOT_GUARANTEED':'BEST_EFFORT_NOT_VALIDATED: no cumple filtros estrictos'),
    outcome:'pending',created:Date.now()});
  }
  await refresh();
