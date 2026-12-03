@@ -12,6 +12,7 @@ import json
 import re
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
@@ -19,13 +20,19 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball"
-_CACHE: dict[str, tuple[float, dict]] = {}
+# Render's free instance has a 512 MiB memory ceiling. Keep decoded
+# ESPN responses bounded across *multiple* 28-day sync requests, not only
+# within one request. Raw response bytes are a conservative cache-size proxy.
+_CACHE: OrderedDict[str, tuple[float, dict, int]] = OrderedDict()
 _LOCK = threading.Lock()
+_CACHE_MAX_ENTRIES = 2
+_CACHE_MAX_BYTES = 4 * 1024 * 1024
+_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024
 MAX_MONTHS = 14
 MAX_EVENTS_PER_LEAGUE = 240
-MAX_SCOREBOARD_WORKERS = 2
-MAX_WORKERS = 2
-MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+MAX_SCOREBOARD_WORKERS = 1
+MAX_WORKERS = 1
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 # Only mappings that can be kept separate from the imported competition scope.
 LEAGUES = {
@@ -50,6 +57,34 @@ class ESPNError(Exception):
     def __init__(self, message: str, status: int = 502):
         super().__init__(message)
         self.status = status
+
+
+def _cached_json(url: str, now: float) -> dict | None:
+    """Return a live cache entry and refresh its LRU position."""
+    with _LOCK:
+        cached = _CACHE.get(url)
+        if cached is None:
+            return None
+        expires_at, data, _raw_bytes = cached
+        if expires_at <= now:
+            _CACHE.pop(url, None)
+            return None
+        _CACHE.move_to_end(url)
+        return data
+
+
+def _remember_json(url: str, expires_at: float, data: dict, raw_bytes: int) -> None:
+    """Remember only small responses and strictly cap retained cache memory."""
+    if raw_bytes > _CACHE_MAX_ENTRY_BYTES:
+        return
+    with _LOCK:
+        _CACHE.pop(url, None)
+        _CACHE[url] = (expires_at, data, raw_bytes)
+        _CACHE.move_to_end(url)
+        total_bytes = sum(entry[2] for entry in _CACHE.values())
+        while len(_CACHE) > _CACHE_MAX_ENTRIES or total_bytes > _CACHE_MAX_BYTES:
+            _old_url, (_old_expiry, _old_data, removed_bytes) = _CACHE.popitem(last=False)
+            total_bytes -= removed_bytes
 
 
 def _normalise(value: str) -> str:
@@ -81,10 +116,10 @@ def _get_json(path: str, params: dict | None = None, ttl: int = 3600) -> dict:
     query = urlencode({k: v for k, v in (params or {}).items() if v not in (None, "")})
     url = BASE + "/" + path.lstrip("/") + ("?" + query if query else "")
     now = time.time()
-    with _LOCK:
-        cached = _CACHE.get(url)
-        if ttl and cached and cached[0] > now:
-            return cached[1]
+    if ttl:
+        cached_data = _cached_json(url, now)
+        if cached_data is not None:
+            return cached_data
     data = None
     for attempt in range(2):
         try:
@@ -129,8 +164,7 @@ def _get_json(path: str, params: dict | None = None, ttl: int = 3600) -> dict:
     if not isinstance(data, dict):
         raise ESPNError("ESPN devolvió un formato JSON inesperado.")
     if ttl:
-        with _LOCK:
-            _CACHE[url] = (now + ttl, data)
+        _remember_json(url, now + ttl, data, len(raw))
     return data
 
 
