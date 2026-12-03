@@ -26,6 +26,7 @@ SUPPORTED_MARKETS = {"one_x_two", "double_chance", "btts", "total"}
 MAX_MARKET_DISPERSION_PP = 4.0
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 PROBABILITY_HAIRCUT = 0.03
+MIN_LEG_PROBABILITY = 0.65
 MAX_FIXTURES_TO_ANALYSE = 120
 
 
@@ -319,10 +320,15 @@ def recommend_football_parlay(
             key = str(exc).split(":")[0]
             skipped[key] = skipped.get(key, 0) + 1
 
-    candidates = [
+    data_quality_candidates = [
         item for item in all_candidates
         if item.get("passes_data_quality_filters")
     ]
+    candidates = [
+        item for item in data_quality_candidates
+        if float(item.get("probability") or 0.0) >= MIN_LEG_PROBABILITY
+    ]
+    excluded_below_probability_floor = len(data_quality_candidates) - len(candidates)
     by_event = {str(item.get("event_id")) for item in candidates if item.get("event_id")}
     top_picks = sorted(
         candidates,
@@ -339,6 +345,7 @@ def recommend_football_parlay(
         "MODO EXPLORATORIO: no hay validación walk-forward por liga/mercado integrada todavía. Las probabilidades no están calibradas ni garantizan resultados.",
         "La probabilidad conjunta de la X3 se aproxima multiplicando las probabilidades marginales de tres partidos diferentes; no es un modelo de dependencia entre partidos.",
         "La cobertura histórica depende de los datasets públicos OpenFootball disponibles; las cuotas en vivo dependen del plan de OddsPapi y de los mercados publicados por sus casas.",
+        "Cada pierna automática exige al menos 65% de probabilidad estimada conservadora; esto es un filtro, no una tasa de acierto validada ni una garantía.",
         "Los mercados admitidos en el escáner son 1X2, doble oportunidad, ambos marcan y total de goles con línea .5. No se fuerzan líneas asiáticas, hándicaps, córners, tarjetas ni props sin distribución y reglas específicas.",
     ]
     if feed.get("provider_warning"):
@@ -354,6 +361,8 @@ def recommend_football_parlay(
         "matches_with_odds_loaded": int(feed.get("matches_with_odds") or len(fixtures)),
         "matches_analysed": analysed,
         "eligible_market_selections": len(candidates),
+        "minimum_leg_probability": MIN_LEG_PROBABILITY,
+        "excluded_below_probability_floor": excluded_below_probability_floor,
         "eligible_games_with_candidates": len(by_event),
         "minimum_history_games": MIN_TEAM_HISTORY,
         "minimum_league_history": MIN_LEAGUE_HISTORY,
