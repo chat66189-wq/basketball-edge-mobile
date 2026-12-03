@@ -144,7 +144,7 @@
           <div><label for="parlay-end">Hasta (hora local)</label><input id="parlay-end" type="datetime-local" required></div>
         </div>
         <label for="parlay-target">Cuota total objetivo</label><input id="parlay-target" type="number" min="1.01" max="100" step="0.01" value="4.00" required>
-        <p class="small"><strong>Política fija:</strong> cada pick debe superar el 70% de probabilidad conservadora. El modo de mejor esfuerzo está desactivado y no puede bajar ese mínimo.</p>
+        <p class="small"><strong>Modo de selección:</strong> ranking de los mejores candidatos por probabilidad estimada, ventaja frente al mercado y valor esperado positivo. No hay cortes fijos de 70% o 60%; los resultados son exploratorios, no están validados ni garantizan aciertos. Se mantienen 12 partidos históricos por equipo, dos casas independientes y cuotas recientes.</p>
         <div class="actions"><button class="action" type="button" id="preview-local">Analizar candidatos localmente (sin cuotas)</button><button class="action secondary" type="button" id="check-hoopsapi">Comprobar proveedor de cuotas</button><button class="action" type="button" id="build-parlay">Buscar combinada · completar historial automáticamente</button><button class="action" type="button" id="build-bookmaker-parlay">Buscar picks y combinada con cuotas guardadas de esta casa</button><button class="action secondary" type="button" id="run-backtest">Medir acierto real del modelo (backtest)</button></div><div id="backtest-result" class="small"></div>
         <div id="parlay-message" class="fileline" aria-live="polite"></div>
         <div id="espn-sync-progress" class="fileline" aria-live="polite" style="display:none">
@@ -1189,12 +1189,10 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   })});
   let calibration;try{calibration=await calibrationResponse.json();}catch(_){throw new Error('El servidor devolvió una validación no válida.');}
   if(!calibrationResponse.ok)throw new Error(calibration.detail||('HTTP '+calibrationResponse.status));
-  if(!calibration.calibration_gate?.ready){
-   parlayMessage.textContent='No se consultaron las cuotas de '+house+': el modelo no superó la calibración independiente por mercado. Ejecutá la búsqueda automática para recuperar historial y revisar el diagnóstico.';
-   parlayResult.innerHTML='<div class="panel"><h3>Control de calibración bloqueado</h3><p>La casa no se consultó y no se generó una combinada. Los mercados deben superar su propia validación histórica.</p><p class="small">'+(calibration.calibration_gate?.reasons||[]).map(safe).join(' · ')+'</p></div>';
-   return;
-  }
-  parlayMessage.textContent='El modelo superó la calibración. Analizando ahora las cuotas guardadas de '+house+'…';
+  const calibrationReady=Boolean(calibration.calibration_gate?.ready);
+  parlayMessage.textContent=calibrationReady
+   ?'Validación aprobada. Analizando las cuotas guardadas de '+house+'…'
+   :'Validación bloqueada: se continuará en modo exploratorio, sin presentar los porcentajes como calibrados. Analizando cuotas de '+house+'…';
   const response=await fetch(base+'/api/parlay/bookmaker-recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
    house,window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),
    target_odds:target,simulations:25000,minimum_history_games:12,
@@ -1204,17 +1202,17 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
   lastRecommendation=data;
   const stats='<p>Casa: '+safe(data.house)+' · Partidos en ventana: '+data.matches_in_window+' · Analizados: '+data.matches_analysed+' · Selecciones elegibles: '+data.eligible_market_selections+'</p>'+
-   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones con mercado no calibrado excluidas: '+Number(data.unvalidated_market_quotes||0)+' · Sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+'</p>'+
-   '<p>Mercados calibrados: '+(data.calibrated_market_types||[]).map(safe).join(', ')+' · Selecciones con consenso independiente: '+Number(data.manual_consensus_eligible_selections||0)+'</p>';
+   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+' · Mercados no soportados excluidos: '+data.unsupported_market_quotes+'</p>'+
+   '<p>Calibración histórica aprobada: '+(data.calibration_gate_ready?'Sí':'No; ranking exploratorio')+' · Selecciones con consenso independiente: '+Number(data.manual_consensus_eligible_selections||0)+'</p>';
   const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">No analizados: '+Object.entries(data.skipped).map(([k,v])=>safe(k)+' ('+v+')').join(' · ')+'</p>':'';
   let body='<div class="panel"><div class="row"><h3>Resultado con cuotas de '+safe(house)+'</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
   if(data.top_picks&&data.top_picks.length){
    body+='<h3>Mejores picks individuales encontrados</h3>'+data.top_picks.slice(0,8).map((c,i)=>parlayCandidateHtml(c,i)).join('');
   }else{
-   body+='<p class="notice">No se encontró una selección con ventaja estimada positiva entre las cuotas compatibles y el historial disponible. No se fuerza una recomendación.</p>';
+   body+='<p class="notice">No se encontró una selección con ventaja estimada y valor esperado positivos entre las cuotas compatibles y el historial disponible. No se fuerza una recomendación.</p>';
   }
   if(data.best_parlay){
-   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Combinada propuesta · '+safe(house)+'</h3>'+
+   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Mejor X3 exploratoria · '+safe(house)+'</h3>'+
     '<p><strong>Cuota objetivo:</strong> '+Number(data.target_odds).toFixed(2)+' · Banda permitida ±'+Number(data.target_odds_band?.tolerance_percent||5).toFixed(0)+'% ('+Number(data.target_odds_band?.minimum||data.target_odds*0.95).toFixed(2)+'–'+Number(data.target_odds_band?.maximum||data.target_odds*1.05).toFixed(2)+')</p>'+
      '<p><strong>Cuota combinada:</strong> '+Number(data.best_parlay.combined_odds).toFixed(2)+' · Desvío '+(Number(data.best_parlay.odds_deviation)>=0?'+':'')+Number(data.best_parlay.odds_deviation).toFixed(2)+' ('+(Number(data.best_parlay.odds_deviation_percent)>=0?'+':'')+Number(data.best_parlay.odds_deviation_percent).toFixed(1)+'%) · <strong>Probabilidad conjunta estimada:</strong> '+pct(data.best_parlay.estimated_hit_probability)+'</p>'+
     data.best_parlay.legs.map(c=>'<article class="record"><strong>'+safe(c.game)+'</strong><p>'+safe(c.competition)+' · '+safe(c.market_label)+' · '+safe(c.selection)+'</p><p>Cuota '+Number(c.odds).toFixed(2)+' · '+safe(c.bookmaker)+' · Probabilidad '+pct(c.probability)+'</p></article>').join('')+
@@ -1222,7 +1220,7 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   }else{
    body+='<p class="notice">'+(Number(data.manual_consensus_eligible_selections||0)<3?
     'No se generó una X3: las cuotas cargadas de '+safe(house)+' no aportan consenso independiente de al menos dos operadores para cada selección. La ruta automática con OddsPapi utiliza varias casas y puede buscar una X3 en un solo operador.':
-    'No se encontró una X3 exacta dentro de la banda de ±5% de la cuota objetivo que mantenga el 70% conservador por pierna y el 30% de probabilidad conjunta.')+'</p>';
+    'No se encontró una X3 exacta dentro de la banda de ±5% de la cuota objetivo con tres eventos distintos, un mismo operador y los controles de historial, consenso y valor positivo.')+'</p>';
   }
   body+='<h3>Advertencias del análisis</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul></div>';
   parlayResult.innerHTML=body;
@@ -1457,18 +1455,20 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    parlayResult.innerHTML='<div class="panel"><h3>Control de calibración del modelo</h3><p><strong>Estado:</strong> '+safe(gate.validation_status||'Sin validar')+'</p>'+
     '<p>Partidos fuera de muestra: '+Number(g.evaluated_games||0)+' · Acierto del favorito: '+pctValue(g.favourite_accuracy)+' · Pronósticos ≥70%: '+Number(g.high_confidence_games||0)+' · Acierto del grupo: '+pctValue(g.high_confidence_hit_rate)+' · Límite inferior 95%: '+pctValue(g.high_confidence_95pct_lower_bound)+'</p>'+
     '<p>Brier de ganador mejor que la referencia: '+brierText+' · Límite de tiempo agotado: '+(g.backtest_timed_out?'Sí':'No')+'</p>'+
-    (reasons?'<p><strong>Motivos por los que no se habilitan picks:</strong></p><ul>'+reasons+'</ul>':'')+
+    (reasons?'<p><strong>Motivos por los que la calibración sigue sin aprobar:</strong></p><ul>'+reasons+'</ul>':'')+
     marketTable+
     diagnostics+
     (leagues?'<details><summary>Validación por competición</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Eval.</th><th>≥70%</th><th>Acierto</th><th>Límite 95%</th><th>Estado</th></tr></thead><tbody>'+leagues+'</tbody></table></details>':'')+
-    '<p class="notice">No se consultaron cuotas de OddsPapi y no se generó ninguna combinada. El sistema necesita historial evaluable y evidencia real; los filtros de probabilidad no se relajan.</p></div>';
+    '<p class="notice">Este informe describe la calibración histórica. Aunque no esté aprobado, la búsqueda automática puede continuar en modo exploratorio y mostrar los mejores candidatos disponibles; sus probabilidades no están validadas ni garantizan aciertos.</p></div>';
    lastRecommendation=null;
-   parlayMessage.textContent='Validación terminada. No se consultaron cuotas: el diagnóstico del historial muestra qué falta completar.';
+   parlayMessage.textContent='Diagnóstico de calibración terminado. La búsqueda puede continuar en modo exploratorio.';
   };
   let calibration=await requestCalibration(games,teamStats);
   calibration=await refreshHistoryBeforeCalibration(calibration);
-  if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
-  parlayMessage.textContent='Validación aprobada. Consultando cuotas solo para competiciones calibradas…';
+  const calibrationReady=Boolean(calibration.calibration_gate?.ready);
+  parlayMessage.textContent=calibrationReady
+   ?'Validación aprobada. Consultando cuotas y ordenando los mejores candidatos…'
+   :'Calibración no aprobada: sigo en modo exploratorio, sin tratar las probabilidades como calibradas. Consultando cuotas y ordenando candidatos…';
   let data=await requestRecommendation(games,teamStats,calibration.calibration_id);
   let autoHistorySummary='';
   const modelableKeysForTopUp=new Set((data.modelable_competitions||[]).map(autoCompetitionKey));
@@ -1488,7 +1488,10 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
      teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
      parlayMessage.textContent=autoHistorySummary+' Volviendo a consultar cuotas y analizar los equipos…';
      calibration=await requestCalibration(games,teamStats);
-     if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
+     const refreshedCalibrationReady=Boolean(calibration.calibration_gate?.ready);
+     parlayMessage.textContent=refreshedCalibrationReady
+      ?'Historial actualizado. Volviendo a consultar cuotas…'
+      :'Historial actualizado. La calibración sigue bloqueada; continúo con ranking exploratorio…';
      data=await requestRecommendation(games,teamStats,calibration.calibration_id);
     }
    }catch(historyError){
@@ -1532,24 +1535,24 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   if(data.top_picks&&data.top_picks.length){
    body+='<h3>Mejores picks individuales encontrados</h3>'+data.top_picks.slice(0,8).map((c,i)=>parlayCandidateHtml(c,i)).join('');
   }else{
-   body+='<p class="notice">'+(data.best_effort?.fallback_attempted?'No se encontró ninguna selección o combinada alternativa que cumpliera incluso los filtros mínimos de mejor esfuerzo.':'Ningún mercado superó todos los filtros reforzados (70% conservador, simulación y mercado concordantes, muestra suficiente y cuotas frescas). No se fuerza una recomendación.')+'</p>';
+   body+='<p class="notice">No se encontró una selección con ventaja estimada y valor esperado positivos entre los mercados, horarios y cuotas disponibles. No se fuerza una recomendación.</p>';
   }
   if(data.best_parlay){
-   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Combinada propuesta</h3>'+
+   body+='<hr style="border-color:var(--line);border-width:1px 0 0;margin:14px 0"><h3>Mejor X3 exploratoria</h3>'+
     '<p><strong>Operador:</strong> '+safe(data.best_parlay.bookmaker)+'</p>'+
     '<p><strong>Cuota objetivo:</strong> '+Number(data.target_odds).toFixed(2)+' · Banda permitida ±'+Number(data.target_odds_band?.tolerance_percent||5).toFixed(0)+'% ('+Number(data.target_odds_band?.minimum||data.target_odds*0.95).toFixed(2)+'–'+Number(data.target_odds_band?.maximum||data.target_odds*1.05).toFixed(2)+')</p>'+
      '<p><strong>Cuota combinada:</strong> '+Number(data.best_parlay.combined_odds).toFixed(2)+' · Desvío '+(Number(data.best_parlay.odds_deviation)>=0?'+':'')+Number(data.best_parlay.odds_deviation).toFixed(2)+' ('+(Number(data.best_parlay.odds_deviation_percent)>=0?'+':'')+Number(data.best_parlay.odds_deviation_percent).toFixed(1)+'%) · <strong>Probabilidad estimada:</strong> '+pct(data.best_parlay.estimated_hit_probability)+'</p>'+
-    (data.best_parlay.status==='BEST_EFFORT_NOT_VALIDATED'?'<p class="notice"><strong>BEST_EFFORT_NOT_VALIDATED:</strong> no apareció una combinada que pasara todos los filtros estrictos. Esta alternativa usa umbrales relajados y no está validada.</p>':data.best_parlay.status==='CALIBRATED_MARKETS_NOT_GUARANTEED'?'<p class="notice">Los mercados de estas selecciones superaron la calibración histórica independiente para sus competiciones. Esto no garantiza resultados futuros; hándicap y totales se validaron con líneas de referencia del modelo, no con cuotas históricas de la casa.</p>':'')+
+    (data.best_parlay.status==='EXPLORATORY_NOT_VALIDATED'?'<p class="notice"><strong>MODO EXPLORATORIO:</strong> esta X3 es el mejor ranking encontrado con los datos y cuotas disponibles. El modelo no superó la validación histórica; las probabilidades son estimaciones y no garantizan el resultado.</p>':data.best_parlay.status==='CALIBRATED_MARKETS_NOT_GUARANTEED'?'<p class="notice">La validación histórica no garantiza resultados futuros.</p>':'')+
     data.best_parlay.legs.map((c,i)=>'<article class="record"><strong>'+safe(c.game)+'</strong><p>'+safe(c.competition)+' · '+safe(c.market_label)+' · '+safe(c.selection)+'</p><p>Cuota '+Number(c.odds).toFixed(2)+' · '+safe(c.bookmaker)+' · Probabilidad individual '+pct(c.probability)+'</p><p class="small">'+(c.passes_strict_filters?'Cumple filtros estrictos':'No cumple filtros estrictos · mejor esfuerzo')+'</p></article>').join('')+
     '<button class="action" type="button" data-save-combo="1">Guardar las piernas de la combinada</button>';
   }else{
-   body+='<p class="notice">No se encontró una combinada dentro de la banda de ±5% de la cuota objetivo que mantenga el mínimo individual del 70% por pick, el mínimo conjunto estimado del 30% y esté disponible en un mismo operador.</p>';
+   body+='<p class="notice">No se encontraron tres partidos distintos de un mismo operador que formen una X3 dentro de la banda de cuota objetivo y superen los controles de historial, consenso, frescura y valor estimado. No se fuerza una combinada.</p>';
   }
   body+='<h3>Advertencias del análisis</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul></div>';
   parlayResult.innerHTML=body;
   parlayMessage.textContent='Análisis terminado. Se revisaron '+data.matches_scanned+' partidos de la ventana horaria.'+(data.provider_warning?' '+data.provider_warning:'')+(autoHistorySummary?' '+autoHistorySummary:'');
  }catch(error){parlayMessage.textContent='No se pudo armar la combinada: '+error.message;}
- finally{button.disabled=false;button.textContent='Buscar picks y combinada automática · filtro 70%+';}
+ finally{button.disabled=false;button.textContent='Buscar picks y combinada automática · mejor ranking';}
 });
 parlayResult.addEventListener('click',async event=>{
  const saveIndex=event.target.dataset.saveIndex;
