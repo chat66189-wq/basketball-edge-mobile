@@ -710,7 +710,7 @@ def _modelable_competition_labels(
         if not label or not comp_key:
             continue
         bucket = by_competition.setdefault(
-            comp_key, {"labels": set(), "team_events": {}, "complete_games": 0}
+            comp_key, {"labels": set(), "team_events": {}, "team_names": {}, "complete_games": 0}
         )
         bucket["labels"].add(label)
         if str(game.get("status") or "").strip().lower() not in TERMINAL_STATUSES:
@@ -725,6 +725,8 @@ def _modelable_competition_labels(
             played = _historical_datetime(game.get("event_time"), "event_time")
             if played < lookback_start or played + timedelta(hours=24) >= as_of:
                 continue
+            bucket["team_names"].setdefault(home_key, home)
+            bucket["team_names"].setdefault(away_key, away)
             per_team = stats_by_event.get(event_id, {})
             home_row, away_row = per_team.get(home_key), per_team.get(away_key)
             if not home_row or not away_row:
@@ -747,15 +749,23 @@ def _modelable_competition_labels(
             1 for event_ids in bucket["team_events"].values()
             if len(event_ids) >= minimum_history
         )
-        team_counts = [len(event_ids) for event_ids in bucket["team_events"].values()]
-        missing_team_games = sum(max(0, minimum_history - n) for n in team_counts)
+        team_history = [
+            {
+                "team": bucket["team_names"].get(team_key, team_key),
+                "games": len(bucket["team_events"].get(team_key, set())),
+            }
+            for team_key in sorted(bucket["team_names"])
+        ]
+        team_counts = [item["games"] for item in team_history]
+        teams_ready = sum(1 for count in team_counts if count >= minimum_history)
+        missing_team_games = sum(max(0, minimum_history - count) for count in team_counts)
         audit[comp_key] = {
             "complete_games": int(bucket["complete_games"]),
             "teams_with_minimum_history": teams_ready,
             "teams_total": len(team_counts),
             "max_games_for_one_team": max(team_counts) if team_counts else 0,
-            # Each missing game fills two team slots, so halve the team-game gap.
             "estimated_games_to_import": (missing_team_games + 1) // 2,
+            "team_history": team_history,
         }
         if teams_ready >= 2:
             eligible_labels.extend(bucket["labels"])
