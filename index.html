@@ -730,6 +730,7 @@ const ESPN_SYNC_JOB_KEY='bea-v20-espn-history-sync-job-v1';
 const ESPN_SYNC_CHUNK_DAYS=28;
 const ESPN_SYNC_MAX_GAMES=45;
 let espnSyncBusy=false;
+let espnSyncCancelRequested=false;
 
 function readSavedEspnSyncJob(){
  try{
@@ -800,10 +801,16 @@ async function runSavedHistorySyncJob(){
  if(!job)return {teamStatsRows:0,gamesAdded:0,summary:'No hay una sincronización pendiente.'};
  if(espnSyncBusy)return {teamStatsRows:0,gamesAdded:0,summary:'La sincronización ya está en curso.'};
  espnSyncBusy=true;
+ espnSyncCancelRequested=false;
  let lastLabel='';
  renderEspnSyncProgress(job);
  try{
   while(job.competitionIndex<job.competitions.length){
+   if(espnSyncCancelRequested){
+    localStorage.removeItem(ESPN_SYNC_JOB_KEY);
+    renderEspnSyncProgress(null);
+    return {teamStatsRows:Number(job.teamStatsRowsAdded||0),gamesAdded:Number(job.gamesAdded||0),summary:'Sincronización detenida por solicitud. Los lotes ya guardados se conservaron.'};
+   }
    const competition=job.competitions[job.competitionIndex];
    const chunksForCompetition=Math.ceil(Number(job.days)/Number(job.chunkDays));
    if(job.chunkIndex>=chunksForCompetition){
@@ -838,6 +845,11 @@ async function runSavedHistorySyncJob(){
    job.pendingRange=null;
    localStorage.setItem(ESPN_SYNC_JOB_KEY,JSON.stringify(job));
    renderEspnSyncProgress(job);
+   if(espnSyncCancelRequested){
+    localStorage.removeItem(ESPN_SYNC_JOB_KEY);
+    renderEspnSyncProgress(null);
+    return {teamStatsRows:Number(job.teamStatsRowsAdded||0),gamesAdded:Number(job.gamesAdded||0),summary:'Sincronización detenida por solicitud. Los lotes ya guardados se conservaron.'};
+   }
    const minimum=Number(job.minimumHistoryGames||12);
    if(competition.targetTeams?.length&&await espnTargetTeamsHaveEnoughHistory(
       competition.key,competition.targetTeams,minimum
@@ -890,7 +902,12 @@ document.getElementById('espn-sync-resume-button').addEventListener('click',asyn
  }
 });
 document.getElementById('espn-sync-cancel-button').addEventListener('click',()=>{
- if(espnSyncBusy)return;
+ if(espnSyncBusy){
+  espnSyncCancelRequested=true;
+  document.getElementById('espn-sync-cancel-button').disabled=true;
+  document.getElementById('parlay-message').textContent='Se detendrá al terminar el lote actual. Los datos ya guardados se conservarán.';
+  return;
+ }
  localStorage.removeItem(ESPN_SYNC_JOB_KEY);
  renderEspnSyncProgress(null);
  document.getElementById('parlay-message').textContent='Sincronización pendiente cancelada. Los partidos y estadísticas ya guardados en este iPhone se conservaron.';

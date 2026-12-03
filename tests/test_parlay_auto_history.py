@@ -72,6 +72,9 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         )[0]
         self.assertIn("localStorage.removeItem(ESPN_SYNC_JOB_KEY)", cancel_flow)
         self.assertIn("renderEspnSyncProgress(null)", cancel_flow)
+        self.assertIn("espnSyncCancelRequested=true", cancel_flow)
+        self.assertIn("Se detendrá al terminar el lote actual", cancel_flow)
+        self.assertIn("if(espnSyncCancelRequested)", HTML)
         self.assertNotIn("delete database", cancel_flow.lower())
 
     def test_automatic_sync_does_not_repeat_recently_synced_team_batches(self):
