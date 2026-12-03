@@ -31,10 +31,10 @@ class OpenMatchdayDataTests(unittest.TestCase):
 
     def test_csv_normalisation_imports_only_finished_scores_and_keeps_optional_stats(self):
         csv_text = (
-            "gw,date,time,home,away,ft_home,ft_away,ft_result,home_corners,away_corners,source\n"
-            "1,2026-02-01,21:00,Team A,Team B,2,1,H,6,4,espn\n"
-            "1,2026-02-02,22:00,Team C,Team D,,,,,,espn\n"
-            "1,bad-date,20:00,Team E,Team F,1,0,H,3,1,espn\n"
+            "gw,date,time,home,away,ft_home,ft_away,ft_result,ht_home,ht_away,home_corners,away_corners,source\n"
+            "1,2026-02-01,21:00,Team A,Team B,2,1,H,1,0,6,4,espn\n"
+            "1,2026-02-02,22:00,Team C,Team D,,,,,,,,espn\n"
+            "1,bad-date,20:00,Team E,Team F,1,0,H,,,3,1,espn\n"
         )
         labels = {"ARG_1_liga-profesional": {"name": "Liga Profesional", "country": "Argentina"}}
         with patch.object(data, "_league_index", return_value=labels):
@@ -45,6 +45,9 @@ class OpenMatchdayDataTests(unittest.TestCase):
         self.assertEqual(game["home_goals"], 2)
         self.assertEqual(game["away_goals"], 1)
         self.assertEqual(game["home_corners"], 6)
+        self.assertEqual(game["ht_home"], 1)
+        self.assertEqual(game["second_half_home_goals"], 1)
+        self.assertEqual(game["second_half_away_goals"], 1)
         self.assertEqual(game["competition"], "Liga Profesional")
         self.assertEqual(game["date"], "2026-02-01T23:59:59+00:00")
         self.assertEqual(game["status"], "finished")
