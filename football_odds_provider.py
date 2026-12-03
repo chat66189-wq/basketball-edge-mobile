@@ -44,7 +44,7 @@ def _outcome_key(value: Any, family: str) -> str | None:
     if family in {"btts", "clean_sheet_home", "clean_sheet_away",
                   "win_to_nil_home", "win_to_nil_away"}:
         return {"yes": "yes", "no": "no"}.get(label)
-    if family in {"total", "team_total_home", "team_total_away", "asian_total"}:
+    if family in {"total", "team_total_home", "team_total_away", "asian_total", "stat_total"}:
         return {"over": "over", "o": "over", "under": "under", "u": "under"}.get(label)
     if family == "odd_even":
         return {"odd": "odd", "even": "even", "oddnumber": "odd", "evennumber": "even"}.get(label)
@@ -72,6 +72,31 @@ def _outcome_key(value: Any, family: str) -> str | None:
     return None
 
 
+def _stat_metric(row: dict) -> str | None:
+    name = _key(row.get("marketName"))
+    kind = _key(row.get("marketType"))
+    if "corner" in name:
+        metric = "corners"
+    elif "yellowcard" in name or "yellowcards" in name:
+        metric = "yellow_cards"
+    elif "redcard" in name or "redcards" in name:
+        metric = "red_cards"
+    elif "shotontarget" in name or "shotsontarget" in name or "ontarget" in name:
+        metric = "shots_on_target"
+    elif "shot" in name:
+        metric = "shots"
+    elif "foul" in name:
+        metric = "fouls"
+    else:
+        return None
+    if not (
+        "total" in name or "overunder" in name
+        or kind in {"total", "totals", "overunder", "totalpoints"}
+    ):
+        return None
+    return metric
+
+
 def _family(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
@@ -80,6 +105,8 @@ def _family(row: dict) -> str | None:
     except (TypeError, ValueError):
         handicap = 0.0
 
+    if _stat_metric(row):
+        return "stat_total"
     if "hometeamtotal" in name or "hometeamgoals" in name or "totalgoalshome" in name:
         return "team_total_home"
     if "awayteamtotal" in name or "awayteamgoals" in name or "totalgoalsaway" in name:
@@ -117,7 +144,6 @@ def _family(row: dict) -> str | None:
         return "total"
     return None
 
-
 def _catalogue() -> dict[str, dict]:
     rows = _get("markets", {"language": "en"}, ttl=86400)
     if not isinstance(rows, list):
@@ -128,6 +154,7 @@ def _catalogue() -> dict[str, dict]:
         "double_chance": {"1x", "12", "x2"},
         "btts": {"yes", "no"},
         "total": {"over", "under"},
+        "stat_total": {"over", "under"},
         "team_total_home": {"over", "under"},
         "team_total_away": {"over", "under"},
         "clean_sheet_home": {"yes", "no"},
@@ -196,6 +223,20 @@ def _catalogue() -> dict[str, dict]:
                 continue
             if not (0.5 <= handicap <= 8.5) or round(handicap % 1.0, 8) not in {0.0, 0.5}:
                 continue
+        elif family == "stat_total":
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            metric = _stat_metric(row)
+            maximums = {
+                "corners": 40.5, "shots": 60.5, "shots_on_target": 30.5,
+                "fouls": 60.5, "yellow_cards": 20.5, "red_cards": 5.5,
+            }
+            if metric not in maximums or not (0.5 <= handicap <= maximums[metric]):
+                continue
+            if abs(handicap % 1.0 - 0.5) > 1e-8:
+                continue
         elif family in {"asian_handicap", "three_way_handicap"}:
             try:
                 handicap = float(row.get("handicap"))
@@ -217,6 +258,7 @@ def _catalogue() -> dict[str, dict]:
             "outcomes": outcomes,
             "outcome_keys": sorted(side_keys),
             "market_type": str(row.get("marketType") or ""),
+            "metric": _stat_metric(row) if family == "stat_total" else None,
         }
     return result
 
@@ -253,9 +295,9 @@ def _fixture_rows(payload: Any) -> list[dict]:
 
 
 def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], captured_at: str) -> dict:
-    groups: dict[tuple[str, float | None], dict[str, dict[str, float]]] = {}
-    quote_sources: dict[tuple[str, float | None], dict[str, dict[str, str]]] = {}
-    outcome_keys_by_market: dict[tuple[str, float | None], set[str]] = {}
+    groups: dict[tuple[str, float | None, str | None], dict[str, dict[str, float]]] = {}
+    quote_sources: dict[tuple[str, float | None, str | None], dict[str, dict[str, str]]] = {}
+    outcome_keys_by_market: dict[tuple[str, float | None, str | None], set[str]] = {}
     for bookmaker, board in (boards or {}).items():
         if not isinstance(board, dict) or not board.get("bookmakerIsActive", True) or board.get("suspended"):
             continue
@@ -265,7 +307,8 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 continue
             family = metadata["family"]
             line = metadata["handicap"]
-            key = (family, line)
+            metric = metadata.get("metric")
+            key = (family, line, metric)
             outcome_keys_by_market.setdefault(key, set(metadata["outcome_keys"]))
             prices: dict[str, float] = {}
             changed: dict[str, str] = {}
@@ -295,7 +338,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 quote_sources.setdefault(key, {})[str(bookmaker)] = changed
 
     markets = []
-    for (family, line), bookmakers in groups.items():
+    for (family, line, metric), bookmakers in groups.items():
         identities = {_bookmaker_identity(book) for book in bookmakers}
         identities.discard(None)
         if len(identities) < 2:
@@ -319,11 +362,20 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 "asian_handicap": "Hándicap asiático",
                 "three_way_handicap": "Hándicap europeo",
                 "correct_score": "Marcador correcto",
+                "stat_total": {
+                    "corners": "Total de córners",
+                    "shots": "Total de remates",
+                    "shots_on_target": "Total de remates al arco",
+                    "fouls": "Total de faltas",
+                    "yellow_cards": "Total de tarjetas amarillas",
+                    "red_cards": "Total de tarjetas rojas",
+                }[metric],
             }[family],
             "line": line,
-            "outcome_keys": sorted(outcome_keys_by_market.get((family, line), set())),
+            "metric": metric,
+            "outcome_keys": sorted(outcome_keys_by_market.get((family, line, metric), set())),
             "bookmakers": bookmakers,
-            "source_changed_at": quote_sources.get((family, line), {}),
+            "source_changed_at": quote_sources.get((family, line, metric), {}),
             "captured_at": captured_at,
             "market_identities": len(identities),
         })
