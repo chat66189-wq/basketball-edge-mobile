@@ -1118,7 +1118,7 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 failed_filters.append("valor_esperado_insuficiente")
             if relaxed and (diagnostic_ev is None or diagnostic_ev < BEST_EFFORT_MIN_EXPECTED_VALUE):
                 failed_filters.append("valor_esperado_insuficiente")
-            if near_misses is not None:
+            if near_misses is not None and len(near_misses) < 5000:
                 if side in ("home", "away"):
                     diagnostic_selection = home if side == "home" else away
                     if market == "spread":
