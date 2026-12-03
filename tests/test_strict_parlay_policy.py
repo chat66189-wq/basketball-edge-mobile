@@ -78,9 +78,13 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("_history_fingerprint(all_games, all_stats)", APP)
         self.assertIn("market_type_not_validated_by_backtest", HTML)
 
-    def test_automatic_parlay_is_exactly_three_legs_and_moneyline_only(self):
+    def test_automatic_parlay_is_exactly_three_legs_and_market_specific_validation(self):
         self.assertIn("required_legs=3", APP)
-        self.assertIn('candidate.get("market") == "moneyline"', APP)
+        self.assertIn("MARKET_BACKTEST_TYPES = (", APP)
+        self.assertIn("_market_backtest_forecasts(", APP)
+        self.assertIn("candidate.get(\"market\") in permitted_for_competition", APP)
+        self.assertIn('"permitted_market_competitions": permitted_market_competitions', APP)
+        self.assertIn("Calibración independiente por mercado", HTML)
         self.assertIn("X3 exacta", HTML)
         self.assertIn('"required_parlay_legs": 3', APP)
 
