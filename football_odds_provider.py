@@ -343,34 +343,38 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
         identities.discard(None)
         if len(identities) < 2:
             continue
+        family_labels = {
+            "one_x_two": "Resultado final 1X2",
+            "double_chance": "Doble oportunidad",
+            "btts": "Ambos equipos marcan",
+            "total": "Total de goles",
+            "team_total_home": "Total de goles del local",
+            "team_total_away": "Total de goles del visitante",
+            "clean_sheet_home": "Local mantiene la portería a cero",
+            "clean_sheet_away": "Visitante mantiene la portería a cero",
+            "win_to_nil_home": "Local gana sin recibir goles",
+            "win_to_nil_away": "Visitante gana sin recibir goles",
+            "odd_even": "Total de goles par/impar",
+            "draw_no_bet": "Empate no válido",
+            "asian_total": "Total asiático de goles",
+            "asian_handicap": "Hándicap asiático",
+            "three_way_handicap": "Hándicap europeo",
+            "correct_score": "Marcador correcto",
+        }
+        stat_labels = {
+            "corners": "Total de córners",
+            "shots": "Total de remates",
+            "shots_on_target": "Total de remates al arco",
+            "fouls": "Total de faltas",
+            "yellow_cards": "Total de tarjetas amarillas",
+            "red_cards": "Total de tarjetas rojas",
+        }
+        market_label = stat_labels.get(metric) if family == "stat_total" else family_labels.get(family)
+        if not market_label:
+            continue
         markets.append({
             "market": family,
-            "market_label": {
-                "one_x_two": "Resultado final 1X2",
-                "double_chance": "Doble oportunidad",
-                "btts": "Ambos equipos marcan",
-                "total": "Total de goles",
-                "team_total_home": "Total de goles del local",
-                "team_total_away": "Total de goles del visitante",
-                "clean_sheet_home": "Local mantiene la portería a cero",
-                "clean_sheet_away": "Visitante mantiene la portería a cero",
-                "win_to_nil_home": "Local gana sin recibir goles",
-                "win_to_nil_away": "Visitante gana sin recibir goles",
-                "odd_even": "Total de goles par/impar",
-                "draw_no_bet": "Empate no válido",
-                "asian_total": "Total asiático de goles",
-                "asian_handicap": "Hándicap asiático",
-                "three_way_handicap": "Hándicap europeo",
-                "correct_score": "Marcador correcto",
-                "stat_total": {
-                    "corners": "Total de córners",
-                    "shots": "Total de remates",
-                    "shots_on_target": "Total de remates al arco",
-                    "fouls": "Total de faltas",
-                    "yellow_cards": "Total de tarjetas amarillas",
-                    "red_cards": "Total de tarjetas rojas",
-                }[metric],
-            }[family],
+            "market_label": market_label,
             "line": line,
             "metric": metric,
             "outcome_keys": sorted(outcome_keys_by_market.get((family, line, metric), set())),
