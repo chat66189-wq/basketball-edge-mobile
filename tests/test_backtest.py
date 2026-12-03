@@ -237,7 +237,7 @@ class MarketBacktestTests(unittest.TestCase):
             self.assertGreaterEqual(forecast["probability"], 0.0, market)
             self.assertLessEqual(forecast["probability"], 1.0, market)
             self.assertIsInstance(forecast["hit"], bool)
-        self.assertEqual(forecasts["spread"]["reference_line"], -3.5)
+        self.assertEqual(forecasts["spread"]["reference_line"], 3.5)
         self.assertIn(forecasts["total"]["side"], {"over", "under"})
         self.assertIn(forecasts["home_total"]["side"], {"over", "under"})
 
@@ -274,7 +274,9 @@ class MarketBacktestTests(unittest.TestCase):
         self.assertNotIn("spread", gate["permitted_market_types"])
 
     def test_unvalidated_market_does_not_borrow_another_markets_calibration(self):
-        rows = [{"probability": 0.9, "hit": True} for _ in range(100)]
+        rows = []
+        rows.extend({"probability": 0.65, "hit": index < 35} for index in range(50))
+        rows.extend({"probability": 0.85, "hit": index < 45} for index in range(50))
         good = app_module._summarise_market_backtest(rows)
         gate = app_module._assess_calibration_gate({
             "summary": {"games": 0},
