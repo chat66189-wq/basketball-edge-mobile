@@ -88,6 +88,7 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         self.assertIn("fetch(base+'/api/backtest'", manual_flow)
         self.assertIn("if(!calibration.calibration_gate?.ready)", manual_flow)
         self.assertIn("calibration_id:calibration.calibration_id", manual_flow)
+        self.assertIn("r.house==='GanamosVIP'||r.house==='Azar247'", manual_flow)
         self.assertIn("No se consultaron las cuotas de '+house", manual_flow)
 
     def test_calibration_discovers_upcoming_espn_fixtures_without_odds_provider(self):
