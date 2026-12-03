@@ -93,9 +93,12 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
         self.assertIn("CADA pick individual de la combinada", HTML)
         self.assertIn("el conjunto no necesita 70%", HTML)
 
-    def test_espn_history_imports_are_processed_in_small_batches(self):
-        self.assertIn("MAX_SCOREBOARD_WORKERS = 2", ESPN)
-        self.assertIn("MAX_WORKERS = 2", ESPN)
+    def test_espn_history_imports_are_processed_with_bounded_memory(self):
+        self.assertIn("MAX_SCOREBOARD_WORKERS = 1", ESPN)
+        self.assertIn("MAX_WORKERS = 1", ESPN)
+        self.assertIn("_CACHE_MAX_ENTRIES = 2", ESPN)
+        self.assertIn("_CACHE_MAX_BYTES = 4 * 1024 * 1024", ESPN)
+        self.assertIn("MAX_RESPONSE_BYTES = 16 * 1024 * 1024", ESPN)
         self.assertIn("for month_offset in range(0, len(months), MAX_SCOREBOARD_WORKERS)", ESPN)
         self.assertIn("for event_offset in range(0, len(chosen), MAX_WORKERS)", ESPN)
         self.assertIn("month_futures.clear()", ESPN)
