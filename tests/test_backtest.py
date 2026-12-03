@@ -2,6 +2,7 @@ import datetime as dt
 import random
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -211,3 +212,55 @@ class CalibrationGateTests(unittest.TestCase):
         self.assertNotEqual(baseline, app_module._history_fingerprint(games, altered))
 
 
+
+
+@unittest.skipIf(app_module is None, "fastapi is not installed")
+class BacktestHistoryIndexTests(unittest.TestCase):
+    def test_indexed_history_matches_reference_point_in_time_scope(self):
+        games, stats = synthetic_league(games=180)
+        contexts, diagnostics = app_module._prepare_backtest_history_contexts(games, stats)
+        self.assertIn("nba", contexts)
+        self.assertEqual(diagnostics["history_competitions_indexed"], 1)
+
+        for game in games[100:110]:
+            played = app_module._historical_datetime(game["event_time"], "event_time")
+            fixture = {
+                "competition": game["competition"],
+                "home": game["home_team"],
+                "away": game["away_team"],
+                "start_time": played.isoformat(),
+                "game_id": game["event_id"],
+            }
+            reference = app_module._history_scope_for_fixture(fixture, games, stats, played)
+            indexed = app_module._backtest_history_scope_from_context(
+                fixture, contexts["nba"], played
+            )
+            self.assertEqual(len(reference[0]), len(indexed[0]))
+            self.assertEqual(reference[6].pace, indexed[6].pace)
+            self.assertAlmostEqual(
+                reference[6].points_per_possession,
+                indexed[6].points_per_possession,
+                places=12,
+            )
+            self.assertEqual(reference[7].games, indexed[7].games)
+            self.assertEqual(reference[8].games, indexed[8].games)
+
+    def test_history_is_built_once_per_competition(self):
+        games, stats = synthetic_league(games=100)
+        original = app_module._build_history
+        with mock.patch.object(app_module, "_build_history", wraps=original) as builder:
+            contexts, _ = app_module._prepare_backtest_history_contexts(games, stats)
+        self.assertIn("nba", contexts)
+        self.assertEqual(builder.call_count, 1)
+
+    def test_boxscores_with_impossible_team_ppp_are_excluded(self):
+        games, stats = synthetic_league(games=100)
+        # Corrupt both box-score teams on one event so that later priors never use it.
+        stats[0]["possessions"] = 1
+        contexts, diagnostics = app_module._prepare_backtest_history_contexts(games, stats)
+        self.assertEqual(diagnostics["invalid_boxscore_ppp_events_excluded"], 1)
+        context = contexts["nba"]
+        self.assertNotIn(
+            games[0]["event_id"],
+            {item.event_id for _, item in context["history_rows"]},
+        )
