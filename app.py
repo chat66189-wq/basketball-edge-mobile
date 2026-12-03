@@ -2388,13 +2388,13 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         if not isinstance(row, dict):
             continue
         event_id = str(row.get("event_id") or "").strip()
-        team = str(row.get("team") or "").strip()
+        team_key = _normalise_team_label(row.get("team"))
         try:
             points = float(row.get("points"))
         except (TypeError, ValueError):
             continue
-        if event_id and team and math.isfinite(points):
-            points_by_event.setdefault(event_id, {})[team] = points
+        if event_id and team_key and math.isfinite(points):
+            points_by_event.setdefault(event_id, {})[team_key] = points
 
     candidates: list[tuple[datetime, dict]] = []
     wanted = _normalise_competition(competition_filter) if competition_filter else ""
@@ -2408,8 +2408,11 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         event_id = str(game.get("event_id") or "").strip()
         home = str(game.get("home_team") or "").strip()
         away = str(game.get("away_team") or "").strip()
+        home_key, away_key = _normalise_team_label(home), _normalise_team_label(away)
         per_team = points_by_event.get(event_id, {})
-        if not event_id or home not in per_team or away not in per_team:
+        if not event_id or not home_key or not away_key or home_key == away_key:
+            continue
+        if home_key not in per_team or away_key not in per_team:
             continue
         try:
             played = _historical_datetime(game.get("event_time"), "event_time")
@@ -2417,12 +2420,14 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             continue
         candidates.append((played, game))
     candidates.sort(key=lambda item: item[0])
+    candidate_games_with_complete_scores = len(candidates)
     excluded_competitions: list[str] = []
+    league_filter_audit: dict[str, dict[str, int]] = {}
     if only_eligible_leagues and candidates:
         # Do not spend the game budget on leagues that never reach the minimum
         # history (for example NCAA with hundreds of teams).
         latest = candidates[-1][0] + timedelta(hours=25)
-        eligible_labels, _ = _modelable_competition_labels(all_games, all_stats, minimum_history, latest)
+        eligible_labels, league_filter_audit = _modelable_competition_labels(all_games, all_stats, minimum_history, latest)
         eligible_keys = {_normalise_competition(label) for label in eligible_labels}
         kept = [
             item for item in candidates
@@ -2433,6 +2438,7 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             if _normalise_competition(item[1].get("competition")) not in eligible_keys
         })
         candidates = kept
+    candidate_games_after_league_filter = len(candidates)
     candidates = candidates[-max_games:]
 
     rows: list[dict] = []
@@ -2447,8 +2453,8 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         event_id = str(game.get("event_id")).strip()
         home = str(game.get("home_team")).strip()
         away = str(game.get("away_team")).strip()
-        actual_home = points_by_event[event_id][home]
-        actual_away = points_by_event[event_id][away]
+        actual_home = points_by_event[event_id][_normalise_team_label(home)]
+        actual_away = points_by_event[event_id][_normalise_team_label(away)]
         if actual_home == actual_away:
             skipped["tied_final_score"] = skipped.get("tied_final_score", 0) + 1
             continue
@@ -2499,6 +2505,9 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         "summary": summary,
         "by_competition": {name: _summarise_backtest(items) for name, items in sorted(per_competition.items())},
         "games_considered": len(candidates),
+        "candidate_games_with_complete_scores": candidate_games_with_complete_scores,
+        "candidate_games_after_league_filter": candidate_games_after_league_filter,
+        "league_filter_audit": league_filter_audit,
         "games_evaluated": len(rows),
         "skipped": skipped,
         "timed_out": timed_out,
