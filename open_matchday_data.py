@@ -265,6 +265,11 @@ def _normalise_csv_rows(text: str, folder: str, season: str, season_code: str) -
             value = _optional_int(row, key)
             if value is not None:
                 game[key] = value
+        ht_home = game.get("ht_home")
+        ht_away = game.get("ht_away")
+        if ht_home is not None and ht_away is not None and ht_home <= home_goals and ht_away <= away_goals:
+            game["second_half_home_goals"] = home_goals - ht_home
+            game["second_half_away_goals"] = away_goals - ht_away
         raw_goal_minutes = str(row.get("goal_minutes") or "").strip()
         if raw_goal_minutes and len(raw_goal_minutes) <= 500:
             try:
@@ -302,6 +307,7 @@ def import_competition(code: str) -> dict:
     name = league.get("name") or re.sub(r"[_-]+", " ", folder).title()
     stat_pairs = {
         "half_time_scores": ("ht_home", "ht_away"),
+        "second_half_goals": ("second_half_home_goals", "second_half_away_goals"),
         "corners": ("home_corners", "away_corners"),
         "shots": ("home_shots", "away_shots"),
         "shots_on_target": ("home_target", "away_target"),
