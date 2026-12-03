@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from football_engine import (
+    _is_finished,
     _valid_score,
     de_vig_probabilities,
     fit_goal_model,
@@ -98,6 +99,23 @@ class FootballGoalModelTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "only_half_goal_totals_supported"):
             market_probability(model, "total", "over", 2.25)
+
+    def test_extra_time_and_penalty_results_are_excluded_from_90_minute_model(self):
+        self.assertFalse(_is_finished({"status": "AET"}))
+        self.assertFalse(_is_finished({"status": "PEN"}))
+        self.assertTrue(_is_finished({"status": "FT"}))
+
+    def test_conflicting_duplicate_fixture_ids_are_rejected(self):
+        duplicate = dict(self.matches[-1])
+        duplicate["home_goals"] = int(duplicate["home_goals"]) + 1
+        with self.assertRaisesRegex(ValueError, "conflicting_duplicate_football_event_id"):
+            fit_goal_model(
+                self.matches + [duplicate],
+                competition="Test Premier League",
+                home_team="North FC",
+                away_team="South FC",
+                as_of="2026-12-01T00:00:00Z",
+            )
 
     def test_non_integer_and_impossible_scores_are_rejected(self):
         self.assertIsNone(_valid_score({"home_goals": 1.5, "away_goals": 0}))
