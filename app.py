@@ -65,11 +65,9 @@ app.add_middleware(
 TERMINAL_STATUSES = {"final", "finished", "complete", "completed", "ended", "ft", "post", "closed"}
 SUPPORTED_MARKETS = {"moneyline", "spread", "total", "home_total", "away_total"}
 
-# Conservative candidate policy: screening thresholds, not a claim of calibration.
-MIN_ESTIMATED_LEG_PROBABILITY = 0.70
-MIN_RAW_MODEL_PROBABILITY = 0.72
-MIN_MARKET_PROBABILITY = 0.60
-MAX_MODEL_MARKET_GAP = 0.12
+# Best-available mode: no hard per-leg or joint-probability cutoff.
+# Candidate ranking still requires a positive model edge and positive estimated EV,
+# plus real history, fresh paired odds, bookmaker consensus and settlement checks.
 MIN_AUTOMATIC_BOOKMAKER_CONSENSUS = 2
 MAX_MARKET_DISPERSION = 0.04
 MAX_QUOTE_AGE_SECONDS = 15 * 60
@@ -80,7 +78,6 @@ MAX_TOTAL_REFERENCE_LINE_DEVIATION = 6.0
 MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION = 4.0
 PROBABILITY_UNCERTAINTY_HAIRCUT = 0.02
 MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT = 0.005
-MIN_PARLAY_JOINT_PROBABILITY = 0.30
 PARLAY_ODDS_TOLERANCE_FRACTION = 0.05
 
 
@@ -1166,13 +1163,6 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
 
             raw_conditional = raw_win / no_push_total
             model_market_gap = abs(raw_conditional - fair[side])
-            raw_minimum = BEST_EFFORT_MIN_RAW_MODEL_PROBABILITY if relaxed else MIN_RAW_MODEL_PROBABILITY
-            market_minimum = BEST_EFFORT_MIN_MARKET_PROBABILITY if relaxed else MIN_MARKET_PROBABILITY
-            gap_maximum = BEST_EFFORT_MAX_MODEL_MARKET_GAP if relaxed else MAX_MODEL_MARKET_GAP
-            conservative_minimum = (
-                BEST_EFFORT_MIN_ESTIMATED_LEG_PROBABILITY
-                if relaxed else MIN_ESTIMATED_LEG_PROBABILITY
-            )
             blended = fair[side] + shrink * (raw_conditional - fair[side])
             conservative_probability = max(0.0, blended - effective_haircut)
             quote_options = []
@@ -1184,7 +1174,9 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                 else:
                     continue
                 quote_options.append((diagnostic_price, diagnostic_quote["bookmaker"]))
-            best_diagnostic_quote = max(quote_options, default=(None, None), key=lambda row: row[0] or 0.0)
+            best_diagnostic_quote = max(
+                quote_options, default=(None, None), key=lambda row: row[0] or 0.0
+            )
             diagnostic_price, diagnostic_bookmaker = best_diagnostic_quote
             diagnostic_ev = (
                 conservative_probability * diagnostic_price - 1.0
@@ -1192,20 +1184,10 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
             )
             diagnostic_edge = conservative_probability - fair[side]
             failed_filters = []
-            if raw_conditional < raw_minimum:
-                failed_filters.append("probabilidad_modelo_baja")
-            if fair[side] < market_minimum:
-                failed_filters.append("probabilidad_mercado_baja")
-            if model_market_gap > gap_maximum:
-                failed_filters.append("brecha_modelo_mercado_alta")
-            if conservative_probability < conservative_minimum:
-                failed_filters.append("probabilidad_conservadora_baja")
-            if not relaxed and diagnostic_edge <= 0.015:
-                failed_filters.append("ventaja_insuficiente")
-            if not relaxed and (diagnostic_ev is None or diagnostic_ev <= 0.01):
-                failed_filters.append("valor_esperado_insuficiente")
-            if relaxed and (diagnostic_ev is None or diagnostic_ev < BEST_EFFORT_MIN_EXPECTED_VALUE):
-                failed_filters.append("valor_esperado_insuficiente")
+            if diagnostic_edge <= 0.0:
+                failed_filters.append("ventaja_modelo_no_positiva")
+            if diagnostic_ev is None or diagnostic_ev <= 0.0:
+                failed_filters.append("valor_esperado_no_positivo")
             if near_misses is not None and len(near_misses) < 5000:
                 if side in ("home", "away"):
                     diagnostic_selection = home if side == "home" else away
@@ -1246,18 +1228,11 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                     "push_probability": push,
                     "failed_filters": failed_filters,
                 })
-            if raw_conditional < raw_minimum:
-                reject("best_effort_model_probability_below_60pct" if relaxed else "model_probability_below_72pct")
+            if diagnostic_edge <= 0.0:
+                reject("model_edge_not_positive")
                 continue
-            if fair[side] < market_minimum:
-                reject("best_effort_market_probability_below_55pct" if relaxed else "no_vig_market_probability_below_60pct")
-                continue
-            if model_market_gap > gap_maximum:
-                reject("best_effort_model_market_gap_over_15pp" if relaxed else "model_market_gap_over_12pp")
-                continue
-
-            if conservative_probability < conservative_minimum:
-                reject("best_effort_conservative_probability_below_58pct" if relaxed else "conservative_probability_below_70pct")
+            if diagnostic_ev is None or diagnostic_ev <= 0.0:
+                reject("expected_value_not_positive")
                 continue
 
             for quote in quotes:
@@ -1269,21 +1244,16 @@ def _score_fixture(fixture: dict, all_games: list[dict], all_stats: list[dict],
                     continue
                 ev = conservative_probability * price - 1.0
                 edge = conservative_probability - fair[side]
-                if relaxed:
-                    if ev < BEST_EFFORT_MIN_EXPECTED_VALUE:
-                        reject("best_effort_expected_value_below_minus_8pct")
-                        continue
-                elif edge <= 0.015 or ev <= 0.01:
-                    reject("edge_or_expected_value_not_positive_enough")
+                if edge <= 0.0:
+                    reject("model_edge_not_positive")
                     continue
-                passes_strict_filters = (
-                    raw_conditional >= MIN_RAW_MODEL_PROBABILITY
-                    and fair[side] >= MIN_MARKET_PROBABILITY
-                    and model_market_gap <= MAX_MODEL_MARKET_GAP
-                    and conservative_probability >= MIN_ESTIMATED_LEG_PROBABILITY
-                    and edge > 0.015 and ev > 0.01
-                )
-                label = {
+                if ev <= 0.0:
+                    reject("expected_value_not_positive")
+                    continue
+                # "Strict" is retained as a compatibility field for existing clients;
+                # eligibility now means data-integrity checks + positive edge and EV.
+                passes_strict_filters = True
+            label = {
                     "moneyline": "Ganador",
                     "spread": "Hándicap",
                     "total": "Total del partido",
@@ -1519,19 +1489,11 @@ async def recommend_bookmaker_parlay(request: Request):
         calibration_record = CALIBRATION_REPORT_CACHE.get(calibration_id)
         if not calibration_record:
             raise HTTPException(status_code=428, detail="Primero ejecutá la validación walk-forward; no se analizarán cuotas manuales sin un informe vigente.")
-        if not calibration_record["gate"].get("ready"):
-            raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración; no se generará una combinada con cuotas manuales.")
+        # An unpassed calibration gate is disclosed in the result but no longer
+        # blocks exploratory best-available candidate ranking.
         if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
             raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de analizar cuotas manuales.")
-        permitted_market_competitions = calibration_record["gate"].get("permitted_market_competitions") or {
-            "moneyline": calibration_record["gate"].get("eligible_competitions", [])
-        }
-        permitted_markets_by_competition: dict[str, set[str]] = {}
-        for market_name, competition_names in permitted_market_competitions.items():
-            for competition_name in competition_names or []:
-                competition_key = _normalise_competition(competition_name)
-                if competition_key:
-                    permitted_markets_by_competition.setdefault(competition_key, set()).add(str(market_name))
+        gate = calibration_record["gate"]
         house = str(payload.get("house") or "").strip()
         if house not in {"GanamosVIP", "Azar247"}:
             raise ValueError("house_must_be_GanamosVIP_or_Azar247")
@@ -1690,9 +1652,7 @@ async def recommend_bookmaker_parlay(request: Request):
             candidate for candidate in all_candidates
             if candidate.get("bookmaker") == house
             and candidate.get("passes_strict_filters", False)
-            and candidate.get("market") in permitted_markets_by_competition.get(
-                _normalise_competition(candidate.get("competition")), set()
-            )
+            and int(candidate.get("market_consensus_bookmakers") or 0) >= MIN_AUTOMATIC_BOOKMAKER_CONSENSUS
         ]
         # These saved quotes contain only the selected local operator. Keep
         # individual picks diagnostic unless two independent bookmakers are
@@ -1712,7 +1672,7 @@ async def recommend_bookmaker_parlay(request: Request):
         )[:12]
         if best_parlay:
             best_parlay.pop("rank", None)
-            best_parlay["status"] = "CALIBRATED_MARKETS_NOT_GUARANTEED"
+            best_parlay["status"] = "EXPLORATORY_NOT_VALIDATED"
         permitted_market_types = sorted(calibration_record["gate"].get("permitted_market_types") or [])
         permitted_market_labels = {
             "moneyline": "ganador", "spread": "hándicap", "total": "total del partido",
@@ -1720,10 +1680,10 @@ async def recommend_bookmaker_parlay(request: Request):
         }
         permitted_market_text = ", ".join(permitted_market_labels.get(market, market) for market in permitted_market_types)
         warnings = [
-            "Mercados habilitados por backtest independiente: " + (permitted_market_text or "ninguno") + ". La calibración es específica por mercado y competición; no garantiza resultados futuros.",
+            "La validación histórica sigue bloqueada y se informa por separado; no bloquea este ranking exploratorio. Los porcentajes estimados no están calibrados ni garantizan resultados.",
             "El backtest de mercado no dispone de cuotas históricas: los hándicaps y totales se contrastan con líneas de referencia explícitas del modelo, no con EV histórico de casas.",
             "Las cuotas se cargaron manualmente; no existe una conexión autenticada ni actualización automática con la casa.",
-            "Filtro reforzado: cada pierna debe superar 70% tras un descuento de incertidumbre de 2 puntos; exige simulación bruta >=72%, mercado sin margen >=60%, brecha modelo-mercado <=12 puntos y al menos 12 partidos completos por equipo.",
+            "No se usan umbrales fijos de probabilidad por pierna ni de probabilidad conjunta. Se priorizan ventaja estimada positiva y valor esperado positivo, sin presentarlos como probabilidades validadas. Se mantienen al menos 12 partidos completos por equipo.",
             "Las cotizaciones locales se comparan entre GanamosVIP y Azar247. Cada selección requiere precios recientes de al menos dos operadores y dispersión máxima de 4 puntos porcentuales; las tres piernas finales salen únicamente de la casa seleccionada.",
             "Solo se evalúan ganador, hándicap, total del partido y totales por equipo; cada cotización requiere regla de liquidación confirmada. OT incluido se simula con prórrogas de cinco minutos hasta desempatar; esta extensión usa una aproximación no validada.",
             "No se usan mercados de jugadores, mitades, cuartos, margen, par/impar ni otros mercados no modelados por el motor actual.",
@@ -1757,7 +1717,7 @@ async def recommend_bookmaker_parlay(request: Request):
             }
         )
         return {
-            "status": "CALIBRATED_MARKETS_NOT_GUARANTEED" if best_parlay else "MANUAL_QUOTES_NOT_ENOUGH_CONSENSUS",
+            "status": "EXPLORATORY_NOT_VALIDATED" if best_parlay else "NO_BEST_AVAILABLE_X3",
             "mode": "MANUAL_BOOKMAKER_QUOTES",
             "house": house,
             "window": {"start": start_time.isoformat(), "end": end_time.isoformat()},
@@ -1789,9 +1749,11 @@ async def recommend_bookmaker_parlay(request: Request):
             "manual_consensus_eligible_selections": len(manual_consensus_candidates),
             "unvalidated_market_quotes": unvalidated_market_quotes,
             "calibration_gate": calibration_record["gate"],
+            "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
             "calibration_id": calibration_id,
             "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
-            "minimum_estimated_leg_probability": MIN_ESTIMATED_LEG_PROBABILITY,
+            "calibration_gate_ready": bool(calibration_record["gate"].get("ready")),
+            "minimum_estimated_leg_probability": None,
             "minimum_history_games": minimum_history,
             "top_picks": top_picks,
             "best_parlay": best_parlay,
@@ -1868,21 +1830,13 @@ async def recommend_parlay(request: Request):
         calibration_record = CALIBRATION_REPORT_CACHE.get(calibration_id)
         if not calibration_record:
             raise HTTPException(status_code=428, detail="Primero ejecutá la validación walk-forward automática; no se consultarán cuotas sin un informe vigente.")
-        if not calibration_record["gate"].get("ready"):
-            raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración. No se consultaron cuotas ni se generaron picks.")
+        # A failed gate remains visible as a validation warning; it does not
+        # prevent exploratory ranking of the best current candidates.
         if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
             raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de buscar picks.")
         gate = calibration_record["gate"]
-        permitted_market_competitions = gate.get("permitted_market_competitions") or {
-            "moneyline": gate.get("eligible_competitions", [])
-        }
-        permitted_markets_by_competition: dict[str, set[str]] = {}
-        for market_name, competition_names in permitted_market_competitions.items():
-            for competition_name in competition_names or []:
-                key = _normalise_competition(competition_name)
-                if key:
-                    permitted_markets_by_competition.setdefault(key, set()).add(str(market_name))
-        eligible_competition_keys = set(permitted_markets_by_competition)
+        permitted_market_competitions = gate.get("permitted_market_competitions") or {}
+        eligible_competition_keys = set()
         imported_competition_labels = sorted({
             str(g.get("competition") or "").strip()
             for g in all_games
@@ -1892,14 +1846,7 @@ async def recommend_parlay(request: Request):
             all_games, all_stats, minimum_history, start_time
         )
         all_modelable_competition_labels = list(modelable_competition_labels)
-        uncalibrated_modelable_competitions = [
-            label for label in all_modelable_competition_labels
-            if _normalise_competition(label) not in eligible_competition_keys
-        ]
-        modelable_competition_labels = [
-            label for label in all_modelable_competition_labels
-            if _normalise_competition(label) in eligible_competition_keys
-        ]
+        uncalibrated_modelable_competitions = list(all_modelable_competition_labels)
         imported_competitions = {
             _normalise_competition(label) for label in modelable_competition_labels
         }
@@ -1989,19 +1936,8 @@ async def recommend_parlay(request: Request):
                         })
                 else:
                     analysed += 1
-                    competition_key = _normalise_competition(fixture.get("competition"))
-                    permitted_for_competition = permitted_markets_by_competition.get(competition_key, set())
-                    permitted_candidates = [
-                        candidate for candidate in candidates
-                        if candidate.get("market") in permitted_for_competition
-                    ]
-                    blocked_market_count = len(candidates) - len(permitted_candidates)
-                    if blocked_market_count:
-                        filter_diagnostics["market_type_not_validated_by_backtest"] = (
-                            filter_diagnostics.get("market_type_not_validated_by_backtest", 0)
-                            + blocked_market_count
-                        )
-                    all_candidates.extend(permitted_candidates)
+                    # Historical calibration is reported but not used as a hard market gate.
+                    all_candidates.extend(candidates)
             except ValueError as exc:
                 detail = str(exc)
                 key = detail.split(":")[0]
@@ -2043,29 +1979,26 @@ async def recommend_parlay(request: Request):
         strict_best_parlay, parlay_search_diagnostics = best_automatic_parlay(
             strict_candidates, target_odds, required_legs=3
         )
-        best_effort_fallback_attempted = bool(best_effort_requested and strict_best_parlay is None)
-        active_candidates = all_candidates if best_effort_fallback_attempted else strict_candidates
+        best_effort_fallback_attempted = False
+        active_candidates = strict_candidates
         top_picks = _top_picks(active_candidates)
         best_parlay = strict_best_parlay
 
         if best_parlay:
             best_parlay.pop("rank", None)
-            best_parlay["status"] = (
-                "BEST_EFFORT_NOT_VALIDATED"
-                if best_effort_fallback_attempted else "CALIBRATED_MARKETS_NOT_GUARANTEED"
-            )
+            best_parlay["status"] = "EXPLORATORY_NOT_VALIDATED"
             best_parlay["passes_strict_filters"] = all(
                 leg.get("passes_strict_filters", False) for leg in best_parlay["legs"]
             )
         warnings = [
-            "EXPLORATORY_NOT_VALIDATED: el modelo no tiene validación walk-forward/holdout aprobada; el 70% no está calibrado ni es una tasa de acierto demostrada.",
+            "MODO EXPLORATORIO: la validación walk-forward no aprobó. Los picks se ordenan por probabilidad estimada, ventaja frente al mercado y valor esperado; esas estimaciones no son tasas de acierto demostradas.",
             ("El modelo simula prórrogas de forma aproximada para mercados que las incluyen; no equivale a una liquidación oficial exacta." if provider_name == "OddsPapi" else "El modelo base simula tiempo reglamentario; las cuotas FT de HoopsAPI incluyen prórroga. La comparación de probabilidades no es perfectamente equivalente."),
-            "El 70% mínimo se exige a CADA pick individual de la combinada; no se exige 70% al conjunto. La probabilidad conjunta estimada de toda la combinada tiene un mínimo separado del 30%.",
-            "Filtro reforzado: cada pierna debe superar 70% conservador; parte de un descuento base de 2 pp y suma ajustes transparentes de hasta 0,5 pp por muestra corta, consenso de solo 2 casas, dispersión y antigüedad de cuota. Exige simulación bruta >=72%, mercado sin margen >=60% y brecha modelo-mercado <=12 pp.",
+            "No hay un umbral fijo de probabilidad individual ni conjunta. Se elige la mejor combinación estimada dentro de la cuota objetivo, priorizando mayor probabilidad conjunta estimada, edge positivo y EV positivo; esto no garantiza el resultado.",
+            "Los filtros de integridad siguen vigentes: 12 partidos históricos completos por equipo, dos casas independientes, dispersión máxima de 4 puntos porcentuales, cuotas de hasta 15 minutos, liquidación confirmada y probabilidad de push controlada.",
             "El análisis automático exige precios emparejados de al menos 2 casas y dispersión máxima de 4 puntos porcentuales entre ellas.",
             "Se exigen al menos 12 partidos históricos completos por equipo y cuotas capturadas en los últimos 15 minutos.",
             "La combinada se busca dentro de una banda de +/-5% de la cuota objetivo; puede quedar ligeramente por debajo o por encima, pero no fuera de ese rango.",
-            "La combinada exige una probabilidad conjunta estimada mínima del 30%. El cálculo multiplica probabilidades por pierna y sigue suponiendo independencia aproximada: no es una probabilidad conjunta calibrada ni un límite garantizado.",
+            "La probabilidad conjunta se estima multiplicando las probabilidades individuales y supone independencia aproximada entre partidos; puede estar mal calibrada y no es garantía de acierto.",
             "El motor actual no incorpora de forma fiable lesiones, titulares confirmados, minutos esperados, descanso ni viajes; los cambios de plantel no están modelados.",
             "El motor se apoya principalmente en puntos y posesiones; todavía no aprovecha de forma completa tiro, rebotes, pérdidas ni métricas de jugadores.",
             "Solo se analizan competiciones y equipos con estadísticas históricas locales suficientes; no se inventan datos faltantes.",
@@ -2137,7 +2070,7 @@ async def recommend_parlay(request: Request):
         if total_in_window > 200:
             warnings.append("La ventana contiene más de 200 partidos; se procesan primero los partidos con historial compatible.")
         return {
-            "status": "BEST_EFFORT_NOT_VALIDATED" if best_effort_fallback_attempted else "CALIBRATED_MARKETS_NOT_GUARANTEED",
+            "status": "EXPLORATORY_NOT_VALIDATED" if best_parlay else "NO_BEST_AVAILABLE_X3",
             "window": {"start": start_time.isoformat(), "end": end_time.isoformat()},
             "target_odds": target_odds,
             "target_odds_band": {
@@ -2193,11 +2126,8 @@ async def recommend_parlay(request: Request):
             "active_market_selections": len(active_candidates),
             "relaxed_candidate_count": max(0, len(all_candidates) - len(strict_candidates)),
             "candidates_before_probability_filter": candidates_before_probability_filter,
-            "minimum_estimated_leg_probability": probability_floor,
-            "active_minimum_estimated_leg_probability": (
-                BEST_EFFORT_MIN_ESTIMATED_LEG_PROBABILITY
-                if best_effort_fallback_attempted else MIN_ESTIMATED_LEG_PROBABILITY
-            ),
+            "minimum_estimated_leg_probability": None,
+            "active_minimum_estimated_leg_probability": None,
             "best_effort": {
                 "requested": best_effort_requested,
                 "fallback_attempted": best_effort_fallback_attempted,
@@ -2210,14 +2140,14 @@ async def recommend_parlay(request: Request):
             },
             "minimum_history_games": minimum_history,
             "risk_controls": {
-                "minimum_estimated_leg_probability": MIN_ESTIMATED_LEG_PROBABILITY,
-                "minimum_probability_scope": "each_parlay_leg_individually",
-                "minimum_joint_probability_scope": "whole_parlay_product_estimate",
-                "minimum_raw_model_probability": MIN_RAW_MODEL_PROBABILITY,
-                "minimum_market_probability": MIN_MARKET_PROBABILITY,
-                "maximum_model_market_gap_pp": MAX_MODEL_MARKET_GAP * 100.0,
+                "minimum_estimated_leg_probability": None,
+                "minimum_probability_scope": "ranking_only_no_probability_floor",
+                "minimum_joint_probability_scope": "reported_estimate_only_no_joint_floor",
+                "minimum_raw_model_probability": None,
+                "minimum_market_probability": None,
+                "maximum_model_market_gap_pp": None,
                 "minimum_automatic_bookmaker_consensus": MIN_AUTOMATIC_BOOKMAKER_CONSENSUS,
-                "minimum_joint_parlay_probability": MIN_PARLAY_JOINT_PROBABILITY,
+                "minimum_joint_parlay_probability": None,
                 "required_parlay_legs": 3,
                 "validated_market_types": permitted_market_types,
                 "permitted_market_competitions": calibration_record["gate"].get("permitted_market_competitions") or {},
@@ -2234,11 +2164,8 @@ async def recommend_parlay(request: Request):
                 "maximum_market_dispersion_pp": MAX_MARKET_DISPERSION * 100.0,
                 "maximum_quote_age_minutes": MAX_QUOTE_AGE_SECONDS / 60.0,
                 "uncertainty_haircut_pp": PROBABILITY_UNCERTAINTY_HAIRCUT * 100.0,
-                "best_effort_minimum_raw_model_probability": BEST_EFFORT_MIN_RAW_MODEL_PROBABILITY,
-                "best_effort_minimum_market_probability": BEST_EFFORT_MIN_MARKET_PROBABILITY,
-                "best_effort_maximum_model_market_gap_pp": BEST_EFFORT_MAX_MODEL_MARKET_GAP * 100.0,
-                "best_effort_minimum_estimated_leg_probability": BEST_EFFORT_MIN_ESTIMATED_LEG_PROBABILITY,
-                "best_effort_minimum_expected_value": BEST_EFFORT_MIN_EXPECTED_VALUE,
+                "best_effort_mode": False,
+                "eligibility_rule": "positive_model_edge_and_positive_expected_value_without_fixed_probability_floors",
             },
             "top_picks": top_picks,
             "best_parlay": best_parlay,
