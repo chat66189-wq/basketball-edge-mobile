@@ -1848,10 +1848,17 @@ async def recommend_parlay(request: Request):
             raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración. No se consultaron cuotas ni se generaron picks.")
         if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
             raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de buscar picks.")
-        eligible_competition_keys = {
-            _normalise_competition(label)
-            for label in calibration_record["gate"].get("eligible_competitions", [])
+        gate = calibration_record["gate"]
+        permitted_market_competitions = gate.get("permitted_market_competitions") or {
+            "moneyline": gate.get("eligible_competitions", [])
         }
+        permitted_markets_by_competition: dict[str, set[str]] = {}
+        for market_name, competition_names in permitted_market_competitions.items():
+            for competition_name in competition_names or []:
+                key = _normalise_competition(competition_name)
+                if key:
+                    permitted_markets_by_competition.setdefault(key, set()).add(str(market_name))
+        eligible_competition_keys = set(permitted_markets_by_competition)
         imported_competition_labels = sorted({
             str(g.get("competition") or "").strip()
             for g in all_games
@@ -1958,15 +1965,19 @@ async def recommend_parlay(request: Request):
                         })
                 else:
                     analysed += 1
-                    unvalidated_market_count = sum(1 for candidate in candidates if candidate.get("market") != "moneyline")
-                    if unvalidated_market_count:
+                    competition_key = _normalise_competition(fixture.get("competition"))
+                    permitted_for_competition = permitted_markets_by_competition.get(competition_key, set())
+                    permitted_candidates = [
+                        candidate for candidate in candidates
+                        if candidate.get("market") in permitted_for_competition
+                    ]
+                    blocked_market_count = len(candidates) - len(permitted_candidates)
+                    if blocked_market_count:
                         filter_diagnostics["market_type_not_validated_by_backtest"] = (
                             filter_diagnostics.get("market_type_not_validated_by_backtest", 0)
-                            + unvalidated_market_count
+                            + blocked_market_count
                         )
-                    all_candidates.extend(
-                        candidate for candidate in candidates if candidate.get("market") == "moneyline"
-                    )
+                    all_candidates.extend(permitted_candidates)
             except ValueError as exc:
                 detail = str(exc)
                 key = detail.split(":")[0]
@@ -2122,6 +2133,8 @@ async def recommend_parlay(request: Request):
             "modelable_competitions": modelable_competition_labels,
             "uncalibrated_modelable_competitions": uncalibrated_modelable_competitions,
             "calibration_gate": calibration_record["gate"],
+            "calibrated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
+            "calibrated_market_competitions": calibration_record["gate"].get("permitted_market_competitions") or {},
             "calibration_id": calibration_id,
             "competition_history_audit": competition_history_audit,
             "filter_diagnostics": filter_diagnostics,
@@ -2182,7 +2195,8 @@ async def recommend_parlay(request: Request):
                 "minimum_automatic_bookmaker_consensus": MIN_AUTOMATIC_BOOKMAKER_CONSENSUS,
                 "minimum_joint_parlay_probability": MIN_PARLAY_JOINT_PROBABILITY,
                 "required_parlay_legs": 3,
-                "validated_market_types": ["moneyline"],
+                "validated_market_types": sorted(calibration_record["gate"].get("permitted_market_types") or []),
+                "permitted_market_competitions": calibration_record["gate"].get("permitted_market_competitions") or {},
                 "base_uncertainty_haircut_pp": PROBABILITY_UNCERTAINTY_HAIRCUT * 100.0,
                 "maximum_dynamic_uncertainty_adjustment_pp": MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT * 100.0,
                 "maximum_market_dispersion_pp": MAX_MARKET_DISPERSION * 100.0,
