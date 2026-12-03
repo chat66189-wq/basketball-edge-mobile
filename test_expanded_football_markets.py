@@ -215,7 +215,7 @@ class ExpandedFootballOddsMappingTests(unittest.TestCase):
             self.assertFalse(by_id[market_id]["automatic_pick_eligible"])
 
     def test_multi_outcome_de_vig_accepts_a_complete_correct_score_board(self):
-        result = de_vig_probabilities({"0-0": 8.0, "1-0": 4.0, "other": 2.0}, max_overround=2.0)
+        result = de_vig_probabilities({"0-0": 2.0, "1-0": 3.0, "other": 4.0}, max_overround=2.0)
         self.assertAlmostEqual(sum(result.values()), 1.0)
 
 
