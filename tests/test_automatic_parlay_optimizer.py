@@ -16,6 +16,10 @@ def _pick(event_id, market, probability, odds, *, strict=True):
         "probability": probability,
         "passes_strict_filters": strict,
         "edge_percentage_points": 4.0,
+        "expected_value_per_unit": probability * odds - 1.0,
+        "market_consensus_bookmakers": 2,
+        "quote_age_max_seconds": 30.0,
+        "push_probability": 0.0,
         "score": 1.0,
     }
 
