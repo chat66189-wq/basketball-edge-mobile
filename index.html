@@ -1134,7 +1134,7 @@ function parlayCandidateHtml(c,index){
  '<p>Cuota '+Number(c.odds).toFixed(2)+' · '+safe(c.bookmaker)+' · Estimación exploratoria del modelo (no calibrada) '+pct(c.probability)+'</p>'+
  '<p>Proyección base: '+Number(c.projected_home_points).toFixed(1)+'–'+Number(c.projected_away_points).toFixed(1)+' · Total '+Number(c.projected_total_points).toFixed(1)+' puntos · Ritmo '+Number(c.projected_pace).toFixed(1)+'</p>'+
  '<p>Simulación bruta '+pct(c.raw_model_probability)+' · Mercado sin margen '+pct(c.market_probability)+' · Casas de consenso '+Number(c.market_consensus_bookmakers||0)+' · Dispersión '+Number(c.market_probability_range_pp||0).toFixed(1)+' pp</p>'+
- '<p>Ventaja conservadora '+Number(c.edge_percentage_points).toFixed(1)+' pp · EV teórico '+Number(c.expected_value_per_unit).toFixed(3)+'</p>'+
+ '<p>Ventaja estimada sobre el mercado '+Number(c.edge_percentage_points).toFixed(1)+' pp · EV teórico '+Number(c.expected_value_per_unit).toFixed(3)+'</p>'+
  (c.passes_data_quality_filters===false?'<p class="notice"><strong>Filtro de integridad:</strong> este candidato no superó todos los controles.</p>':'<p class="small">Supera controles de historial, cuotas, consenso, dispersión, línea, ventaja y EV; sigue siendo exploratorio y no calibrado.</p>')+
  '<p>Muestra: '+c.home_history_games+'/'+c.away_history_games+' partidos · '+Number(c.simulation_count||25000).toLocaleString('es-AR')+' simulaciones · Cuotas capturadas: '+safe(c.odds_captured_at)+'</p>'+
  '<button class="action secondary" type="button" data-save-index="'+index+'">Guardar este pick</button></article>';
