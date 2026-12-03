@@ -241,6 +241,18 @@ class MarketBacktestTests(unittest.TestCase):
         self.assertIn(forecasts["total"]["side"], {"over", "under"})
         self.assertIn(forecasts["home_total"]["side"], {"over", "under"})
 
+    def test_live_market_lines_must_match_the_backtested_reference_band(self):
+        from types import SimpleNamespace
+        priors = SimpleNamespace(pace=96.0, points_per_possession=1.12)
+        self.assertTrue(app_module._market_line_in_validation_band("spread", -3.5, priors))
+        self.assertTrue(app_module._market_line_in_validation_band("spread", 4.5, priors))
+        self.assertFalse(app_module._market_line_in_validation_band("spread", -7.5, priors))
+        self.assertTrue(app_module._market_line_in_validation_band("total", 215.0, priors))
+        self.assertFalse(app_module._market_line_in_validation_band("total", 230.5, priors))
+        self.assertTrue(app_module._market_line_in_validation_band("home_total", 108.0, priors))
+        self.assertFalse(app_module._market_line_in_validation_band("away_total", 120.0, priors))
+        self.assertTrue(app_module._market_line_in_validation_band("moneyline", None, priors))
+
     def test_market_summary_has_independent_brier_and_confidence_statistics(self):
         rows = []
         rows.extend({"probability": 0.65, "hit": index < 35} for index in range(50))
