@@ -2621,6 +2621,154 @@ def _backtest_history_scope_from_context(
     )
 
 
+
+MARKET_BACKTEST_TYPES = ("moneyline", "spread", "total", "home_total", "away_total")
+
+
+def _nearest_half_point(value: float) -> float:
+    """Use half-point reference lines so historical settled scores cannot push."""
+    return math.floor(float(value) * 2.0 + 0.5) / 2.0
+
+
+def _empirical_quantile(values: list[float], probability: float) -> float:
+    if not values:
+        raise ValueError("market_backtest_distribution_empty")
+    ordered = sorted(float(value) for value in values)
+    position = min(len(ordered) - 1, max(0, int(round(probability * (len(ordered) - 1)))))
+    return ordered[position]
+
+
+def _market_backtest_forecasts(
+    simulation: GameSimulation,
+    projection: Any,
+    priors: LeaguePriors,
+    actual_home: float,
+    actual_away: float,
+) -> dict[str, dict]:
+    """Create one point-in-time forecast per full-game market at fixed reference lines.
+
+    Historical sportsbook lines are not stored in this product's dataset. Therefore
+    this audit uses fixed, disclosed reference lines: a 3.5-point spread and the
+    contemporaneous league scoring priors for totals. It tests forecast distributions,
+    not historical bookmaker pricing or EV.
+    """
+    home_scores = [float(value) for value in simulation.home_scores]
+    away_scores = [float(value) for value in simulation.away_scores]
+    if not home_scores or len(home_scores) != len(away_scores):
+        raise ValueError("market_backtest_simulation_shape_invalid")
+    margins = [home - away for home, away in zip(home_scores, away_scores)]
+    totals = [home + away for home, away in zip(home_scores, away_scores)]
+    league_team_points = float(priors.pace) * float(priors.points_per_possession)
+    league_total = 2.0 * league_team_points
+    home_probability = sum(1 for value in margins if value > 0) / len(margins)
+    forecasts: dict[str, dict] = {}
+
+    # Moneyline: the more likely winner is the sole selection for this game.
+    ml_side = "home" if home_probability >= 0.5 else "away"
+    ml_probability = home_probability if ml_side == "home" else 1.0 - home_probability
+    ml_hit = (actual_home > actual_away) if ml_side == "home" else (actual_away > actual_home)
+    forecasts["moneyline"] = {"probability": ml_probability, "hit": bool(ml_hit)}
+
+    # Spread: test the model's favourite against a fixed 3.5-point handicap.
+    spread_line = -3.5 if ml_side == "home" else 3.5
+    if ml_side == "home":
+        spread_probability = sum(1 for value in margins if value + spread_line > 0) / len(margins)
+        spread_hit = actual_home - actual_away + spread_line > 0
+    else:
+        spread_probability = sum(1 for value in margins if value + spread_line < 0) / len(margins)
+        spread_hit = actual_home - actual_away + spread_line < 0
+    forecasts["spread"] = {
+        "probability": spread_probability,
+        "hit": bool(spread_hit),
+        "reference_line": spread_line,
+    }
+
+    # Game total: direction comes from the model-vs-league-mean projection.
+    total_side = "over" if (projection.home_points_mean + projection.away_points_mean) >= league_total else "under"
+    total_line = _nearest_half_point(league_total)
+    if total_side == "over":
+        total_probability = sum(1 for value in totals if value > total_line) / len(totals)
+        total_hit = actual_home + actual_away > total_line
+    else:
+        total_probability = sum(1 for value in totals if value < total_line) / len(totals)
+        total_hit = actual_home + actual_away < total_line
+    forecasts["total"] = {
+        "probability": total_probability,
+        "hit": bool(total_hit),
+        "reference_line": total_line,
+        "side": total_side,
+    }
+
+    # Team totals: each team is compared with the league's contemporaneous
+    # points-per-team prior, with the direction selected before the outcome.
+    team_specs = (
+        ("home_total", home_scores, float(projection.home_points_mean), float(actual_home)),
+        ("away_total", away_scores, float(projection.away_points_mean), float(actual_away)),
+    )
+    for market, values, projected_points, actual_points in team_specs:
+        side = "over" if projected_points >= league_team_points else "under"
+        line = _nearest_half_point(league_team_points)
+        if side == "over":
+            probability = sum(1 for value in values if value > line) / len(values)
+            hit = actual_points > line
+        else:
+            probability = sum(1 for value in values if value < line) / len(values)
+            hit = actual_points < line
+        forecasts[market] = {
+            "probability": probability,
+            "hit": bool(hit),
+            "reference_line": line,
+            "side": side,
+        }
+    return forecasts
+
+
+def _summarise_market_backtest(rows: list[dict]) -> dict:
+    """Summarise one market's out-of-sample probability calibration."""
+    count = len(rows)
+    if not count:
+        return {"games": 0, "accuracy": None, "brier_score": None, "brier_beats_baseline": False}
+    probabilities = [min(1.0, max(0.0, float(row["probability"]))) for row in rows]
+    outcomes = [1.0 if row["hit"] else 0.0 for row in rows]
+    base_rate = sum(outcomes) / count
+    brier = sum((p - outcome) ** 2 for p, outcome in zip(probabilities, outcomes)) / count
+    baseline_brier = sum((base_rate - outcome) ** 2 for outcome in outcomes) / count
+    thresholds = []
+    for threshold in BACKTEST_THRESHOLDS:
+        picked = [(p, hit) for p, hit in zip(probabilities, outcomes) if p >= threshold]
+        hits = sum(1 for _, hit in picked if hit)
+        n = len(picked)
+        thresholds.append({
+            "model_probability_at_least": threshold,
+            "games": n,
+            "hit_rate": hits / n if n else None,
+            "hit_rate_95_lower_bound": _wilson_lower_bound(hits, n),
+            "mean_predicted_probability": sum(p for p, _ in picked) / n if n else None,
+        })
+    buckets = []
+    for low, high in zip(BACKTEST_BUCKET_EDGES[:-1], BACKTEST_BUCKET_EDGES[1:]):
+        picked = [(p, hit) for p, hit in zip(probabilities, outcomes) if low <= p < high]
+        hits = sum(1 for _, hit in picked if hit)
+        n = len(picked)
+        buckets.append({
+            "range": f"{low:.2f}-{min(high, 1.0):.2f}",
+            "games": n,
+            "mean_predicted_probability": sum(p for p, _ in picked) / n if n else None,
+            "hit_rate": hits / n if n else None,
+        })
+    return {
+        "games": count,
+        "accuracy": sum(outcomes) / count,
+        "favourite_accuracy": sum(outcomes) / count,
+        "base_rate": base_rate,
+        "brier_score": brier,
+        "brier_score_baseline": baseline_brier,
+        "brier_beats_baseline": brier < baseline_brier,
+        "by_threshold": thresholds,
+        "calibration_buckets": buckets,
+    }
+
+
 def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int,
                   minimum_history: int, max_games: int, competition_filter: str,
                   time_budget_seconds: float, only_eligible_leagues: bool = True) -> dict:
@@ -2696,6 +2844,8 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
     )
     rows: list[dict] = []
     per_competition: dict[str, list[dict]] = {}
+    market_rows: dict[str, list[dict]] = {market: [] for market in MARKET_BACKTEST_TYPES}
+    market_rows_by_competition: dict[str, dict[str, list[dict]]] = {}
     skipped: dict[str, int] = {}
     timed_out = False
     # Newest first: if the time budget runs out, the oldest games are the ones dropped.
@@ -2754,12 +2904,51 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
             "actual_margin": actual_home - actual_away,
         }
         rows.append(row)
-        per_competition.setdefault(str(comp), []).append(row)
+        competition_name = str(comp)
+        per_competition.setdefault(competition_name, []).append(row)
+        try:
+            forecasts = _market_backtest_forecasts(
+                simulation, projection, priors, actual_home, actual_away
+            )
+            comp_market_rows = market_rows_by_competition.setdefault(
+                competition_name, {market: [] for market in MARKET_BACKTEST_TYPES}
+            )
+            for market, forecast in forecasts.items():
+                forecast_row = {
+                    "probability": float(forecast["probability"]),
+                    "hit": bool(forecast["hit"]),
+                    "event_id": event_id,
+                }
+                market_rows[market].append(forecast_row)
+                comp_market_rows[market].append(forecast_row)
+        except (ValueError, TypeError, AttributeError, ZeroDivisionError):
+            skipped["market_distribution_forecast_error"] = (
+                skipped.get("market_distribution_forecast_error", 0) + 1
+            )
 
     summary = _summarise_backtest(rows)
+    market_backtests = {
+        market: {
+            "summary": _summarise_market_backtest(market_rows[market]),
+            "by_competition": {
+                name: _summarise_market_backtest(items.get(market, []))
+                for name, items in sorted(market_rows_by_competition.items())
+                if items.get(market)
+            },
+            "reference_method": (
+                "moneyline_favourite"
+                if market == "moneyline"
+                else "fixed_3_5_point_spread_vs_favourite"
+                if market == "spread"
+                else "model_direction_vs_rolling_league_mean_reference_line"
+            ),
+        }
+        for market in MARKET_BACKTEST_TYPES
+    }
     return {
         "status": "WALK_FORWARD_BACKTEST",
         "summary": summary,
+        "market_backtests": market_backtests,
         "by_competition": {name: _summarise_backtest(items) for name, items in sorted(per_competition.items())},
         "games_considered": len(candidates),
         "candidate_games_with_complete_scores": candidate_games_with_complete_scores,
