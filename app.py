@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from bisect import bisect_left
 import json
 import math
 import os
@@ -2283,6 +2284,10 @@ async def recommend_parlay(request: Request):
 
 BACKTEST_THRESHOLDS = (0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
 BACKTEST_BUCKET_EDGES = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 1.01)
+# The free Render instance is CPU-constrained. The previous 85-second cap
+# returned only ~75 of 600 candidate games, preventing the intended sample
+# size even when local history was present. Allow a bounded full OOS pass.
+BACKTEST_TIME_BUDGET_SECONDS = 360.0
 CALIBRATION_MIN_EVALUATED_GAMES = 100
 CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES = 50
 CALIBRATION_MIN_COMPETITION_GAMES = 60
@@ -2715,12 +2720,14 @@ def _prepare_backtest_history_contexts(
                 continue
             available_rows.append((available_at, item))
         available_rows.sort(key=lambda item: item[0])
+        available_times = [available_at for available_at, _item in available_rows]
         if not available_rows:
             diagnostics["history_context_build_failures"] += 1
             continue
 
         contexts[comp_key] = {
             "history_rows": available_rows,
+            "history_available_times": available_times,
             "team_lookup": team_lookup,
             "competition": scope_competition,
             "season": "rolling-800d",
@@ -2737,10 +2744,13 @@ def _backtest_history_scope_from_context(
     """Get an 800-day, 24-hour-lagged slice from a prebuilt league history."""
     as_of = start_time - timedelta(seconds=1)
     lookback_available_from = start_time - timedelta(days=HISTORY_LOOKBACK_DAYS) + timedelta(hours=24)
-    history = [
-        item for available_at, item in context["history_rows"]
-        if lookback_available_from <= available_at < as_of
-    ]
+    # The history index is sorted by availability time. Binary search avoids
+    # rescanning every historical row for every candidate fixture.
+    available_rows = context["history_rows"]
+    available_times = context["history_available_times"]
+    left = bisect_left(available_times, lookback_available_from)
+    right = bisect_left(available_times, as_of)
+    history = [item for _available_at, item in available_rows[left:right]]
     if not history:
         raise ValueError("no_eligible_team_box_scores_before_fixture")
 
@@ -3103,12 +3113,14 @@ def _run_backtest(all_games: list[dict], all_stats: list[dict], simulations: int
         "games_evaluated": len(rows),
         "skipped": skipped,
         "timed_out": timed_out,
+        "elapsed_seconds": round(_time.monotonic() - started, 2),
         "history_context_diagnostics": history_context_diagnostics,
         "excluded_competitions": excluded_competitions,
         "settings": {
             "simulations": simulations, "minimum_history_games": minimum_history,
             "only_eligible_leagues": only_eligible_leagues,
             "max_games": max_games, "competition": competition_filter or None,
+            "time_budget_seconds": time_budget_seconds,
             "settlement": "includes_overtime",
         },
         "notes": [
@@ -3147,7 +3159,7 @@ async def backtest(request: Request):
         only_eligible = bool(payload.get("only_eligible_leagues", True))
         result = await run_in_threadpool(
             _run_backtest, all_games, all_stats, simulations, minimum_history,
-            max_games, competition, 85.0, only_eligible,
+            max_games, competition, BACKTEST_TIME_BUDGET_SECONDS, only_eligible,
         )
         result["local_games_count"] = len(all_games)
         result["local_team_stats_count"] = len(all_stats)
