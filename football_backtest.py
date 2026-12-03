@@ -164,7 +164,7 @@ def run_football_backtest(
         }
 
         actual_over = int(home_goals + away_goals > 2.5)
-        over_probability = float(model["expected_total_goals"] and sum(
+        over_probability = float(sum(
             probability
             for hg, score_row in enumerate(model["score_matrix"])
             for ag, probability in enumerate(score_row)
