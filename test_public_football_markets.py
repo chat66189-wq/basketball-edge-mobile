@@ -75,6 +75,15 @@ class FootballMarketTests(unittest.TestCase):
         self.assertTrue(corners["automatic_pick_eligible"])
         self.assertEqual(corners["status"], "modelled")
         self.assertFalse(offsides["automatic_pick_eligible"])
+        for market_id in {
+            "team_total", "correct_score", "clean_sheet", "win_to_nil",
+            "odd_even", "three_way_handicap", "first_half", "second_half",
+            "team_corners", "corners_first_half", "corners_second_half",
+            "yellow_cards", "red_cards", "fouls", "shots", "shots_on_target",
+        }:
+            item = next(item for item in football if item["market_id"] == market_id)
+            self.assertEqual(item["status"], "modelled")
+            self.assertTrue(item["automatic_pick_eligible"])
         self.assertFalse(catalog["catalog_is_exhaustive"])
 
 
