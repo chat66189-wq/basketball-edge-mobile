@@ -1323,7 +1323,14 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const historyAudit=Object.entries(report.history_coverage_audit||{}).map(([name,item])=>
     '<tr><td>'+safe(name)+'</td><td>'+Number(item.complete_games||0)+'</td><td>'+Number(item.teams_with_minimum_history||0)+'/'+Number(item.teams_total||0)+'</td><td>'+Number(item.max_games_for_one_team||0)+'</td><td>'+Number(item.estimated_games_to_import||0)+'</td></tr>'
    ).join('');
+   const marketRows=Object.entries(report.market_backtests||{}).map(([market,item])=>{
+    const m=item.summary||{},audit=gate.market_audit?.[market]||{};
+    return '<tr><td>'+safe(market)+'</td><td>'+Number(m.games||0)+'</td><td>'+pctValue(m.mean_predicted_probability)+'</td><td>'+pctValue(m.hit_rate)+'</td><td>'+pctValue(m.high_confidence_95pct_lower_bound)+'</td><td>'+(m.brier_beats_baseline?'Sí':'No')+'</td><td>'+(audit.ready?'Aprobado':'Bloqueado')+'</td></tr>';
+   }).join('');
    const skipped=Object.entries(report.skipped||{}).map(([name,count])=>safe(name)+': '+Number(count)).join(' · ');
+   const skippedByLeague=Object.entries(report.skipped_by_competition||{}).map(([league,reasons])=>
+    '<tr><td>'+safe(league)+'</td><td>'+Object.entries(reasons||{}).map(([reason,count])=>safe(reason)+': '+Number(count)).join(' · ')+'</td></tr>'
+   ).join('');
    const contextDiag=report.history_context_diagnostics||{};
    const brierText=Number(g.evaluated_games||0)>0?(g.brier_beats_baseline?'Sí':'No'):'No calculable: 0 partidos';
    const diagnostics='<details open><summary>Diagnóstico del historial utilizado</summary>'+
@@ -1332,6 +1339,8 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     '<p>Partidos completos con resultado y box score: '+Number(report.candidate_games_with_complete_scores||0)+' · Después del filtro de ligas: '+Number(report.candidate_games_after_league_filter||0)+' · Considerados: '+Number(report.games_considered||0)+' · Evaluados: '+Number(report.games_evaluated||0)+'</p>'+
     '<p>Competiciones con historial elegible: '+(report.history_modelable_competitions||[]).map(safe).join(', ')+'</p>'+
     (skipped?'<p>Descartes durante el backtest: '+skipped+'</p>':'')+
+    (skippedByLeague?'<details><summary>Descartes por competición</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Competición</th><th>Motivos</th></tr></thead><tbody>'+skippedByLeague+'</tbody></table></details>':'')+
+    (marketRows?'<details open><summary>Validación independiente por mercado</summary><p>Estas pruebas usan líneas de referencia derivadas de la distribución simulada antes de conocer el resultado; no hay cuotas históricas de casas en el historial local.</p><table style="width:100%;border-collapse:collapse"><thead><tr><th>Mercado</th><th>Eval.</th><th>Prob. media</th><th>Acierto</th><th>Límite 95%</th><th>Brier vs 50%</th><th>Estado</th></tr></thead><tbody>'+marketRows+'</tbody></table></details>':'')+
     (calibrationSyncSummary?'<p><strong>Actualización automática:</strong> '+safe(calibrationSyncSummary)+'</p>':'')+
     (historyAudit?'<table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Juegos completos</th><th>Equipos con 12+</th><th>Máximo por equipo</th><th>Juegos estimados faltantes</th></tr></thead><tbody>'+historyAudit+'</tbody></table>':'<p>No se pudo formar una auditoría por competición; revisá si el CSV/importación contiene fecha, estado final, nombres de equipos y estadísticas completas.</p>')+
     (report.excluded_competitions?.length?'<p>Ligas descartadas por cobertura: '+report.excluded_competitions.map(safe).join(', ')+'</p>':'')+
