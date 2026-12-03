@@ -425,6 +425,35 @@ def fit_count_model(
         "model_validation_status": "EXPLORATORY_NOT_VALIDATED",
     }
 
+
+def _score_model_from_count_model(model):
+    matrix = model.get("count_matrix")
+    if not isinstance(matrix, list) or not matrix:
+        raise ValueError("count_matrix_required")
+    total_mass = sum(float(value) for row in matrix if isinstance(row, list) for value in row)
+    if not math.isfinite(total_mass) or total_mass <= 0:
+        raise ValueError("invalid_count_matrix")
+    normalized = [[float(value) / total_mass for value in row] for row in matrix]
+    home = draw = away = btts = 0.0
+    for home_count, row in enumerate(normalized):
+        for away_count, probability in enumerate(row):
+            if home_count > away_count:
+                home += probability
+            elif home_count == away_count:
+                draw += probability
+            else:
+                away += probability
+            if home_count > 0 and away_count > 0:
+                btts += probability
+    return {
+        "score_matrix": normalized,
+        "probabilities": {
+            "home": home, "draw": draw, "away": away,
+            "btts_yes": btts, "btts_no": 1.0 - btts,
+        },
+    }
+
+
 def market_probability(
     model: Mapping[str, Any],
     market: str,
@@ -439,6 +468,16 @@ def market_probability(
     """
     market = str(market).strip().lower()
     selection = str(selection).strip().lower()
+
+    for prefix in ("first_half_", "second_half_"):
+        if market.startswith(prefix):
+            return market_probability(
+                _score_model_from_count_model(model),
+                market[len(prefix):],
+                selection,
+                line,
+                market_context,
+            )
 
     if market in {"count_total", "count_team_home", "count_team_away"}:
         count_matrix = model.get("count_matrix")
@@ -614,6 +653,15 @@ def market_settlement_probabilities(
     """Return unconditional win/push/loss and conditional decisive-win chance."""
     market = str(market).strip().lower()
     selection = str(selection).strip().lower()
+    if market.startswith(("first_half_", "second_half_")):
+        prefix = "first_half_" if market.startswith("first_half_") else "second_half_"
+        return market_settlement_probabilities(
+            _score_model_from_count_model(model),
+            market[len(prefix):],
+            selection,
+            line,
+            market_context,
+        )
     if market in {"count_total", "count_team_home", "count_team_away"}:
         win = market_probability(model, market, selection, line, market_context)
         push = 0.0
