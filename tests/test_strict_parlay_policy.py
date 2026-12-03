@@ -68,8 +68,26 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("if(label.startsWith('nbagleague'))return 'nbagleague'", HTML)
 
     def test_service_worker_refreshes_navigation_and_invalidates_prior_cache(self):
-        self.assertIn("basketball-edge-v43-nbl-filter-near-miss", SERVICE_WORKER)
+        self.assertIn("basketball-edge-v44-calibration-gated-x3", SERVICE_WORKER)
         self.assertIn("event.request.mode==='navigate'", SERVICE_WORKER)
+
+    def test_automatic_parlay_requires_current_walk_forward_calibration(self):
+        self.assertIn("CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES = 50", APP)
+        self.assertIn("CALIBRATION_REQUIRED_LOWER_BOUND = 0.70", APP)
+        self.assertIn("calibration_record = CALIBRATION_REPORT_CACHE.get(calibration_id)", APP)
+        self.assertIn("_history_fingerprint(all_games, all_stats)", APP)
+        self.assertIn("market_type_not_validated_by_backtest", HTML)
+
+    def test_automatic_parlay_is_exactly_three_legs_and_moneyline_only(self):
+        self.assertIn("required_legs=3", APP)
+        self.assertIn('candidate.get("market") == "moneyline"', APP)
+        self.assertIn("X3 exacta", HTML)
+        self.assertIn('"required_parlay_legs": 3', APP)
+
+    def test_one_tap_runs_backtest_before_odds_lookup(self):
+        self.assertIn("requestCalibration(games,teamStats)", HTML)
+        self.assertLess(HTML.index("let calibration=await requestCalibration(games,teamStats)"), HTML.index("let data=await requestRecommendation(games,teamStats,calibration.calibration_id)"))
+        self.assertIn("simulations:500", HTML)
 
 
 if __name__ == "__main__":

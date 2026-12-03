@@ -21,8 +21,12 @@ def _parlay_rank(hit_probability: float, combined_odds: float,
     return (hit_probability, -relative_distance, -leg_count)
 
 
-def best_automatic_parlay(source: list[dict], target_odds: float) -> tuple[dict | None, dict]:
+def best_automatic_parlay(source: list[dict], target_odds: float,
+                          required_legs: int | None = None) -> tuple[dict | None, dict]:
     """Search strict picks while preserving multiple market alternatives per event."""
+    if required_legs is not None and not 1 <= int(required_legs) <= 8:
+        raise ValueError("required_legs_must_be_between_1_and_8")
+    counts_to_search = [int(required_legs)] if required_legs is not None else range(1, 9)
     target_min, target_max = _parlay_odds_band(target_odds)
     target_log = math.log(target_odds)
     minimum_log = math.log(target_min)
@@ -80,6 +84,7 @@ def best_automatic_parlay(source: list[dict], target_odds: float) -> tuple[dict 
         "maximum_alternatives_per_event": 24,
         "log_odds_bucket_step": 0.05,
         "dynamic_programming_log_odds_resolution": 0.0005,
+        "required_legs": int(required_legs) if required_legs is not None else None,
     }
     step = 0.0005
     for bookmaker, events in by_bookmaker.items():
@@ -140,7 +145,7 @@ def best_automatic_parlay(source: list[dict], target_odds: float) -> tuple[dict 
                         ):
                             dp[count + 1][bucket] = next_state
 
-        for count in range(1, 9):
+        for count in counts_to_search:
             for log_probability, log_odds, legs in dp[count].values():
                 if not minimum_log <= log_odds <= maximum_log:
                     continue

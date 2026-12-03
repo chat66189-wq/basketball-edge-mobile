@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 import random
@@ -1780,6 +1782,18 @@ async def recommend_parlay(request: Request):
         if len(all_games) > 20000 or len(all_stats) > 40000:
             raise ValueError("too_many_local_rows")
 
+        calibration_id = str(payload.get("calibration_id") or "").strip()
+        calibration_record = CALIBRATION_REPORT_CACHE.get(calibration_id)
+        if not calibration_record:
+            raise HTTPException(status_code=428, detail="Primero ejecutá la validación walk-forward automática; no se consultarán cuotas sin un informe vigente.")
+        if not calibration_record["gate"].get("ready"):
+            raise HTTPException(status_code=412, detail="El modelo todavía no supera los controles de calibración. No se consultaron cuotas ni se generaron picks.")
+        if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
+            raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de buscar picks.")
+        eligible_competition_keys = {
+            _normalise_competition(label)
+            for label in calibration_record["gate"].get("eligible_competitions", [])
+        }
         imported_competition_labels = sorted({
             str(g.get("competition") or "").strip()
             for g in all_games
@@ -1788,6 +1802,15 @@ async def recommend_parlay(request: Request):
         modelable_competition_labels, competition_history_audit = _modelable_competition_labels(
             all_games, all_stats, minimum_history, start_time
         )
+        all_modelable_competition_labels = list(modelable_competition_labels)
+        uncalibrated_modelable_competitions = [
+            label for label in all_modelable_competition_labels
+            if _normalise_competition(label) not in eligible_competition_keys
+        ]
+        modelable_competition_labels = [
+            label for label in all_modelable_competition_labels
+            if _normalise_competition(label) in eligible_competition_keys
+        ]
         imported_competitions = {
             _normalise_competition(label) for label in modelable_competition_labels
         }
@@ -1877,7 +1900,15 @@ async def recommend_parlay(request: Request):
                         })
                 else:
                     analysed += 1
-                    all_candidates.extend(candidates)
+                    unvalidated_market_count = sum(1 for candidate in candidates if candidate.get("market") != "moneyline")
+                    if unvalidated_market_count:
+                        filter_diagnostics["market_type_not_validated_by_backtest"] = (
+                            filter_diagnostics.get("market_type_not_validated_by_backtest", 0)
+                            + unvalidated_market_count
+                        )
+                    all_candidates.extend(
+                        candidate for candidate in candidates if candidate.get("market") == "moneyline"
+                    )
             except ValueError as exc:
                 detail = str(exc)
                 key = detail.split(":")[0]
@@ -1917,7 +1948,7 @@ async def recommend_parlay(request: Request):
             )[:12]
 
         strict_best_parlay, parlay_search_diagnostics = best_automatic_parlay(
-            strict_candidates, target_odds
+            strict_candidates, target_odds, required_legs=3
         )
         best_effort_fallback_attempted = bool(best_effort_requested and strict_best_parlay is None)
         active_candidates = all_candidates if best_effort_fallback_attempted else strict_candidates
@@ -2031,6 +2062,9 @@ async def recommend_parlay(request: Request):
             "local_games_count": len(all_games),
             "local_team_stats_count": len(all_stats),
             "modelable_competitions": modelable_competition_labels,
+            "uncalibrated_modelable_competitions": uncalibrated_modelable_competitions,
+            "calibration_gate": calibration_record["gate"],
+            "calibration_id": calibration_id,
             "competition_history_audit": competition_history_audit,
             "filter_diagnostics": filter_diagnostics,
             "near_miss_markets": sorted(
@@ -2089,6 +2123,8 @@ async def recommend_parlay(request: Request):
                 "maximum_model_market_gap_pp": MAX_MODEL_MARKET_GAP * 100.0,
                 "minimum_automatic_bookmaker_consensus": MIN_AUTOMATIC_BOOKMAKER_CONSENSUS,
                 "minimum_joint_parlay_probability": MIN_PARLAY_JOINT_PROBABILITY,
+                "required_parlay_legs": 3,
+                "validated_market_types": ["moneyline"],
                 "base_uncertainty_haircut_pp": PROBABILITY_UNCERTAINTY_HAIRCUT * 100.0,
                 "maximum_dynamic_uncertainty_adjustment_pp": MAX_DYNAMIC_UNCERTAINTY_ADJUSTMENT * 100.0,
                 "maximum_market_dispersion_pp": MAX_MARKET_DISPERSION * 100.0,
@@ -2119,6 +2155,8 @@ async def recommend_parlay(request: Request):
             "market_catalogue_audit": feed.get("market_catalogue_audit") if provider_name == "OddsPapi" else None,
             "odds_data_audit": feed.get("odds_data_audit") if provider_name == "OddsPapi" else None,
         }
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
@@ -2142,6 +2180,130 @@ async def recommend_parlay(request: Request):
 
 BACKTEST_THRESHOLDS = (0.55, 0.60, 0.65, 0.70, 0.75, 0.80)
 BACKTEST_BUCKET_EDGES = (0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 1.01)
+CALIBRATION_MIN_EVALUATED_GAMES = 100
+CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES = 50
+CALIBRATION_MIN_COMPETITION_GAMES = 60
+CALIBRATION_REQUIRED_LOWER_BOUND = 0.70
+CALIBRATION_REPORT_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _history_fingerprint(all_games: list[dict], all_stats: list[dict]) -> str:
+    """Bind a walk-forward report to the exact local history used to generate it."""
+    game_rows = sorted((
+        str(row.get("event_id") or ""), str(row.get("competition") or ""),
+        str(row.get("season") or ""), str(row.get("event_time") or ""),
+        str(row.get("home_team") or ""), str(row.get("away_team") or ""),
+        str(row.get("status") or "").lower(),
+    ) for row in all_games if isinstance(row, dict))
+    stat_rows = sorted((
+        str(row.get("event_id") or ""), str(row.get("team") or ""),
+        str(row.get("points") or ""), str(row.get("possessions") or ""),
+    ) for row in all_stats if isinstance(row, dict))
+    encoded = json.dumps([game_rows, stat_rows], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _backtest_threshold(summary: dict, threshold: float = 0.70) -> dict:
+    for row in summary.get("by_threshold", []) or []:
+        try:
+            if abs(float(row.get("model_probability_at_least")) - threshold) < 1e-9:
+                return row
+        except (TypeError, ValueError):
+            continue
+    return {}
+
+
+def _assess_calibration_gate(result: dict) -> dict:
+    """Require complete, high-volume OOS evidence before automatic moneyline picks."""
+    summary = result.get("summary") or {}
+    global_high = _backtest_threshold(summary, 0.70)
+    global_n = int(summary.get("games") or 0)
+    high_n = int(global_high.get("games") or 0)
+    high_lower = global_high.get("hit_rate_95_lower_bound")
+    try:
+        high_lower = float(high_lower) if high_lower is not None else None
+    except (TypeError, ValueError):
+        high_lower = None
+    reasons = []
+    if result.get("timed_out"):
+        reasons.append("backtest_incompleto_por_tiempo")
+    if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+        reasons.append("menos_de_100_partidos_fuera_de_muestra")
+    if float(summary.get("favourite_accuracy") or 0.0) < 0.60:
+        reasons.append("acierto_global_del_favorito_inferior_al_60pct")
+    if not summary.get("brier_beats_baseline", False):
+        reasons.append("brier_no_supera_la_referencia")
+    if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+        reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+    if high_lower is None or high_lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+        reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+
+    qualified = []
+    league_audit = {}
+    for competition, comp_summary in (result.get("by_competition") or {}).items():
+        high = _backtest_threshold(comp_summary, 0.70)
+        n = int(comp_summary.get("games") or 0)
+        n_high = int(high.get("games") or 0)
+        lower = high.get("hit_rate_95_lower_bound")
+        try:
+            lower = float(lower) if lower is not None else None
+        except (TypeError, ValueError):
+            lower = None
+        reasons_for_comp = []
+        if n < CALIBRATION_MIN_COMPETITION_GAMES:
+            reasons_for_comp.append("muestra_total_insuficiente")
+        if float(comp_summary.get("favourite_accuracy") or 0.0) < 0.60:
+            reasons_for_comp.append("acierto_global_menor_al_60pct")
+        if not comp_summary.get("brier_beats_baseline", False):
+            reasons_for_comp.append("brier_no_supera_referencia")
+        if n_high < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+            reasons_for_comp.append("menos_de_50_pronosticos_del_70pct")
+        if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+            reasons_for_comp.append("limite_inferior_95pct_menor_al_70pct")
+        league_audit[competition] = {
+            "games": n,
+            "favourite_accuracy": comp_summary.get("favourite_accuracy"),
+            "brier_beats_baseline": bool(comp_summary.get("brier_beats_baseline", False)),
+            "high_confidence_games": n_high,
+            "high_confidence_hit_rate": high.get("hit_rate"),
+            "high_confidence_95pct_lower_bound": lower,
+            "eligible": not reasons_for_comp,
+            "reasons": reasons_for_comp,
+        }
+        if not reasons_for_comp:
+            qualified.append(competition)
+    if not qualified:
+        reasons.append("ninguna_competicion_supera_la_validacion_individual")
+    ready = not reasons and bool(qualified)
+    return {
+        "ready": ready,
+        "validation_status": "CALIBRATION_GATE_PASSED" if ready else "CALIBRATION_GATE_BLOCKED",
+        "eligible_competitions": sorted(qualified),
+        "global": {
+            "evaluated_games": global_n,
+            "favourite_accuracy": summary.get("favourite_accuracy"),
+            "brier_beats_baseline": bool(summary.get("brier_beats_baseline", False)),
+            "high_confidence_games": high_n,
+            "high_confidence_hit_rate": global_high.get("hit_rate"),
+            "high_confidence_95pct_lower_bound": high_lower,
+            "backtest_timed_out": bool(result.get("timed_out")),
+        },
+        "competition_audit": league_audit,
+        "requirements": {
+            "minimum_evaluated_games": CALIBRATION_MIN_EVALUATED_GAMES,
+            "minimum_high_confidence_games": CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES,
+            "minimum_high_confidence_95pct_lower_bound": CALIBRATION_REQUIRED_LOWER_BOUND,
+            "minimum_competition_games": CALIBRATION_MIN_COMPETITION_GAMES,
+            "minimum_favourite_accuracy": 0.60,
+            "brier_must_beat_baseline": True,
+            "backtest_must_be_complete": True,
+        },
+        "reasons": reasons,
+        "permitted_market_types": ["moneyline"] if ready else [],
+        "note": "El backtest disponible solo valida ganador del partido. Hándicap y totales permanecen bloqueados hasta tener validaciones walk-forward específicas para esos mercados.",
+    }
+
+
 
 
 def _wilson_lower_bound(hits: int, n: int, z: float = 1.96) -> float | None:
@@ -2367,9 +2529,9 @@ async def backtest(request: Request):
             raise ValueError("local_games_and_team_stats_must_be_arrays")
         if len(all_games) > 20000 or len(all_stats) > 40000:
             raise ValueError("too_many_local_rows")
-        simulations = int(payload.get("simulations", 2000))
-        if not 1000 <= simulations <= 10000:
-            raise ValueError("simulations_must_be_between_1000_and_10000")
+        simulations = int(payload.get("simulations", 1000))
+        if not 500 <= simulations <= 10000:
+            raise ValueError("simulations_must_be_between_500_and_10000")
         minimum_history = int(payload.get("minimum_history_games", MIN_HISTORICAL_GAMES))
         if not 8 <= minimum_history <= 30:
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
@@ -2384,6 +2546,16 @@ async def backtest(request: Request):
         )
         result["local_games_count"] = len(all_games)
         result["local_team_stats_count"] = len(all_stats)
+        gate = _assess_calibration_gate(result)
+        calibration_id = f"{random.getrandbits(128):032x}"
+        CALIBRATION_REPORT_CACHE[calibration_id] = {
+            "gate": gate,
+            "history_fingerprint": _history_fingerprint(all_games, all_stats),
+        }
+        while len(CALIBRATION_REPORT_CACHE) > 8:
+            CALIBRATION_REPORT_CACHE.pop(next(iter(CALIBRATION_REPORT_CACHE)))
+        result["calibration_gate"] = gate
+        result["calibration_id"] = calibration_id
         return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

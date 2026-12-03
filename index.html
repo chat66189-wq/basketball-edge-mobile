@@ -1161,18 +1161,55 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   let games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
   let teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
   if(!games.length||!teamStats.length)throw new Error('Primero necesitás al menos algo de historial y estadísticas locales. La búsqueda automática intentará ampliar las ligas compatibles con ESPN público; las ligas sin cobertura requieren CSV u otra fuente.');
-  const requestRecommendation=async(historyGames,historyStats)=>{
+  const requestRecommendation=async(historyGames,historyStats,calibrationId)=>{
    const response=await fetch(base+'/api/parlay/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     window_start:new Date(start).toISOString(),window_end:new Date(end).toISOString(),target_odds:target,
-    simulations:25000,minimum_history_games:12,best_effort:false,
+    simulations:25000,minimum_history_games:12,best_effort:false,calibration_id:calibrationId,
     games:historyGames,team_stats:historyStats
    })});
    let result;try{result=await response.json();}catch(_){throw new Error('El servidor devolvió una respuesta no válida.');}
    if(!response.ok)throw new Error(result.detail||('HTTP '+response.status));
    return result;
   };
-  parlayMessage.textContent='Consultando cuotas y verificando coincidencias con el historial de '+games.length+' partidos y '+teamStats.length+' registros de equipo…';
-  let data=await requestRecommendation(games,teamStats);
+  const requestCalibration=async(historyGames,historyStats)=>{
+   parlayMessage.textContent='Validando el modelo con partidos históricos fuera de muestra antes de consultar cuotas…';
+   const response=await fetch(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    games:historyGames,team_stats:historyStats,simulations:500,minimum_history_games:12,max_games:250,only_eligible_leagues:true
+   })});
+   let result;try{result=await response.json();}catch(_){throw new Error('El servidor devolvió un informe de validación no válido.');}
+   if(!response.ok)throw new Error(result.detail||('HTTP '+response.status));
+   return result;
+  };
+  const calibrationReasonLabels={
+   backtest_incompleto_por_tiempo:'el backtest se cortó por tiempo',
+   menos_de_100_partidos_fuera_de_muestra:'hay menos de 100 partidos evaluados',
+   acierto_global_del_favorito_inferior_al_60pct:'el acierto global del favorito es menor al 60%',
+   brier_no_supera_la_referencia:'el Brier no supera la referencia simple',
+   menos_de_50_pronosticos_fuera_de_muestra_del_70pct:'hay menos de 50 pronósticos históricos del 70% o más',
+   limite_inferior_95pct_del_grupo_70pct_menor_al_70pct:'el límite inferior de confianza del grupo 70% es menor al 70%',
+   ninguna_competicion_supera_la_validacion_individual:'ninguna competición superó la validación por separado'
+  };
+  const showCalibrationBlock=report=>{
+   const gate=report.calibration_gate||{};
+   const g=gate.global||{};
+   const pctValue=v=>v==null?'—':(Number(v)*100).toFixed(1)+'%';
+   const reasons=(gate.reasons||[]).map(reason=>'<li>'+safe(calibrationReasonLabels[reason]||reason)+'</li>').join('');
+   const leagues=Object.entries(gate.competition_audit||{}).map(([name,item])=>
+    '<tr><td>'+safe(name)+'</td><td>'+Number(item.games||0)+'</td><td>'+Number(item.high_confidence_games||0)+'</td><td>'+pctValue(item.high_confidence_hit_rate)+'</td><td>'+pctValue(item.high_confidence_95pct_lower_bound)+'</td><td>'+(item.eligible?'Aprobada':'Bloqueada')+'</td></tr>'
+   ).join('');
+   parlayResult.innerHTML='<div class="panel"><h3>Control de calibración del modelo</h3><p><strong>Estado:</strong> '+safe(gate.validation_status||'Sin validar')+'</p>'+
+    '<p>Partidos fuera de muestra: '+Number(g.evaluated_games||0)+' · Acierto del favorito: '+pctValue(g.favourite_accuracy)+' · Pronósticos ≥70%: '+Number(g.high_confidence_games||0)+' · Acierto del grupo: '+pctValue(g.high_confidence_hit_rate)+' · Límite inferior 95%: '+pctValue(g.high_confidence_95pct_lower_bound)+'</p>'+
+    '<p>Brier mejor que la referencia: '+(g.brier_beats_baseline?'Sí':'No')+' · Backtest completo: '+(g.backtest_timed_out?'No':'Sí')+'</p>'+
+    (reasons?'<p><strong>Motivos por los que no se habilitan picks:</strong></p><ul>'+reasons+'</ul>':'')+
+    (leagues?'<details><summary>Validación por competición</summary><table style="width:100%;border-collapse:collapse"><thead><tr><th>Liga</th><th>Eval.</th><th>≥70%</th><th>Acierto</th><th>Límite 95%</th><th>Estado</th></tr></thead><tbody>'+leagues+'</tbody></table></details>':'')+
+    '<p class="notice">No se consultaron cuotas de OddsPapi y no se generó ninguna combinada. El botón solo avanzará cuando la validación demuestre una probabilidad conservadora defendible.</p></div>';
+   lastRecommendation=null;
+   parlayMessage.textContent='Validación terminada. No se consultaron cuotas: el modelo todavía no demuestra un 70% real.';
+  };
+  let calibration=await requestCalibration(games,teamStats);
+  if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
+  parlayMessage.textContent='Validación aprobada. Consultando cuotas solo para competiciones calibradas…';
+  let data=await requestRecommendation(games,teamStats,calibration.calibration_id);
   let autoHistorySummary='';
   const modelableKeysForTopUp=new Set((data.modelable_competitions||[]).map(autoCompetitionKey));
   const fixtureLabelsForTopUp=Array.isArray(data.fixture_competitions_in_window)?data.fixture_competitions_in_window:[];
@@ -1190,16 +1227,18 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
      games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
      teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
      parlayMessage.textContent=autoHistorySummary+' Volviendo a consultar cuotas y analizar los equipos…';
-     data=await requestRecommendation(games,teamStats);
+     calibration=await requestCalibration(games,teamStats);
+     if(!calibration.calibration_gate?.ready){showCalibrationBlock(calibration);return;}
+     data=await requestRecommendation(games,teamStats,calibration.calibration_id);
     }
    }catch(historyError){
     autoHistorySummary='No se pudo completar el historial automáticamente: '+historyError.message;
    }
   }
   lastRecommendation=data;
-  const stats='<p>Calendario global de OddsPapi en la ventana (todos los torneos): '+data.matches_in_window+' · Partidos compatibles con el historial: '+Number(data.matches_matching_imported_competitions||0)+' · Partidos con cuotas consultadas: '+Number(data.matches_with_odds_loaded||0)+' · Analizados: '+data.matches_analysed+' · Picks estrictos: '+data.eligible_market_selections+' · Candidatos alternativos: '+Number(data.relaxed_candidate_count||0)+'</p><p><strong>Probabilidad exigida:</strong> mínimo '+pct(data.active_minimum_estimated_leg_probability??data.minimum_estimated_leg_probability)+' en CADA pick individual de la combinada; el conjunto no necesita 70%. Mínimo de probabilidad conjunta estimada: '+pct(data.risk_controls?.minimum_joint_probability??0.30)+'.</p><p><strong>Otros filtros:</strong> '+Number(data.minimum_history_games||12)+' partidos históricos por equipo · cuotas recientes y consenso de al menos 2 casas.'+(data.best_effort?.fallback_attempted?' <strong>Mejor esfuerzo:</strong> modelo ≥60%, mercado ≥55%, brecha ≤15 pp, EV ≥-8%.':'')+'</p>';
+  const stats='<p>Calendario global de OddsPapi en la ventana (todos los torneos): '+data.matches_in_window+' · Partidos compatibles con el historial: '+Number(data.matches_matching_imported_competitions||0)+' (solo ligas con calibración aprobada) · Partidos con cuotas consultadas: '+Number(data.matches_with_odds_loaded||0)+' · Analizados: '+data.matches_analysed+' · Picks estrictos: '+data.eligible_market_selections+'</p><p><strong>Probabilidad exigida:</strong> mínimo '+pct(data.active_minimum_estimated_leg_probability??data.minimum_estimated_leg_probability)+' en CADA pick individual de la combinada; el conjunto no necesita 70%, pero debe superar '+pct(data.risk_controls?.minimum_joint_probability??0.30)+'.</p><p><strong>Combinada:</strong> X3 exacta, tres partidos distintos y solo ganador (único mercado validado por el backtest). <strong>Otros filtros:</strong> '+Number(data.minimum_history_games||12)+' partidos históricos por equipo · cuotas recientes y consenso de al menos 2 casas · una misma casa para las tres selecciones.</p>';
   const quotaAndProvider='<p><strong>Cuota OddsPapi:</strong> '+(data.quota_remaining_before_scan==null?'no disponible':Number(data.quota_remaining_before_scan)+' antes / '+Number(data.quota_remaining_after_scan??data.quota_remaining_before_scan)+' después')+' · llamadas para cuotas: '+Number(data.odds_requests_made||0)+' · método: '+safe(data.odds_scan_method||'no informado')+' · casas consultadas: '+(data.bookmakers_requested||[]).map(safe).join(', ')+'</p>'+(data.provider_warning?'<p class="notice">'+safe(data.provider_warning)+'</p>':'');
-  const filterLabels={market_groups_seen:'grupos de mercados encontrados',no_paired_market_prices:'mercados sin precios emparejados',fewer_than_2_bookmakers:'mercados con menos de 2 casas',bookmaker_groups_1_house:'grupos de mercados con 1 casa',bookmaker_groups_2_houses:'grupos de mercados con 2 casas',bookmaker_groups_3plus_houses:'grupos de mercados con 3 o más casas',market_dispersion_over_4pp:'mercados con dispersión mayor a 4 pp',push_probability_over_0_5pp:'selecciones con probabilidad de devolución alta',model_probability_below_72pct:'probabilidad bruta menor al 72%',no_vig_market_probability_below_60pct:'probabilidad de mercado menor al 60%',model_market_gap_over_12pp:'diferencia modelo-mercado mayor a 12 pp',conservative_probability_below_70pct:'probabilidad conservadora menor al 70%',edge_or_expected_value_not_positive_enough:'ventaja o valor esperado insuficiente',best_effort_model_probability_below_60pct:'probabilidad bruta menor al 60% (mejor esfuerzo)',best_effort_market_probability_below_55pct:'probabilidad de mercado menor al 55% (mejor esfuerzo)',best_effort_model_market_gap_over_15pp:'diferencia modelo-mercado mayor a 15 pp (mejor esfuerzo)',best_effort_conservative_probability_below_58pct:'probabilidad conservadora menor al 58% (mejor esfuerzo)',best_effort_expected_value_below_minus_8pct:'EV inferior a -8% (mejor esfuerzo)',selections_passing_all_filters:'selecciones que pasan filtros estrictos'};
+  const filterLabels={market_type_not_validated_by_backtest:'mercados de hándicap/totales sin validación histórica',market_groups_seen:'grupos de mercados encontrados',no_paired_market_prices:'mercados sin precios emparejados',fewer_than_2_bookmakers:'mercados con menos de 2 casas',bookmaker_groups_1_house:'grupos de mercados con 1 casa',bookmaker_groups_2_houses:'grupos de mercados con 2 casas',bookmaker_groups_3plus_houses:'grupos de mercados con 3 o más casas',market_dispersion_over_4pp:'mercados con dispersión mayor a 4 pp',push_probability_over_0_5pp:'selecciones con probabilidad de devolución alta',model_probability_below_72pct:'probabilidad bruta menor al 72%',no_vig_market_probability_below_60pct:'probabilidad de mercado menor al 60%',model_market_gap_over_12pp:'diferencia modelo-mercado mayor a 12 pp',conservative_probability_below_70pct:'probabilidad conservadora menor al 70%',edge_or_expected_value_not_positive_enough:'ventaja o valor esperado insuficiente',best_effort_model_probability_below_60pct:'probabilidad bruta menor al 60% (mejor esfuerzo)',best_effort_market_probability_below_55pct:'probabilidad de mercado menor al 55% (mejor esfuerzo)',best_effort_model_market_gap_over_15pp:'diferencia modelo-mercado mayor a 15 pp (mejor esfuerzo)',best_effort_conservative_probability_below_58pct:'probabilidad conservadora menor al 58% (mejor esfuerzo)',best_effort_expected_value_below_minus_8pct:'EV inferior a -8% (mejor esfuerzo)',selections_passing_all_filters:'selecciones que pasan filtros estrictos'};
   const filterAudit='<p><strong>Motivos de descarte:</strong> '+(Object.entries(data.filter_diagnostics||{}).map(([k,v])=>safe(filterLabels[k]||k)+': '+Number(v)).join(' · ')||'No se registraron mercados evaluables')+'</p>';
   const nearMissRows=Array.isArray(data.near_miss_markets)?data.near_miss_markets:[];
   const nearMissHtml=nearMissRows.length?'<details class="small"><summary>Mercados más cercanos a los filtros (diagnóstico, NO son picks)</summary>'+
@@ -1212,7 +1251,8 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
   const diagnostic='<details class="small" style="margin:10px 0" open><summary>Diagnóstico de datos y competiciones</summary>'+
    '<p>Filas locales: '+Number(data.local_games_count||0)+' partidos · '+Number(data.local_team_stats_count||0)+' registros de equipo.</p>'+
    '<p>Competiciones importadas: '+(data.imported_competitions||[]).map(safe).join(' / ')+'</p>'+
-   '<p>Competiciones con historial suficiente: '+(data.modelable_competitions||[]).map(safe).join(' / ')+'</p>'+
+   '<p>Competiciones con historial y calibración suficiente: '+(data.modelable_competitions||[]).map(safe).join(' / ')+'</p>'+
+   '<p>Competiciones todavía no calibradas: '+(data.uncalibrated_modelable_competitions||[]).map(safe).join(' / ')+'</p>'+
    '<p>Auditoría por liga: '+Object.entries(data.competition_history_audit||{}).map(([k,v])=>safe(k)+' ('+Number(v.complete_games||0)+' partidos completos; '+Number(v.teams_with_minimum_history||0)+' equipos con muestra suficiente)').join(' / ')+'</p>'+
    '<p>Partidos de la fuente con competición compatible con el historial: '+Number(data.matches_matching_imported_competitions||0)+'</p>'+
    (Array.isArray(data.history_deficit_examples)&&data.history_deficit_examples.length?'<p><strong>Equipos por debajo del mínimo:</strong> '+data.history_deficit_examples.map(item=>safe(item.competition)+': '+safe(item.home_team)+' ('+item.home_history_games+'/'+item.minimum_history_games+') vs '+safe(item.away_team)+' ('+item.away_history_games+'/'+item.minimum_history_games+')').join(' · ')+'</p>':'')+
@@ -1315,12 +1355,14 @@ document.getElementById('run-backtest').addEventListener('click',async()=>{
     if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
     const sm=data.summary||{};
     if(!sm.games){out.innerHTML='<p>No hubo partidos evaluables: ningún partido tenía 8 partidos previos por equipo en ligas con historial suficiente. Importá más historial. '+(Object.entries(data.skipped||{}).map(([k,v])=>safe(k)+' ('+v+')').join(' · '))+'</p>';return;}
+    const gate=data.calibration_gate||{};
     const rows=(sm.by_threshold||[]).map(t=>'<tr><td>≥ '+fmt(t.model_probability_at_least)+'</td><td>'+Number(t.games)+'</td><td>'+fmt(t.mean_predicted_probability)+'</td><td>'+fmt(t.hit_rate)+'</td><td>'+fmt(t.hit_rate_95_lower_bound)+'</td></tr>').join('');
     const comps=Object.entries(data.by_competition||{}).map(([k,v])=>safe(k)+': '+Number(v.games||0)+' partidos, acierto '+fmt(v.favourite_accuracy)).join(' · ');
     out.innerHTML='<p><strong>Resultado del backtest</strong> · '+Number(data.games_evaluated)+' partidos evaluados de '+Number(data.games_considered)+(data.timed_out?' (se cortó por tiempo)':'')+'</p>'+
      '<p>Acierto del favorito del modelo: <strong>'+fmt(sm.favourite_accuracy)+'</strong> · Brier '+Number(sm.brier_score).toFixed(3)+' vs '+Number(sm.brier_score_always_home_baseline).toFixed(3)+' de "siempre local" ('+(sm.brier_beats_baseline?'el modelo mejora':'el modelo NO mejora')+') · error medio en total de puntos: '+Number(sm.mean_abs_error_total_points).toFixed(1)+'</p>'+
      '<table style="width:100%;border-collapse:collapse"><thead><tr><th>Probabilidad del modelo</th><th>Partidos</th><th>Predijo</th><th>Acertó</th><th>Mínimo 95%</th></tr></thead><tbody>'+rows+'</tbody></table>'+
      '<p>Si "Acertó" es menor que "Predijo", el modelo está sobreconfiado en ese tramo: el 70% real es el de la columna "Acertó", no el que muestra la app.</p>'+
+     '<p><strong>Control para combinada automática:</strong> '+safe(gate.validation_status||'No disponible')+' · competiciones habilitadas: '+(gate.eligible_competitions||[]).map(safe).join(', ')+'</p>'+
      (comps?'<p>Por liga: '+comps+'</p>':'')+
      '<p class="small">Mínimo de partidos previos por equipo: '+Number((data.settings||{}).minimum_history_games||0)+' (el análisis de picks usa 12; con menos partidos el modelo es menos preciso).</p>'+
      (Object.keys(data.skipped||{}).length?'<p class="small">No evaluados: '+Object.entries(data.skipped).map(([k,v])=>safe(k==='historial_insuficiente'?'sin historial previo suficiente':k)+' ('+Number(v)+')').join(' · ')+'</p>':'')+

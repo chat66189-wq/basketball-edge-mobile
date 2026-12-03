@@ -59,6 +59,26 @@ class AutomaticParlayOptimizerTests(unittest.TestCase):
         self.assertEqual(len({leg["event_id"] for leg in result["legs"]}), 2)
         self.assertEqual({leg["event_id"] for leg in result["legs"]}, {"event-1", "event-2"})
 
+    def test_required_legs_returns_exactly_three_distinct_events(self):
+        picks = [
+            _pick("event-1", "moneyline", 0.90, 1.5874),
+            _pick("event-2", "moneyline", 0.90, 1.5874),
+            _pick("event-3", "moneyline", 0.90, 1.5874),
+        ]
+        result, search = best_automatic_parlay(picks, 4.00, required_legs=3)
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result["legs"]), 3)
+        self.assertEqual(len({leg["event_id"] for leg in result["legs"]}), 3)
+        self.assertEqual(search["required_legs"], 3)
+
+    def test_required_three_legs_does_not_fall_back_to_two(self):
+        picks = [
+            _pick("event-1", "moneyline", 0.90, 2.00),
+            _pick("event-2", "moneyline", 0.90, 2.00),
+        ]
+        result, _ = best_automatic_parlay(picks, 4.00, required_legs=3)
+        self.assertIsNone(result)
+
 
 if __name__ == "__main__":
     unittest.main()

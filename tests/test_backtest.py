@@ -124,3 +124,59 @@ class BacktestTimeBudgetTests(unittest.TestCase):
         # Zero budget evaluates nothing and reports the cut, instead of failing.
         self.assertTrue(result["timed_out"])
         self.assertEqual(result["games_evaluated"], 0)
+
+
+@unittest.skipIf(app_module is None, "fastapi is not installed")
+class CalibrationGateTests(unittest.TestCase):
+    def _summary(self, games, accuracy, high_games, high_hits, brier=True):
+        lower = app_module._wilson_lower_bound(high_hits, high_games)
+        return {
+            "games": games,
+            "favourite_accuracy": accuracy,
+            "brier_beats_baseline": brier,
+            "by_threshold": [{
+                "model_probability_at_least": 0.70,
+                "games": high_games,
+                "hit_rate": high_hits / high_games if high_games else None,
+                "hit_rate_95_lower_bound": lower,
+            }],
+        }
+
+    def test_blocks_the_reported_overconfidence(self):
+        nba = self._summary(73, 0.589, 14, 8, True)
+        g_league = self._summary(46, 0.478, 0, 0, False)
+        nbl = self._summary(9, 0.667, 0, 0, False)
+        result = {
+            "summary": self._summary(128, 0.555, 14, 8, True),
+            "by_competition": {"NBA": nba, "NBA G League": g_league, "NBL": nbl},
+            "games_evaluated": 128,
+            "timed_out": True,
+        }
+        gate = app_module._assess_calibration_gate(result)
+        self.assertFalse(gate["ready"])
+        self.assertEqual(gate["validation_status"], "CALIBRATION_GATE_BLOCKED")
+        self.assertIn("menos_de_50_pronosticos_fuera_de_muestra_del_70pct", gate["reasons"])
+        self.assertIn("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct", gate["reasons"])
+        self.assertEqual(gate["eligible_competitions"], [])
+
+    def test_allows_only_a_fully_validated_competition(self):
+        comp = self._summary(100, 0.68, 60, 55, True)
+        result = {
+            "summary": self._summary(300, 0.65, 60, 55, True),
+            "by_competition": {"NBA": comp},
+            "games_evaluated": 300,
+            "timed_out": False,
+        }
+        gate = app_module._assess_calibration_gate(result)
+        self.assertTrue(gate["ready"])
+        self.assertEqual(gate["eligible_competitions"], ["NBA"])
+        self.assertEqual(gate["permitted_market_types"], ["moneyline"])
+
+    def test_history_fingerprint_changes_when_a_result_changes(self):
+        games, stats = synthetic_league(games=20)
+        baseline = app_module._history_fingerprint(games, stats)
+        altered = [dict(row) for row in stats]
+        altered[0]["points"] += 1
+        self.assertNotEqual(baseline, app_module._history_fingerprint(games, altered))
+
+
