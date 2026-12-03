@@ -575,6 +575,35 @@ async def football_recommend(request: Request):
         ) from exc
 
 
+@app.post("/api/football/backtest")
+async def football_backtest(request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("request_body_must_be_object")
+        matches = payload.get("matches")
+        if not isinstance(matches, list) or not matches or len(matches) > 15000:
+            raise ValueError("football_history_rows_must_be_between_1_and_15000")
+        if not all(isinstance(row, dict) for row in matches):
+            raise ValueError("football_match_rows_must_be_objects")
+        max_forecasts = int(payload.get("max_forecasts", 200))
+        from football_backtest import run_football_backtest
+        return await run_in_threadpool(
+            run_football_backtest,
+            matches,
+            max_forecasts=max_forecasts,
+        )
+    except HTTPException:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"football_backtest_failed:{type(exc).__name__}",
+        ) from exc
+
+
 @app.get("/api/espn/status")
 def espn_status():
     from espn_provider import status
