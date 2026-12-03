@@ -892,26 +892,23 @@ document.getElementById('espn-sync-resume-button').addEventListener('click',asyn
 
 async function autoTopUpHistoryForFixtures(analysis){
  const labels=Array.isArray(analysis.fixture_competitions_in_window)?analysis.fixture_competitions_in_window:[];
- const modelableKeys=new Set((analysis.modelable_competitions||[]).map(autoCompetitionKey));
  const supportedKeys=new Set(['nba','nbagleague','nbl','wnba','ncaadivision1men','ncaadivision1women']);
+ const minimum=Number(analysis.minimum_history_games||12);
  const deficits=Array.isArray(analysis.history_deficit_examples)?analysis.history_deficit_examples:[];
- const hasShortHistory=Number(analysis.skipped?.historial_insuficiente||0)>0;
- const deficitKeys=new Set(deficits.map(item=>autoCompetitionKey(item.competition)).filter(Boolean));
- const missing=[...new Set(labels.filter(label=>{
-  const key=autoCompetitionKey(label);
-  return key&&!modelableKeys.has(key);
- }))];
+ const deficitKeys=new Set(deficits.filter(item=>
+  Number(item.home_history_games??minimum)<minimum||
+  Number(item.away_history_games??minimum)<minimum
+ ).map(item=>autoCompetitionKey(item.competition)).filter(Boolean));
+ // A competition being globally unqualified is not proof that the teams in
+ // the current fixtures need more history. Sync only when the actual fixture
+ // diagnostics name teams below the 12-game threshold.
  const teamDeficitLabels=labels.filter(label=>deficitKeys.has(autoCompetitionKey(label)));
- const fallbackDeficitLabels=hasShortHistory&&!deficits.length
-  ?labels.filter(label=>supportedKeys.has(autoCompetitionKey(label))):[];
- const refreshLabels=[...new Set([...missing,...teamDeficitLabels,...fallbackDeficitLabels])];
- const unsupported=[...new Set([
-  ...missing.filter(label=>!supportedKeys.has(autoCompetitionKey(label))),
-  ...teamDeficitLabels.filter(label=>!supportedKeys.has(autoCompetitionKey(label)))
- ])];
+ const refreshLabels=[...new Set(teamDeficitLabels)];
+ const unsupported=[...new Set(
+  teamDeficitLabels.filter(label=>!supportedKeys.has(autoCompetitionKey(label)))
+ )];
  const now=Date.now();
  const audit=analysis.competition_history_audit||{};
- const minimum=Number(analysis.minimum_history_games||12);
  const candidates=refreshLabels.map(label=>{
   const key=autoCompetitionKey(label);
   if(!supportedKeys.has(key))return null;
@@ -922,15 +919,17 @@ async function autoTopUpHistoryForFixtures(analysis){
    if(Number(item.away_history_games??minimum)<minimum&&item.away_team)rows.push(item.away_team);
    return rows;
   }))];
-  const teamKeys=targetTeams.map(normaliseEspnTeam).filter(Boolean);
-  const cooldownKeys=teamKeys.length
-   ?teamKeys.map(team=>'bea-v20-espn-history:'+key+':team:'+team)
-   :['bea-v20-espn-history:'+key];
-  const due=cooldownKeys.some(storageKey=>{
-   const last=Number(localStorage.getItem(storageKey)||0);
+  const teamKeys=[...new Set(targetTeams.map(normaliseEspnTeam).filter(Boolean))];
+  const dueTeams=teamKeys.filter(team=>{
+   const last=Number(localStorage.getItem('bea-v20-espn-history:'+key+':team:'+team)||0);
    return !last||now-last>12*60*60*1000;
   });
-  return {label,key,cooldownKeys,targetTeams,due};
+  const cooldownKeys=dueTeams.map(team=>'bea-v20-espn-history:'+key+':team:'+team);
+  // Never launch a whole-league 400-day sync when there are no identified
+  // fixture teams below the minimum, or when all such teams were synced
+  // recently. New deficits can still be retried independently.
+  const due=dueTeams.length>0;
+  return {label,key,cooldownKeys,targetTeams:dueTeams,due};
  }).filter(item=>item&&item.due).sort((a,b)=>{
   const ah=Number(audit[a.key]?.estimated_games_to_import||999999);
   const bh=Number(audit[b.key]?.estimated_games_to_import||999999);

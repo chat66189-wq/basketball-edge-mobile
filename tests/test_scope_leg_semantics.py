@@ -70,9 +70,11 @@ class ScopeAndLegProbabilityTests(unittest.TestCase):
         self.assertIn("hasTeamHistoryDeficit", HTML)
         self.assertIn("teamDeficitLabels", HTML)
 
-    def test_modelable_leagues_can_be_refreshed_when_fixture_team_is_short(self):
+    def test_espn_refresh_requires_actual_fixture_team_deficit(self):
         self.assertIn("const teamDeficitLabels=labels.filter", HTML)
-        self.assertIn("const fallbackDeficitLabels=hasShortHistory&&!deficits.length", HTML)
+        self.assertIn("Number(item.home_history_games??minimum)<minimum", HTML)
+        self.assertIn("Number(item.away_history_games??minimum)<minimum", HTML)
+        self.assertNotIn("fallbackDeficitLabels", HTML)
         self.assertIn("Volviendo a consultar cuotas y analizar los equipos", HTML)
 
     def test_team_names_are_normalized_without_dropping_ascii_characters(self):

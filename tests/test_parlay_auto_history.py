@@ -48,6 +48,23 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         self.assertIn("data=await requestRecommendation(games,teamStats,calibration.calibration_id)", HTML)
         self.assertIn("minimum_history_games:12", HTML)
 
+    def test_automatic_sync_requires_actual_fixture_team_history_deficit(self):
+        auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
+            "const sportApiFixturesMessage=", 1
+        )[0]
+        self.assertIn("Number(item.home_history_games??minimum)<minimum", auto_function)
+        self.assertIn("Number(item.away_history_games??minimum)<minimum", auto_function)
+        self.assertNotIn("fallbackDeficitLabels", auto_function)
+        self.assertNotIn("hasShortHistory&&!deficits.length", auto_function)
+
+    def test_automatic_sync_does_not_repeat_recently_synced_team_batches(self):
+        auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
+            "const sportApiFixturesMessage=", 1
+        )[0]
+        self.assertIn("const dueTeams=teamKeys.filter(team=>", auto_function)
+        self.assertIn("const due=dueTeams.length>0", auto_function)
+        self.assertIn("targetTeams:dueTeams", auto_function)
+
 
 if __name__ == "__main__":
     unittest.main()
