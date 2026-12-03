@@ -304,6 +304,13 @@ class MarketBacktestTests(unittest.TestCase):
 
 @unittest.skipIf(app_module is None, "fastapi is not installed")
 class BacktestHistoryIndexTests(unittest.TestCase):
+    def test_backtest_history_lookback_uses_800_day_shared_scope(self):
+        games, stats = synthetic_league(games=180)
+        contexts, _ = app_module._prepare_backtest_history_contexts(games, stats)
+        self.assertEqual(app_module.HISTORY_LOOKBACK_DAYS, 800)
+        for context in contexts.values():
+            self.assertEqual(context["season"], "rolling-800d")
+
     def test_indexed_history_matches_reference_point_in_time_scope(self):
         games, stats = synthetic_league(games=180)
         contexts, diagnostics = app_module._prepare_backtest_history_contexts(games, stats)
