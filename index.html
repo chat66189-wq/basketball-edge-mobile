@@ -102,7 +102,7 @@
       </div>
 
       <div class="panel"><h2>Cuotas reales · GanamosVIP / Azar247</h2>
-        <p class="small">No hay una API pública documentada/verificada para consultar estas casas automáticamente. Esta sección guarda en este iPhone las cuotas que ingreses y permite analizarlas con el historial local.</p>
+        <p class="small">No hay una API pública documentada/verificada para consultar estas casas automáticamente. Guardá la misma línea de GanamosVIP y Azar247 para que el modelo pueda comprobar consenso entre ambas; las tres piernas de la X3 saldrán de la casa seleccionada.</p>
         <form id="bookmaker-offer-form">
           <label for="bookmaker-house">Casa de apuestas</label>
           <select id="bookmaker-house"><option value="GanamosVIP">GanamosVIP</option><option value="Azar247">Azar247</option></select>
@@ -1156,7 +1156,9 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   const records=await allRecords();
   const games=records.filter(r=>r.kind==='dataset'&&r.type==='games').map(r=>r.data);
   const teamStats=records.filter(r=>r.kind==='dataset'&&r.type==='team_stats').map(r=>r.data);
-  const offers=records.filter(r=>r.kind==='bookmaker_offer'&&r.house===house).map(q=>({
+  // Use both local houses as independent price references; the selected
+  // house remains the operator for all three final X3 legs.
+  const offers=records.filter(r=>r.kind==='bookmaker_offer'&&(r.house==='GanamosVIP'||r.house==='Azar247')).map(q=>({
    house:q.house,event_id:q.event_id,competition:q.competition,home_team:q.home_team,
    away_team:q.away_team,start_time:q.start_time,market:q.market,line:q.line,
    side_a:q.side_a,side_b:q.side_b,price_a:q.price_a,price_b:q.price_b,
