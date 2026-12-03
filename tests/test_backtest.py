@@ -267,3 +267,30 @@ class BacktestHistoryIndexTests(unittest.TestCase):
             len(baseline["nba"]["history_rows"]) - 2,
             len(contexts["nba"]["history_rows"]),
         )
+
+
+@unittest.skipIf(app_module is None, "fastapi is not installed")
+class ProductionHistoryQualityTests(unittest.TestCase):
+    def test_future_fixture_history_excludes_both_sides_of_impossible_ppp_event(self):
+        games, stats = synthetic_league(games=180)
+        fixture_game = games[150]
+        start = app_module._historical_datetime(fixture_game["event_time"], "event_time")
+        fixture = {
+            "competition": fixture_game["competition"],
+            "home": fixture_game["home_team"],
+            "away": fixture_game["away_team"],
+            "start_time": start.isoformat(),
+        }
+        baseline = app_module._history_scope_for_fixture(fixture, games, stats, start)
+
+        corrupted_stats = [dict(row) for row in stats]
+        bad_event_id = games[60]["event_id"]
+        for row in corrupted_stats:
+            if row["event_id"] == bad_event_id and row["team"] == games[60]["home_team"]:
+                row["possessions"] = 1
+                break
+        filtered = app_module._history_scope_for_fixture(
+            fixture, games, corrupted_stats, start
+        )
+        self.assertEqual(len(baseline[0]) - 2, len(filtered[0]))
+        self.assertLessEqual(filtered[6].points_per_possession, 2.5)

@@ -838,6 +838,38 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
         for _, row in eligible_rows
     ]
 
+    # Apply the same box-score quality rule used by the walk-forward backtest.
+    # A single impossible team PPP poisons league priors, so exclude both sides
+    # of that event from every future fixture's historical feature set.
+    stats_by_event: dict[str, dict[str, dict[str, Any]]] = {}
+    for stat_row in all_stats:
+        event_id = str(stat_row.get("event_id") or "").strip()
+        team_key = _normalise_team_label(stat_row.get("team"))
+        if event_id and team_key:
+            stats_by_event.setdefault(event_id, {})[team_key] = stat_row
+
+    quality_checked_games: list[dict] = []
+    for game in scoped_games:
+        event_id = str(game.get("event_id") or "").strip()
+        per_event = stats_by_event.get(event_id, {})
+        invalid_boxscore = False
+        for team_name in (game.get("home_team"), game.get("away_team")):
+            team_stat = per_event.get(_normalise_team_label(team_name))
+            if team_stat is None:
+                continue
+            try:
+                points = _number(team_stat.get("points"), "team_points")
+                possessions = _number(team_stat.get("possessions"), "team_possessions", 1.0)
+            except ValueError:
+                invalid_boxscore = True
+                break
+            if points / possessions > 2.5:
+                invalid_boxscore = True
+                break
+        if not invalid_boxscore:
+            quality_checked_games.append(game)
+    scoped_games = quality_checked_games
+
     # Canonicalize team names across seasons after isolating the competition.
     team_lookup: dict[str, str] = {}
     for row in scoped_games:
