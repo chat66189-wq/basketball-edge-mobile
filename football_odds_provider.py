@@ -87,14 +87,23 @@ def _stat_metric(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
     period = _period_key(row.get("period"))
-    if any(token in name for token in ("hometeam", "awayteam", "participant1", "participant2")):
-        return None
     if "corner" in name:
-        metric = (
-            "corners_first_half" if period == "first_half"
-            else "corners_second_half" if period == "second_half"
-            else "corners"
-        )
+        home_side = any(token in name for token in ("hometeam", "participant1", "team1"))
+        away_side = any(token in name for token in ("awayteam", "participant2", "team2"))
+        if home_side and away_side:
+            return None
+        if home_side:
+            metric = "corners_home"
+        elif away_side:
+            metric = "corners_away"
+        else:
+            metric = (
+                "corners_first_half" if period == "first_half"
+                else "corners_second_half" if period == "second_half"
+                else "corners"
+            )
+    elif any(token in name for token in ("hometeam", "awayteam", "participant1", "participant2")):
+        return None
     elif "yellowcard" in name or "yellowcards" in name:
         metric = "yellow_cards"
     elif "redcard" in name or "redcards" in name:
@@ -255,7 +264,8 @@ def _catalogue() -> dict[str, dict]:
                 continue
             metric = _stat_metric(row)
             maximums = {
-                "corners": 40.5, "corners_first_half": 25.5, "corners_second_half": 25.5,
+                "corners": 40.5, "corners_home": 40.5, "corners_away": 40.5,
+            "corners_first_half": 25.5, "corners_second_half": 25.5,
                 "shots": 60.5, "shots_on_target": 30.5, "fouls": 60.5,
                 "yellow_cards": 20.5, "red_cards": 5.5,
             }
