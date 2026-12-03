@@ -48,6 +48,12 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("bookmaker_groups_3plus_houses", APP)
         self.assertIn("fewer_than_2_bookmakers", HTML)
 
+    def test_near_miss_diagnostics_do_not_relax_strict_filters(self):
+        self.assertIn('"near_miss_markets": sorted(', APP)
+        self.assertIn('"failed_filters": failed_filters', APP)
+        self.assertIn("MIN_ESTIMATED_LEG_PROBABILITY = 0.70", APP)
+        self.assertIn("MIN_RAW_MODEL_PROBABILITY = 0.72", APP)
+
     def test_app_attempts_history_for_missing_leagues_even_when_some_games_match(self):
         self.assertIn("const hasMissingFixtureHistory=fixtureLabelsForTopUp.some", HTML)
         self.assertIn("if(data.provider==='OddsPapi'&&(hasMissingFixtureHistory||hasTeamHistoryDeficit))", HTML)
