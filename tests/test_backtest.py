@@ -109,7 +109,7 @@ class BacktestEligibleLeaguesTests(unittest.TestCase):
         )
         self.assertEqual(result["candidate_games_with_complete_scores"], 200)
         self.assertGreater(result["candidate_games_after_league_filter"], 20)
-        self.assertGreater(result["games_evaluated"], 20)
+        self.assertGreater(result["games_evaluated"], 20, msg=f"diagnostics: {result}")
 
     def test_leagues_without_enough_history_are_excluded_and_reported(self):
         games, stats = synthetic_league(games=200)
