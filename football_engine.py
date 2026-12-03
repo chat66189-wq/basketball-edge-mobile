@@ -256,6 +256,175 @@ def _matrix_rows(model: Mapping[str, Any]) -> list[list[float]]:
     return rows
 
 
+
+def _valid_count(row: Mapping[str, Any], key: str, maximum: int = 100) -> int | None:
+    raw = row.get(key)
+    if raw in (None, "") or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or not value.is_integer() or not 0 <= value <= maximum:
+        return None
+    return int(value)
+
+
+def _count_pmf(lam: float, max_count: int = 80) -> list[float]:
+    if not math.isfinite(lam) or not 0.01 <= lam <= 50.0:
+        raise ValueError("expected_count_outside_supported_range")
+    values = [math.exp(-lam)]
+    for k in range(1, max_count + 1):
+        values.append(values[-1] * lam / k)
+    total = sum(values)
+    if total <= 0 or not math.isfinite(total):
+        raise ValueError("invalid_count_distribution")
+    return [x / total for x in values]
+
+
+def fit_count_model(
+    matches: Sequence[Mapping[str, Any]],
+    *,
+    competition: str,
+    home_team: str,
+    away_team: str,
+    home_metric_field: str,
+    away_metric_field: str,
+    as_of: str | datetime,
+    minimum_team_history: int = 8,
+    minimum_league_history: int = 40,
+    lookback_days: int = 900,
+) -> dict[str, Any]:
+    """Fit a conservative, recency-weighted count model for a matched team statistic.
+
+    The model is intentionally separate from the goal model. It only uses
+    completed games with both teams' metric values present, then abstains when
+    the league or either team lacks enough comparable observations.
+    """
+    cutoff = _parse_time(as_of)
+    comp_key = _competition_key(competition)
+    home_key, away_key = _team_key(home_team), _team_key(away_team)
+    if (not comp_key or not home_key or not away_key or home_key == away_key
+            or not home_metric_field or not away_metric_field):
+        raise ValueError("competition_teams_and_stat_fields_required")
+    lower = cutoff - timedelta(days=lookback_days)
+    rows: list[tuple[dict, int, int, float, datetime]] = []
+    seen: dict[str, tuple] = {}
+    for raw in matches:
+        if not isinstance(raw, Mapping):
+            continue
+        if _competition_key(raw.get("competition")) != comp_key or not _is_finished(raw):
+            continue
+        # Keep all data aligned to a completed FT result and its strict availability cutoff.
+        if _valid_score(raw) is None:
+            continue
+        home_value = _valid_count(raw, home_metric_field)
+        away_value = _valid_count(raw, away_metric_field)
+        if home_value is None or away_value is None:
+            continue
+        h_name = str(raw.get("home_team") or "").strip()
+        a_name = str(raw.get("away_team") or "").strip()
+        if not h_name or not a_name or _team_key(h_name) == _team_key(a_name):
+            continue
+        try:
+            played_at = _parse_time(raw.get("date") or raw.get("event_time") or raw.get("kickoff_at"))
+        except ValueError:
+            continue
+        if played_at + timedelta(hours=24) >= cutoff or played_at < lower:
+            continue
+        event_id = str(raw.get("event_id") or "").strip()
+        fingerprint = (
+            comp_key, played_at, _team_key(h_name), _team_key(a_name),
+            home_value, away_value,
+        )
+        dedupe_key = event_id or "|".join(map(str, fingerprint))
+        prior = seen.get(dedupe_key)
+        if prior is not None:
+            if prior != fingerprint:
+                raise ValueError("conflicting_duplicate_count_event_id")
+            continue
+        seen[dedupe_key] = fingerprint
+        age_days = max(0.0, (cutoff - played_at).total_seconds() / 86400.0)
+        weight = math.exp(-math.log(2.0) * age_days / HALF_LIFE_DAYS)
+        rows.append((dict(raw), home_value, away_value, weight, played_at))
+    rows.sort(key=lambda item: item[4])
+    if len(rows) < minimum_league_history:
+        raise ValueError(
+            f"insufficient_stat_competition_history:{len(rows)}/{minimum_league_history}"
+        )
+
+    team_for: dict[str, float] = {}
+    team_against: dict[str, float] = {}
+    team_weight: dict[str, float] = {}
+    team_games: dict[str, int] = {}
+    home_values = away_values = home_weights = away_weights = 0.0
+    for row, hv, av, weight, _played in rows:
+        home_values += hv * weight
+        away_values += av * weight
+        home_weights += weight
+        away_weights += weight
+        hkey = _team_key(row.get("home_team"))
+        akey = _team_key(row.get("away_team"))
+        for key, scored, conceded in ((hkey, hv, av), (akey, av, hv)):
+            team_for[key] = team_for.get(key, 0.0) + scored * weight
+            team_against[key] = team_against.get(key, 0.0) + conceded * weight
+            team_weight[key] = team_weight.get(key, 0.0) + weight
+            team_games[key] = team_games.get(key, 0) + 1
+    league_home = home_values / home_weights if home_weights else 0.0
+    league_away = away_values / away_weights if away_weights else 0.0
+    league_mean = (home_values + away_values) / (home_weights + away_weights)
+    if min(league_home, league_away, league_mean) <= 0:
+        raise ValueError("invalid_stat_league_baseline")
+    if team_games.get(home_key, 0) < minimum_team_history:
+        raise ValueError(
+            f"insufficient_stat_home_team_history:{team_games.get(home_key, 0)}/{minimum_team_history}"
+        )
+    if team_games.get(away_key, 0) < minimum_team_history:
+        raise ValueError(
+            f"insufficient_stat_away_team_history:{team_games.get(away_key, 0)}/{minimum_team_history}"
+        )
+
+    prior_games = 8.0
+
+    def strengths(key: str) -> tuple[float, float]:
+        weight = team_weight.get(key, 0.0)
+        attack_rate = (
+            team_for.get(key, 0.0) + prior_games * league_mean
+        ) / (weight + prior_games)
+        defence_rate = (
+            team_against.get(key, 0.0) + prior_games * league_mean
+        ) / (weight + prior_games)
+        attack = attack_rate / league_mean
+        defence = defence_rate / league_mean
+        return attack, defence
+
+    home_attack, home_defence = strengths(home_key)
+    away_attack, away_defence = strengths(away_key)
+    lambda_home = league_home * home_attack * away_defence
+    lambda_away = league_away * away_attack * home_defence
+    lambda_home = min(40.0, max(0.05, lambda_home))
+    lambda_away = min(40.0, max(0.05, lambda_away))
+    home_pmf = _count_pmf(lambda_home)
+    away_pmf = _count_pmf(lambda_away)
+    matrix = [[ph * pa for pa in away_pmf] for ph in home_pmf]
+    return {
+        "competition": competition,
+        "home_team": home_team,
+        "away_team": away_team,
+        "as_of": cutoff.isoformat(),
+        "metric_fields": {"home": home_metric_field, "away": away_metric_field},
+        "historical_matches": len(rows),
+        "home_history": team_games[home_key],
+        "away_history": team_games[away_key],
+        "league_home_mean": league_home,
+        "league_away_mean": league_away,
+        "lambda_home": lambda_home,
+        "lambda_away": lambda_away,
+        "count_matrix": matrix,
+        "distribution": "independent_poisson_team_stat_attack_defence_regularized",
+        "model_validation_status": "EXPLORATORY_NOT_VALIDATED",
+    }
+
 def market_probability(
     model: Mapping[str, Any],
     market: str,
@@ -281,6 +450,31 @@ def market_probability(
             if predicate(home_goals, away_goals)
         )
 
+    if market in {"count_total", "count_team_home", "count_team_away"}:
+        count_matrix = model.get("count_matrix")
+        if not isinstance(count_matrix, list) or not count_matrix:
+            raise ValueError("count_matrix_required")
+        if selection not in {"over", "under"} or line is None:
+            raise ValueError("invalid_stat_total_market")
+        value = float(line)
+        if abs(value % 1.0 - 0.5) > 1e-8:
+            raise ValueError("stat_half_count_line_required")
+        if market == "count_total":
+            over = sum(
+                probability for hv, row in enumerate(count_matrix)
+                for av, probability in enumerate(row) if hv + av > value
+            )
+        elif market == "count_team_home":
+            over = sum(
+                probability for hv, row in enumerate(count_matrix)
+                for _av, probability in enumerate(row) if hv > value
+            )
+        else:
+            over = sum(
+                probability for row in count_matrix
+                for av, probability in enumerate(row) if av > value
+            )
+        return float(over if selection == "over" else 1.0 - over)
     if market == "one_x_two":
         if selection not in {"home", "draw", "away"}:
             raise ValueError("invalid_1x2_selection")
@@ -337,7 +531,11 @@ def market_probability(
             raise ValueError("invalid_odd_even_selection")
         odd = total(lambda hg, ag: (hg + ag) % 2 == 1)
         return float(odd if selection == "odd" else 1.0 - odd)
-    if market == "draw_no_bet":
+    if market in {"count_total", "count_team_home", "count_team_away"}:
+        win = market_probability(model, market, selection, line, market_context)
+        push = 0.0
+        loss = max(0.0, 1.0 - win)
+    elif market == "draw_no_bet":
         if selection not in {"home", "away"}:
             raise ValueError("invalid_draw_no_bet_selection")
         probs = model["probabilities"]
