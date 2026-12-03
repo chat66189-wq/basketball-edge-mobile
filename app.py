@@ -2312,16 +2312,19 @@ def _assess_calibration_gate(result: dict) -> dict:
         global_reasons = []
         if timed_out:
             global_reasons.append("backtest_incompleto_por_tiempo")
-        if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
-            global_reasons.append("menos_de_100_pronosticos_fuera_de_muestra")
-        if global_accuracy < 0.60:
-            global_reasons.append("acierto_global_menor_al_60pct")
-        if not summary.get("brier_beats_baseline", False):
-            global_reasons.append("brier_no_supera_la_referencia")
-        if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
-            global_reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
-        if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
-            global_reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
+        if global_n == 0:
+            global_reasons.append("sin_partidos_historicos_evaluables")
+        else:
+            if global_n < CALIBRATION_MIN_EVALUATED_GAMES:
+                global_reasons.append("menos_de_100_pronosticos_fuera_de_muestra")
+            if global_accuracy < 0.60:
+                global_reasons.append("acierto_global_menor_al_60pct")
+            if not summary.get("brier_beats_baseline", False):
+                global_reasons.append("brier_no_supera_la_referencia")
+            if high_n < CALIBRATION_MIN_HIGH_CONFIDENCE_GAMES:
+                global_reasons.append("menos_de_50_pronosticos_fuera_de_muestra_del_70pct")
+            if lower is None or lower < CALIBRATION_REQUIRED_LOWER_BOUND:
+                global_reasons.append("limite_inferior_95pct_del_grupo_70pct_menor_al_70pct")
 
         eligible_competitions = []
         competition_audit = {}
