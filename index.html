@@ -96,8 +96,9 @@
         </div>
         <label for="football-target">Cuota total objetivo</label><input id="football-target" type="number" min="1.01" max="100" step="0.01" value="4.00" required>
         <p class="small"><strong>Mercados de esta versión:</strong> 1X2, ambos equipos marcan y total de goles con línea .5. Se excluyen líneas asiáticas con devolución, hándicaps, córners, tarjetas y props porque todavía no cuentan con sus propios modelos de distribución y liquidación.</p>
-        <div class="actions"><button class="action" id="football-build-parlay" type="button">Buscar mejores picks y X3 de fútbol</button></div>
+        <div class="actions"><button class="action" id="football-build-parlay" type="button">Buscar mejores picks y X3 de fútbol</button><button class="action secondary" id="football-run-backtest" type="button">Medir acierto histórico del modelo</button></div>
         <div id="football-message" class="fileline" aria-live="polite"></div>
+        <div id="football-backtest-result"></div>
         <div id="football-result"></div>
       </div>
     </section>
@@ -1675,14 +1676,59 @@ document.querySelector('nav button[data-tab="futbol"]').addEventListener('click'
  renderFootballHistorySummary();
 });
 
+document.getElementById('football-run-backtest').addEventListener('click',async()=>{
+ const button=document.getElementById('football-run-backtest');
+ const output=document.getElementById('football-backtest-result');
+ if(button.disabled)return;
+ output.innerHTML='';
+ button.disabled=true;
+ button.textContent='Midiendo acierto…';
+ try{
+  const records=await allRecords();
+  const matches=records.filter(r=>r.kind==='dataset'&&r.type==='football_games').map(r=>r.data||{});
+  if(!matches.length)throw new Error('Primero importá historial de fútbol.');
+  output.textContent='Ejecutando pronósticos cronológicos sobre partidos ya finalizados. Los partidos se evalúan solo cuando hay 80 resultados previos en su competición y 12 previos por equipo.';
+  const data=await footballRequest('/api/football/backtest',{
+   method:'POST',
+   headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({matches,max_forecasts:200})
+  });
+  const labels={one_x_two:'Resultado 1X2',btts:'Ambos equipos marcan',over_2_5:'Más/Menos de 2,5 goles'};
+  const rows=Object.entries(data.markets||{}).map(([key,item])=>
+   '<tr><td>'+safe(labels[key]||key)+'</td><td>'+Number(item.evaluated||0)+'</td><td>'+pct(item.accuracy)+'</td><td>'+pct(item.brier_score)+'</td><td>'+pct(item.baseline_brier_score)+'</td><td>'+(item.beats_baseline?'Sí':'No')+'</td></tr>'
+  ).join('');
+  const leagues=Object.entries(data.by_competition||{}).map(([name,items])=>
+   '<p>'+safe(name)+' · 1X2: '+Number(items.one_x_two?.evaluated||0)+' partidos · acierto '+pct(items.one_x_two?.accuracy)+' · Brier '+(items.one_x_two?.brier_score==null?'—':Number(items.one_x_two.brier_score).toFixed(3))+'</p>'
+  ).join('');
+  const skipped=data.skipped&&Object.keys(data.skipped).length?
+   '<p class="small">Omitidos: '+Object.entries(data.skipped).map(([key,value])=>safe(key)+' ('+Number(value)+')').join(' · ')+'</p>':'';
+  output.innerHTML='<div class="panel"><h3>Backtest cronológico de fútbol</h3>'+
+   '<p>Partidos considerados: '+Number(data.matches_considered||0)+' · La evaluación solo usa los que tenían historial suficiente antes de cada encuentro.</p>'+
+   '<table style="width:100%;border-collapse:collapse"><thead><tr><th>Mercado</th><th>Evaluados</th><th>Acierto</th><th>Brier modelo</th><th>Brier baseline</th><th>Mejora</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+   '<p class="notice"><strong>Estado: diagnóstico, no calibración aprobada.</strong> El proveedor retrocarga resultados hoy; no aporta evidencia completa de cuándo se publicó cada dato histórico. No se habilitan picks validados automáticamente.</p>'+
+   (leagues?'<h3>Por competición</h3>'+leagues:'')+skipped+
+   '<ul>'+(data.notes||[]).map(note=>'<li class="small">'+safe(note)+'</li>').join('')+'</ul></div>';
+ }catch(error){
+  output.textContent='No se pudo ejecutar el backtest de fútbol: '+error.message;
+ }finally{
+  button.disabled=false;
+  button.textContent='Medir acierto histórico del modelo';
+ }
+});
+
+
 document.getElementById('football-provider-check').addEventListener('click',async()=>{
  footballProviderStatus.textContent='Comprobando suscripción a Football API…';
  try{
   const data=await footballRequest('/api/football/provider/status');
   const quota=data.quota||{};
   const remaining=quota.daily_remaining==null?'saldo no informado':quota.daily_remaining+' solicitudes diarias restantes';
-  footballProviderStatus.textContent='API-Football conectada · '+(data.subscription_active?'suscripción activa':'clave válida; estado de suscripción sin confirmar')+
-   ' · '+remaining+'. La disponibilidad real de ligas y temporadas se verifica al consultarlas.';
+  if(!data.connected){
+   footballProviderStatus.textContent=data.message||'No hay una clave de Football API configurada en Render.';
+  }else{
+   footballProviderStatus.textContent='API-Football conectada · '+(data.subscription_active?'suscripción activa':'clave aceptada; acceso a fútbol pendiente de verificar')+
+    ' · '+remaining+'. La disponibilidad real de ligas y temporadas se verifica al consultarlas.';
+  }
  }catch(error){
   footballProviderStatus.textContent='API-Football no disponible: '+error.message+
    ' Revisá en Render API_FOOTBALL_KEY o APISPORTS_KEY y que la suscripción incluya Football API.';
