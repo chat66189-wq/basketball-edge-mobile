@@ -1695,10 +1695,10 @@ document.getElementById('football-run-backtest').addEventListener('click',async(
   });
   const labels={one_x_two:'Resultado 1X2',btts:'Ambos equipos marcan',over_2_5:'Más/Menos de 2,5 goles'};
   const rows=Object.entries(data.markets||{}).map(([key,item])=>
-   '<tr><td>'+safe(labels[key]||key)+'</td><td>'+Number(item.evaluated||0)+'</td><td>'+pct(item.accuracy)+'</td><td>'+pct(item.brier_score)+'</td><td>'+pct(item.baseline_brier_score)+'</td><td>'+(item.beats_baseline?'Sí':'No')+'</td></tr>'
+   '<tr><td>'+safe(labels[key]||key)+'</td><td>'+Number(item.evaluated||0)+'</td><td>'+(item.accuracy==null?'—':pct(item.accuracy))+'</td><td>'+(item.brier_score==null?'—':Number(item.brier_score).toFixed(3))+'</td><td>'+(item.baseline_brier_score==null?'—':Number(item.baseline_brier_score).toFixed(3))+'</td><td>'+(item.beats_baseline?'Sí':'No')+'</td></tr>'
   ).join('');
   const leagues=Object.entries(data.by_competition||{}).map(([name,items])=>
-   '<p>'+safe(name)+' · 1X2: '+Number(items.one_x_two?.evaluated||0)+' partidos · acierto '+pct(items.one_x_two?.accuracy)+' · Brier '+(items.one_x_two?.brier_score==null?'—':Number(items.one_x_two.brier_score).toFixed(3))+'</p>'
+   '<p>'+safe(name)+' · 1X2: '+Number(items.one_x_two?.evaluated||0)+' partidos · acierto '+(items.one_x_two?.accuracy==null?'—':pct(items.one_x_two.accuracy))+' · Brier '+(items.one_x_two?.brier_score==null?'—':Number(items.one_x_two.brier_score).toFixed(3))+'</p>'
   ).join('');
   const skipped=data.skipped&&Object.keys(data.skipped).length?
    '<p class="small">Omitidos: '+Object.entries(data.skipped).map(([key,value])=>safe(key)+' ('+Number(value)+')').join(' · ')+'</p>':'';
