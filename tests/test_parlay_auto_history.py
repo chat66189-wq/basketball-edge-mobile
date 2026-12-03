@@ -45,7 +45,7 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
 
     def test_automatic_search_retries_after_new_team_boxscores(self):
         self.assertIn("if(updated.teamStatsRows>0)", HTML)
-        self.assertIn("data=await requestRecommendation(games,teamStats)", HTML)
+        self.assertIn("data=await requestRecommendation(games,teamStats,calibration.calibration_id)", HTML)
         self.assertIn("minimum_history_games:12", HTML)
 
 
