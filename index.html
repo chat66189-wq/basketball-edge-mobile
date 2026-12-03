@@ -1305,7 +1305,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    return result;
   };
   const requestCalibration=async(historyGames,historyStats)=>{
-   parlayMessage.textContent='Validando el modelo con partidos históricos fuera de muestra antes de consultar cuotas…';
+   parlayMessage.textContent='Backtest walk-forward ampliado en ejecución. Se evalúan los últimos 600 candidatos con hasta 6 minutos de presupuesto; no se consultarán cuotas hasta terminar la validación…';
    const response=await fetchWithNetworkRetry(base+'/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     games:historyGames,team_stats:historyStats,simulations:1000,minimum_history_games:12,max_games:600,only_eligible_leagues:true
    })});
@@ -1426,11 +1426,14 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
    const gate=report.calibration_gate||{};
    const g=gate.global||{};
    const pctValue=v=>v==null?'—':(Number(v)*100).toFixed(1)+'%';
-   const reasons=(gate.reasons||[]).map(reason=>'<li>'+safe(calibrationReasonLabels[reason]||reason)+'</li>').join('');
+   const marketNames={moneyline:'Ganador',spread:'Hándicap',total:'Total del partido',home_total:'Total del local',away_total:'Total del visitante'};
+   const marketReasonRows=Object.entries(gate.market_audit||{}).flatMap(([market,item])=>
+    (item.reasons||[]).map(reason=>'<li><strong>'+safe(marketNames[market]||market)+':</strong> '+safe(calibrationReasonLabels[reason]||reason)+'</li>')
+   );
+   const reasons=(marketReasonRows.length?marketReasonRows:(gate.reasons||[]).map(reason=>'<li>'+safe(calibrationReasonLabels[reason]||reason)+'</li>')).join('');
    const leagues=Object.entries(gate.competition_audit||{}).map(([name,item])=>
     '<tr><td>'+safe(name)+'</td><td>'+Number(item.games||0)+'</td><td>'+Number(item.high_confidence_games||0)+'</td><td>'+pctValue(item.high_confidence_hit_rate)+'</td><td>'+pctValue(item.high_confidence_95pct_lower_bound)+'</td><td>'+(item.eligible?'Aprobada':'Bloqueada')+'</td></tr>'
    ).join('');
-   const marketNames={moneyline:'Ganador',spread:'Hándicap',total:'Total del partido',home_total:'Total del local',away_total:'Total del visitante'};
    const marketRows=Object.entries(gate.market_audit||{}).map(([market,item])=>
     '<tr><td>'+safe(marketNames[market]||market)+'</td><td>'+Number(item.evaluated_games||0)+'</td><td>'+Number(item.high_confidence_games||0)+'</td><td>'+pctValue(item.high_confidence_hit_rate)+'</td><td>'+pctValue(item.high_confidence_95pct_lower_bound)+'</td><td>'+(item.brier_beats_baseline?'Sí':'No')+'</td><td>'+(item.eligible?'Aprobado':'Bloqueado')+'</td></tr>'
    ).join('');
@@ -1453,7 +1456,7 @@ document.getElementById('build-parlay').addEventListener('click',async()=>{
     '</details>';
    parlayResult.innerHTML='<div class="panel"><h3>Control de calibración del modelo</h3><p><strong>Estado:</strong> '+safe(gate.validation_status||'Sin validar')+'</p>'+
     '<p>Partidos fuera de muestra: '+Number(g.evaluated_games||0)+' · Acierto del favorito: '+pctValue(g.favourite_accuracy)+' · Pronósticos ≥70%: '+Number(g.high_confidence_games||0)+' · Acierto del grupo: '+pctValue(g.high_confidence_hit_rate)+' · Límite inferior 95%: '+pctValue(g.high_confidence_95pct_lower_bound)+'</p>'+
-    '<p>Brier mejor que la referencia: '+brierText+' · Límite de tiempo agotado: '+(g.backtest_timed_out?'Sí':'No')+'</p>'+
+    '<p>Brier de ganador mejor que la referencia: '+brierText+' · Límite de tiempo agotado: '+(g.backtest_timed_out?'Sí':'No')+'</p>'+
     (reasons?'<p><strong>Motivos por los que no se habilitan picks:</strong></p><ul>'+reasons+'</ul>':'')+
     marketTable+
     diagnostics+
