@@ -1777,12 +1777,16 @@ document.getElementById('football-run-backtest').addEventListener('click',async(
 
 
 async function checkFootballPublicSource(){
- footballProviderStatus.textContent='Comprobando conexión con OpenFootball (fuente pública sin clave)…';
+ footballProviderStatus.textContent='Comprobando las fuentes públicas de fútbol sin clave de API-Football…';
  try{
   const data=await footballRequest('/api/football/public/status');
-  footballProviderStatus.textContent='Fuente pública conectada · '+Number(data.datasets_available||0)+' datasets de ligas/temporadas · CC0 · sin clave de API-Football. La actualización del upstream no es en tiempo real.';
+  const sources=data.sources||[];
+  const openFootball=sources.find(item=>item.provider==='OpenFootball')||{};
+  const openMatchday=sources.find(item=>item.provider==='open-matchday')||{};
+  const expandedCount=Object.values(openMatchday.published_result_files_by_season_code||{}).reduce((sum,value)=>sum+Number(value||0),0);
+  footballProviderStatus.textContent='Fuentes públicas conectadas · OpenFootball: '+Number(openFootball.datasets_available||0)+' datasets históricos · open-matchday: '+expandedCount+' archivos de resultados de ligas/divisiones/copas · sin API-Football. open-matchday es solo para uso personal/no comercial y requiere atribución; los datos no son en vivo.';
  }catch(error){
-  footballProviderStatus.textContent='No se pudo consultar OpenFootball: '+error.message;
+  footballProviderStatus.textContent='No se pudieron consultar las fuentes públicas: '+error.message;
  }
 }
 document.getElementById('football-provider-check').addEventListener('click',checkFootballPublicSource);
