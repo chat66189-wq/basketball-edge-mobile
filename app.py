@@ -2693,7 +2693,7 @@ def _prepare_backtest_history_contexts(
                 home_key: canonical_home,
                 away_key: canonical_away,
             }
-            accepted_games.append(dict(game, competition=scope_competition, season="rolling-400d"))
+            accepted_games.append(dict(game, competition=scope_competition, season="rolling-800d"))
             for team_key, stat_row in ((home_key, home_row), (away_key, away_row)):
                 canonical = event_teams[event_id].get(team_key)
                 if canonical:
@@ -2710,7 +2710,7 @@ def _prepare_backtest_history_contexts(
                     "games": accepted_games,
                     "team_stats": scoped_stats,
                     "competition": scope_competition,
-                    "season": "rolling-400d",
+                    "season": "rolling-800d",
                 },
                 build_as_of,
             )
@@ -2734,7 +2734,7 @@ def _prepare_backtest_history_contexts(
             "history_rows": available_rows,
             "team_lookup": team_lookup,
             "competition": scope_competition,
-            "season": "rolling-400d",
+            "season": "rolling-800d",
             "counters": counters,
         }
         diagnostics["history_competitions_indexed"] += 1
