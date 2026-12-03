@@ -29,8 +29,19 @@ def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
 
 
+def _period_key(value: Any) -> str | None:
+    key = _key(value)
+    if key in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}:
+        return "full_time"
+    if key in {"firsthalf", "1sthalf", "half1", "h1", "1h", "firstperiod", "period1"}:
+        return "first_half"
+    if key in {"secondhalf", "2ndhalf", "half2", "h2", "2h", "secondperiod", "period2"}:
+        return "second_half"
+    return None
+
+
 def _period_is_fulltime(value: Any) -> bool:
-    return _key(value) in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}
+    return _period_key(value) == "full_time"
 
 
 def _outcome_key(value: Any, family: str) -> str | None:
@@ -75,8 +86,13 @@ def _outcome_key(value: Any, family: str) -> str | None:
 def _stat_metric(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
+    period = _period_key(row.get("period"))
     if "corner" in name:
-        metric = "corners"
+        metric = (
+            "corners_first_half" if period == "first_half"
+            else "corners_second_half" if period == "second_half"
+            else "corners"
+        )
     elif "yellowcard" in name or "yellowcards" in name:
         metric = "yellow_cards"
     elif "redcard" in name or "redcards" in name:
@@ -138,7 +154,7 @@ def _family(row: dict) -> str | None:
         return "double_chance"
     if "bothteamstoscore" in name or name in {"btts", "bothteamsscore"}:
         return "btts"
-    if "overunderfulltime" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
+    if "overunder" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"} or kind in {"total", "totals", "overunder"}:
         if abs(handicap % 1.0) < 1e-8:
             return "asian_total"
         return "total"
@@ -170,11 +186,18 @@ def _catalogue() -> dict[str, dict]:
     for row in rows:
         if not isinstance(row, dict) or str(row.get("sportId") or "") != str(SPORT_ID_FOOTBALL):
             continue
-        if row.get("playerProp") is not False or not _period_is_fulltime(row.get("period")):
+        if row.get("playerProp") is not False:
+            continue
+        period = _period_key(row.get("period"))
+        if period not in {"full_time", "first_half", "second_half"}:
             continue
         family = _family(row)
         if not family:
             continue
+        if period != "full_time" and family in {"stat_total"}:
+            metric = _stat_metric(row)
+            if metric not in {"corners_first_half", "corners_second_half"}:
+                continue
         raw = row.get("outcomes") or []
         outcomes: dict[str, str] = {}
         if isinstance(raw, list):
@@ -230,8 +253,9 @@ def _catalogue() -> dict[str, dict]:
                 continue
             metric = _stat_metric(row)
             maximums = {
-                "corners": 40.5, "shots": 60.5, "shots_on_target": 30.5,
-                "fouls": 60.5, "yellow_cards": 20.5, "red_cards": 5.5,
+                "corners": 40.5, "corners_first_half": 25.5, "corners_second_half": 25.5,
+                "shots": 60.5, "shots_on_target": 30.5, "fouls": 60.5,
+                "yellow_cards": 20.5, "red_cards": 5.5,
             }
             if metric not in maximums or not (0.5 <= handicap <= maximums[metric]):
                 continue
@@ -252,6 +276,7 @@ def _catalogue() -> dict[str, dict]:
 
         result[str(row.get("marketId"))] = {
             "market_id": str(row.get("marketId")),
+            "period": period,
             "family": family,
             "market_name": str(row.get("marketName") or family),
             "handicap": handicap,
@@ -295,9 +320,9 @@ def _fixture_rows(payload: Any) -> list[dict]:
 
 
 def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], captured_at: str) -> dict:
-    groups: dict[tuple[str, float | None, str | None], dict[str, dict[str, float]]] = {}
-    quote_sources: dict[tuple[str, float | None, str | None], dict[str, dict[str, str]]] = {}
-    outcome_keys_by_market: dict[tuple[str, float | None, str | None], set[str]] = {}
+    groups: dict[tuple[str, float | None, str | None, str], dict[str, dict[str, float]]] = {}
+    quote_sources: dict[tuple[str, float | None, str | None, str], dict[str, dict[str, str]]] = {}
+    outcome_keys_by_market: dict[tuple[str, float | None, str | None, str], set[str]] = {}
     for bookmaker, board in (boards or {}).items():
         if not isinstance(board, dict) or not board.get("bookmakerIsActive", True) or board.get("suspended"):
             continue
@@ -308,7 +333,8 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
             family = metadata["family"]
             line = metadata["handicap"]
             metric = metadata.get("metric")
-            key = (family, line, metric)
+            period = metadata.get("period") or "full_time"
+            key = (family, line, metric, period)
             outcome_keys_by_market.setdefault(key, set(metadata["outcome_keys"]))
             prices: dict[str, float] = {}
             changed: dict[str, str] = {}
@@ -338,7 +364,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 quote_sources.setdefault(key, {})[str(bookmaker)] = changed
 
     markets = []
-    for (family, line, metric), bookmakers in groups.items():
+    for (family, line, metric, period), bookmakers in groups.items():
         identities = {_bookmaker_identity(book) for book in bookmakers}
         identities.discard(None)
         if len(identities) < 2:
@@ -363,6 +389,8 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
         }
         stat_labels = {
             "corners": "Total de córners",
+            "corners_first_half": "Córners del primer tiempo",
+            "corners_second_half": "Córners del segundo tiempo",
             "shots": "Total de remates",
             "shots_on_target": "Total de remates al arco",
             "fouls": "Total de faltas",
@@ -370,16 +398,20 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
             "red_cards": "Total de tarjetas rojas",
         }
         market_label = stat_labels.get(metric) if family == "stat_total" else family_labels.get(family)
+        period_labels = {"first_half": " (1er tiempo)", "second_half": " (2º tiempo)"}
+        if period != "full_time" and period not in period_labels:
+            continue
         if not market_label:
             continue
         markets.append({
             "market": family,
-            "market_label": market_label,
+            "market_label": market_label + period_labels.get(period, ""),
             "line": line,
             "metric": metric,
-            "outcome_keys": sorted(outcome_keys_by_market.get((family, line, metric), set())),
+            "period": period,
+            "outcome_keys": sorted(outcome_keys_by_market.get((family, line, metric, period), set())),
             "bookmakers": bookmakers,
-            "source_changed_at": quote_sources.get((family, line, metric), {}),
+            "source_changed_at": quote_sources.get((family, line, metric, period), {}),
             "captured_at": captured_at,
             "market_identities": len(identities),
         })
