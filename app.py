@@ -73,6 +73,7 @@ MIN_AUTOMATIC_BOOKMAKER_CONSENSUS = 2
 MAX_MARKET_DISPERSION = 0.04
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 MIN_HISTORICAL_GAMES = 12
+HISTORY_LOOKBACK_DAYS = 800
 MAX_SPREAD_REFERENCE_LINE_DEVIATION = 1.0
 MAX_TOTAL_REFERENCE_LINE_DEVIATION = 6.0
 MAX_TEAM_TOTAL_REFERENCE_LINE_DEVIATION = 4.0
@@ -713,7 +714,7 @@ def _modelable_competition_labels(
     as_of: datetime,
 ) -> tuple[list[str], dict[str, dict[str, int]]]:
     """Keep only leagues with at least two teams backed by complete, point-in-time box scores."""
-    lookback_start = as_of - timedelta(days=400)
+    lookback_start = as_of - timedelta(days=HISTORY_LOOKBACK_DAYS)
     stats_by_event: dict[str, dict[str, dict[str, Any]]] = {}
     for row in all_stats:
         if not isinstance(row, dict):
@@ -820,7 +821,7 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
             f"imported_competitions={imported_labels[:12]!r}"
         )
 
-    # Use a rolling 400-day window across seasons of the SAME normalized
+    # Use a rolling 800-day window across seasons of the SAME normalized
     # competition. This supplies early-season context without mixing leagues.
     # _build_history still enforces point-in-time availability (+24h).
     lookback_start = start_time - timedelta(days=400)
@@ -849,12 +850,12 @@ def _history_scope_for_fixture(fixture: dict[str, Any], all_games: list[dict], a
             f"fixture_competition={competition!r}:normalized={normalized_competition!r}:"
             f"matching_rows={len(comp_rows)}:parseable_dates={parseable_dates}:"
             f"invalid_dates={invalid_dates}:latest_event_time={latest_text}:"
-            f"fixture_start_time={start_time.isoformat()}:lookback_days=400"
+            f"fixture_start_time={start_time.isoformat()}:lookback_days={HISTORY_LOOKBACK_DAYS}"
         )
 
     eligible_rows.sort(key=lambda item: item[0])
     scope_competition = str(eligible_rows[-1][1].get("competition") or competition)
-    history_season = "rolling-400d"
+    history_season = "rolling-800d"
     scoped_games = [
         dict(row, competition=scope_competition, season=history_season)
         for _, row in eligible_rows
@@ -2109,7 +2110,7 @@ async def recommend_parlay(request: Request):
         if excluded_competitions:
             warnings.append(
                 "Se excluyeron antes de consultar cuotas las competiciones sin al menos dos equipos "
-                f"con {minimum_history} partidos completos en los últimos 400 días: "
+                f"con {minimum_history} partidos completos en los últimos 800 días: "
                 + ", ".join(excluded_competitions)
                 + "."
             )
@@ -2605,7 +2606,7 @@ def _prepare_backtest_history_contexts(
     The old backtest called _history_scope_for_fixture for every candidate. That
     repeatedly scanned every local row and rebuilt the same TeamGame history,
     making a 600-game sample exceed the request budget. This index preserves
-    the same 400-day rolling window and 24-hour availability delay while
+    the same 800-day rolling window and 24-hour availability delay while
     reusing the immutable, pre-built history for each league.
     """
     stats_by_event: dict[str, dict[str, dict[str, Any]]] = {}
