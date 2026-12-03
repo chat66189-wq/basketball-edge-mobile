@@ -13,7 +13,7 @@ from typing import Any
 
 from oddspapi_provider import (
     OddsPapiError, _get, _odds_by_tournament_rows, _select_bookmakers,
-    _bookmaker_identity, account_status,
+    _bookmaker_identity, _cache_is_fresh, account_status,
 )
 
 SPORT_ID_FOOTBALL = 10
@@ -261,7 +261,7 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         result = _get("fixtures", params, ttl=90)
         fixture_calls += 1
         for fixture in _fixture_rows(result):
-            if str(fixture.get("sportId") or "") != str(SPORT_ID_FOOTBALL):
+            if fixture.get("sportId") is not None and str(fixture.get("sportId")) != str(SPORT_ID_FOOTBALL):
                 continue
             fixture_id = str(fixture.get("fixtureId") or "").strip()
             if not fixture_id:
@@ -308,13 +308,15 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
 
     refreshed = account_status(force_refresh=True)
     remaining = int(refreshed.get("requests_remaining") or 0)
-    markets_cached = False
-    # Cache state is held by the shared provider module; a quota check reserves one market call
-    # only when it is necessary. We require at least two bookies for each selected tournament group.
-    estimated = fixture_calls + 1 + len(groups) * 2
-    if remaining < 1 + len(groups) * 2:
+    market_request_cost = 0 if _cache_is_fresh("markets", {"language": "en"}) else 1
+    # Reserve the exact number of upcoming billable calls before starting:
+    # one call per selected bookmaker and tournament group, plus the catalogue
+    # request only when it is not already cached.
+    required_calls = market_request_cost + len(groups) * len(selected)
+    if remaining < required_calls:
         raise OddsPapiError(
-            f"Cuota mensual de OddsPapi insuficiente para consenso: quedan {remaining} llamadas y se requieren al menos {1 + len(groups) * 2}.",
+            f"Cuota mensual de OddsPapi insuficiente para consultar {len(selected)} casas en {len(groups)} grupos: "
+            f"quedan {remaining} llamadas y se requieren {required_calls}. No se rebaja el consenso.",
             429,
         )
     catalogue = _catalogue()
@@ -328,7 +330,8 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
                 ttl=30,
             )
             requests_made += 1
-            if requests_made > fixture_calls + 1:
+            if requests_made > fixture_calls:
+                # OddsPapi documents a one-second cooldown for this bulk endpoint.
                 time.sleep(1.05)
             for row in _fixture_rows(payload):
                 fixture_id = str(row.get("fixtureId") or "")
