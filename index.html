@@ -1187,7 +1187,8 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
   if(!response.ok)throw new Error(data.detail||('HTTP '+response.status));
   lastRecommendation=data;
   const stats='<p>Casa: '+safe(data.house)+' · Partidos en ventana: '+data.matches_in_window+' · Analizados: '+data.matches_analysed+' · Selecciones elegibles: '+data.eligible_market_selections+'</p>'+
-   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+'</p>';
+   '<p>Mercados guardados: '+data.quotes_supplied+' · Cotizaciones con mercado no calibrado excluidas: '+Number(data.unvalidated_market_quotes||0)+' · Sin regla OT confirmada excluidas: '+data.unconfirmed_settlement_quotes+'</p>'+
+   '<p>Mercados calibrados: '+(data.calibrated_market_types||[]).map(safe).join(', ')+' · Selecciones con consenso independiente: '+Number(data.manual_consensus_eligible_selections||0)+'</p>';
   const skips=data.skipped&&Object.keys(data.skipped).length?'<p class="small">No analizados: '+Object.entries(data.skipped).map(([k,v])=>safe(k)+' ('+v+')').join(' · ')+'</p>':'';
   let body='<div class="panel"><div class="row"><h3>Resultado con cuotas de '+safe(house)+'</h3><span class="pill">'+safe(data.status)+'</span></div>'+stats+skips;
   if(data.top_picks&&data.top_picks.length){
@@ -1202,7 +1203,9 @@ document.getElementById('build-bookmaker-parlay').addEventListener('click',async
     data.best_parlay.legs.map(c=>'<article class="record"><strong>'+safe(c.game)+'</strong><p>'+safe(c.competition)+' · '+safe(c.market_label)+' · '+safe(c.selection)+'</p><p>Cuota '+Number(c.odds).toFixed(2)+' · '+safe(c.bookmaker)+' · Probabilidad '+pct(c.probability)+'</p></article>').join('')+
     '<button class="action" type="button" data-save-combo="1">Guardar las piernas de la combinada</button>';
   }else{
-   body+='<p class="notice">No se encontró una combinada de esta casa dentro de la banda de ±5% de la cuota objetivo que mantenga todos los filtros de probabilidad.</p>';
+   body+='<p class="notice">'+(Number(data.manual_consensus_eligible_selections||0)<3?
+    'No se generó una X3: las cuotas cargadas de '+safe(house)+' no aportan consenso independiente de al menos dos operadores para cada selección. La ruta automática con OddsPapi utiliza varias casas y puede buscar una X3 en un solo operador.':
+    'No se encontró una X3 exacta dentro de la banda de ±5% de la cuota objetivo que mantenga el 70% conservador por pierna y el 30% de probabilidad conjunta.')+'</p>';
   }
   body+='<h3>Advertencias del análisis</h3><ul>'+(data.warnings||[]).map(w=>'<li class="small">'+safe(w)+'</li>').join('')+'</ul></div>';
   parlayResult.innerHTML=body;
