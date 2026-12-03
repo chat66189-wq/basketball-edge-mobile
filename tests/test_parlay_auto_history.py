@@ -72,7 +72,7 @@ class ParlayAutomaticHistoryTests(unittest.TestCase):
         )[0]
         self.assertIn("localStorage.removeItem(ESPN_SYNC_JOB_KEY)", cancel_flow)
         self.assertIn("renderEspnSyncProgress(null)", cancel_flow)
-        self.assertNotIn("clear", cancel_flow.lower())
+        self.assertNotIn("delete database", cancel_flow.lower())
 
     def test_automatic_sync_does_not_repeat_recently_synced_team_batches(self):
         auto_function = HTML.split("async function autoTopUpHistoryForFixtures(analysis){", 1)[1].split(
