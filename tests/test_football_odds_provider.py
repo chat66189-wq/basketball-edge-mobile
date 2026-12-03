@@ -60,6 +60,26 @@ class FootballOddsCatalogueTests(unittest.TestCase):
         self.assertEqual(result["1"]["family"], "one_x_two")
         self.assertEqual(result["3"]["handicap"], 2.5)
 
+    def test_fulltime_stat_total_markets_are_mapped_only_when_explicit(self):
+        rows = [
+            market(10, "Total Corners", "total", 2, ["Over", "Under"], 9.5),
+            market(11, "Total Shots on Target", "total", 2, ["Over", "Under"], 8.5),
+            market(12, "Total Fouls", "total", 2, ["Over", "Under"], 21.5),
+            market(13, "Total Yellow Cards", "total", 2, ["Over", "Under"], 4.5),
+            market(14, "Total Red Cards", "total", 2, ["Over", "Under"], 0.5),
+            market(15, "Total Cards", "total", 2, ["Over", "Under"], 5.5),
+            market(16, "Total Corners", "total", 2, ["Over", "Under"], 9.0),
+        ]
+        with patch("football_odds_provider._get", return_value=rows):
+            result = _catalogue()
+        self.assertEqual(set(result), {"10", "11", "12", "13", "14"})
+        self.assertEqual(result["10"]["metric"], "corners")
+        self.assertEqual(result["11"]["metric"], "shots_on_target")
+        self.assertEqual(result["12"]["metric"], "fouls")
+        self.assertEqual(result["13"]["metric"], "yellow_cards")
+        self.assertEqual(result["14"]["metric"], "red_cards")
+        self.assertEqual(result["10"]["family"], "stat_total")
+
     def test_safe_competition_aliases(self):
         self.assertTrue(_competition_match("English Premier League", {"premierleague"}))
         self.assertTrue(_competition_match("Spain La Liga", {"laliga"}))
