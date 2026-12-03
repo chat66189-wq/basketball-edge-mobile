@@ -78,11 +78,19 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("_history_fingerprint(all_games, all_stats)", APP)
         self.assertIn("market_type_not_validated_by_backtest", HTML)
 
-    def test_automatic_parlay_is_exactly_three_legs_and_moneyline_only(self):
+    def test_automatic_parlay_is_exactly_three_legs_and_only_market_validated_separately(self):
         self.assertIn("required_legs=3", APP)
-        self.assertIn('candidate.get("market") == "moneyline"', APP)
+        self.assertIn("candidate.get(\"market\") in permitted_market_types", APP)
+        self.assertIn("market_eligible_keys.get(candidate.get(\"market\"), eligible_competition_keys)", APP)
+        self.assertIn("MARKET_DISTRIBUTION_TYPES = (\"spread\", \"total\", \"home_total\", \"away_total\")", APP)
         self.assertIn("X3 exacta", HTML)
         self.assertIn('"required_parlay_legs": 3', APP)
+
+    def test_player_props_and_period_markets_are_not_claimed_as_validated(self):
+        self.assertIn("Props de jugadores y mercados de períodos", APP)
+        self.assertIn("MARKET_DISTRIBUTION_TYPES", APP)
+        self.assertNotIn('"player_points"', APP)
+        self.assertNotIn('"first_half_total"', APP)
 
     def test_one_tap_runs_backtest_before_odds_lookup(self):
         self.assertIn("requestCalibration(games,teamStats)", HTML)
