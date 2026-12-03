@@ -892,8 +892,8 @@ document.getElementById('espn-sync-resume-button').addEventListener('click',asyn
 
 async function autoTopUpHistoryForFixtures(analysis){
  const labels=Array.isArray(analysis.fixture_competitions_in_window)?analysis.fixture_competitions_in_window:[];
- const modelableKeys=new Set((analysis.modelable_competitions||[]).map(autoCompetitionKey));
  const supportedKeys=new Set(['nba','nbagleague','nbl','wnba','ncaadivision1men','ncaadivision1women']);
+ const minimum=Number(analysis.minimum_history_games||12);
  const deficits=Array.isArray(analysis.history_deficit_examples)?analysis.history_deficit_examples:[];
  const deficitKeys=new Set(deficits.filter(item=>
   Number(item.home_history_games??minimum)<minimum||
@@ -904,13 +904,11 @@ async function autoTopUpHistoryForFixtures(analysis){
  // diagnostics name teams below the 12-game threshold.
  const teamDeficitLabels=labels.filter(label=>deficitKeys.has(autoCompetitionKey(label)));
  const refreshLabels=[...new Set(teamDeficitLabels)];
- const unsupported=[...new Set([
-  ...missing.filter(label=>!supportedKeys.has(autoCompetitionKey(label))),
-  ...teamDeficitLabels.filter(label=>!supportedKeys.has(autoCompetitionKey(label)))
- ])];
+ const unsupported=[...new Set(
+  teamDeficitLabels.filter(label=>!supportedKeys.has(autoCompetitionKey(label)))
+ )];
  const now=Date.now();
  const audit=analysis.competition_history_audit||{};
- const minimum=Number(analysis.minimum_history_games||12);
  const candidates=refreshLabels.map(label=>{
   const key=autoCompetitionKey(label);
   if(!supportedKeys.has(key))return null;
