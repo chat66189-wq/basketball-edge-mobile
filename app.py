@@ -50,7 +50,7 @@ from scripts.edge_v15.market_pricing import price_game_market, ev_per_unit  # no
 app = FastAPI(
     title="Basketball & Football Edge Analyst v20 API",
     description="API de análisis exploratorio de básquet y fútbol. Las probabilidades no se consideran validadas ni garantizan resultados.",
-    version="20.7.0-football-exploratory",
+    version="20.8.0-public-football-markets",
 )
 
 frontend_origin = os.environ.get("FRONTEND_ORIGIN", "https://chat66189-wq.github.io")
@@ -300,12 +300,14 @@ def capabilities():
         "engine_version": "v20 source package with v15 projection and simulation modules",
         "supported_markets": sorted(SUPPORTED_MARKETS),
         "supported_sports": ["basketball", "football"],
-        "football_supported_markets": ["one_x_two", "btts", "total_half_goal_lines"],
+        "football_history_provider": "OpenFootball",
+        "football_history_api_key_required": False,
+        "football_supported_markets": ["one_x_two", "double_chance", "btts", "total_half_goal_lines"],
         "football_validation_status": "EXPLORATORY_NOT_VALIDATED",
         "stateless_requests": True,
         "persistent_server_storage": False,
         "validation_status": "EXPLORATORY_NOT_VALIDATED",
-        "note": "No authenticated GanamosVIP/Azar247 odds feed is configured. The API accepts manually captured bookmaker quote pairs for supported full-game markets; all output remains exploratory.",
+        "note": "Basketball and football market support is documented separately. Football public results use OpenFootball (no API key); real-time bookmaker prices still require an available odds feed. All output remains exploratory.",
     }
 
 
@@ -493,6 +495,55 @@ def sportapi_fixtures(league: str, date: str, limit: int = 80):
         if isinstance(exc, SportAPIError):
             raise HTTPException(status_code=exc.status, detail=str(exc))
         raise HTTPException(status_code=500, detail="sportapi_fixtures_failed")
+
+@app.get("/api/market-catalog")
+def market_catalog():
+    try:
+        from market_catalog import get_market_catalog
+        return get_market_catalog()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="market_catalog_failed") from exc
+
+
+@app.get("/api/football/public/status")
+def football_public_status():
+    try:
+        from football_public_data import status
+        return status()
+    except Exception as exc:
+        from football_public_data import PublicFootballDataError
+        if isinstance(exc, PublicFootballDataError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_public_status_failed") from exc
+
+
+@app.get("/api/football/public/leagues")
+def football_public_leagues(season: str = "2026-27", search: str | None = None):
+    try:
+        from football_public_data import catalog
+        return catalog(season, search)
+    except Exception as exc:
+        from football_public_data import PublicFootballDataError
+        if isinstance(exc, PublicFootballDataError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_public_leagues_failed") from exc
+
+
+@app.get("/api/football/public/import")
+def football_public_import(
+    code: str,
+    season: str | None = None,
+    max_seasons: int = 6,
+):
+    try:
+        from football_public_data import import_competition
+        return import_competition(code, selected_season=season, max_seasons=max_seasons)
+    except Exception as exc:
+        from football_public_data import PublicFootballDataError
+        if isinstance(exc, PublicFootballDataError):
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="football_public_import_failed") from exc
+
 
 @app.get("/api/football/provider/status")
 def football_provider_status():
