@@ -88,6 +88,19 @@ class StrictParlayPolicyTests(unittest.TestCase):
         self.assertIn("X3 exacta", HTML)
         self.assertIn('"required_parlay_legs": 3', APP)
 
+    def test_manual_quote_consensus_requires_two_houses_but_keeps_selected_house(self):
+        start = APP.index('@app.post("/api/parlay/bookmaker-recommend")')
+        end = APP.index('@app.get("/api/hoopsapi/status")', start)
+        manual_route = APP[start:end]
+        self.assertIn('quote_house not in {"GanamosVIP", "Azar247"}', manual_route)
+        self.assertIn('"bookmaker": quote_house', manual_route)
+        self.assertIn('candidate.get("bookmaker") == house', manual_route)
+        score_start = APP.index("def _score_fixture")
+        score_end = APP.index("def _score_fixture_preview", score_start)
+        score = APP[score_start:score_end]
+        self.assertIn("if bookmaker_count < MIN_AUTOMATIC_BOOKMAKER_CONSENSUS:", score)
+        self.assertIn("if max_dispersion_pp > MAX_MARKET_DISPERSION * 100.0:", score)
+
     def test_ui_discloses_brier_and_calibrated_but_not_guaranteed_parlay_status(self):
         self.assertIn("<th>Brier</th>", HTML)
         self.assertIn("CALIBRATED_MARKETS_NOT_GUARANTEED", APP)
