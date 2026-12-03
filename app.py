@@ -1538,9 +1538,7 @@ async def recommend_bookmaker_parlay(request: Request):
 
             event_id = str(item.get("event_id") or "").strip()
             competition = str(item.get("competition") or "").strip()
-            if market not in permitted_markets_by_competition.get(_normalise_competition(competition), set()):
-                unvalidated_market_quotes += 1
-                continue
+            # Calibration remains a diagnostic, not an eligibility gate in exploratory mode.
             home = str(item.get("home_team") or "").strip()
             away = str(item.get("away_team") or "").strip()
             if not event_id or not competition or not home or not away or home == away:
@@ -1827,6 +1825,7 @@ async def recommend_parlay(request: Request):
         if calibration_record.get("history_fingerprint") != _history_fingerprint(all_games, all_stats):
             raise HTTPException(status_code=409, detail="El historial local cambió después del backtest. Volvé a validar antes de buscar picks.")
         gate = calibration_record["gate"]
+        permitted_market_types = sorted(gate.get("permitted_market_types") or [])
         permitted_market_competitions = gate.get("permitted_market_competitions") or {}
         eligible_competition_keys = set()
         imported_competition_labels = sorted({
