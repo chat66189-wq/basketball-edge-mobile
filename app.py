@@ -2559,8 +2559,8 @@ async def backtest(request: Request):
         if len(all_games) > 20000 or len(all_stats) > 40000:
             raise ValueError("too_many_local_rows")
         simulations = int(payload.get("simulations", 1000))
-        if not 500 <= simulations <= 10000:
-            raise ValueError("simulations_must_be_between_500_and_10000")
+        if not 1000 <= simulations <= 10000:
+            raise ValueError("simulations_must_be_between_1000_and_10000")
         minimum_history = int(payload.get("minimum_history_games", MIN_HISTORICAL_GAMES))
         if not 8 <= minimum_history <= 30:
             raise ValueError("minimum_history_games_must_be_between_8_and_30")
