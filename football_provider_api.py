@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 BASE = "https://v3.football.api-sports.io"
 _CACHE: dict[str, tuple[float, dict]] = {}
 _LOCK = threading.Lock()
-_FINISHED = {"FT", "AET", "PEN", "AWD"}
+_FINISHED = {"FT"}
 
 
 class FootballProviderError(Exception):
@@ -206,6 +206,7 @@ def sync(league: int, season: str | int, start_date: str | None = None,
         "capture_mode": "BACKFILLED_UNVERIFIED",
         "warnings": [
             "Se importan solo resultados finales con goles válidos; no se sustituyen valores ausentes por cero.",
-            "Los datos históricos se descargan hoy y no prueban la hora exacta en que cada estadística se publicó. No sirven por sí solos para certificar un backtest point-in-time.",
+            "Solo se importan resultados FT de 90 minutos; se excluyen AET, penales y resultados administrativos para no mezclar liquidaciones.",
+            "Los datos históricos se descargan hoy y no prueban la hora exacta en que cada estadística se publicó. El modelo aplica además un corte de 24 horas antes de cada pronóstico, pero la retrocarga no certifica por sí sola un backtest point-in-time.",
         ],
     }
