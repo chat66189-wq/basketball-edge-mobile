@@ -260,13 +260,17 @@ def recommend_football_parlay(
         raise ValueError("football_window_must_be_between_0_and_7_days")
     if not math.isfinite(target_odds) or not 1.01 <= target_odds <= 100.0:
         raise ValueError("target_odds_must_be_between_1_01_and_100")
-    current = now or datetime.now(timezone.utc)
+    current = now
     competitions = _competition_labels(matches)
     if not competitions:
         raise ValueError("football_history_competition_missing")
 
     from football_odds_provider import _competition_match, _key, games as fetch_football_odds
     feed = fetch_football_odds(window_start, window_end, competitions)
+    # Provider capture timestamps are created after the request batch, so only
+    # measure quote age against a clock sampled after receiving the batch.
+    if current is None:
+        current = datetime.now(timezone.utc)
     fixtures = []
     for fixture in feed.get("games") or []:
         try:
