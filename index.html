@@ -95,7 +95,7 @@
           <div><label for="football-end">Hasta (hora local)</label><input id="football-end" type="datetime-local" required></div>
         </div>
         <label for="football-target">Cuota total objetivo</label><input id="football-target" type="number" min="1.01" max="100" step="0.01" value="4.00" required>
-        <p class="small"><strong>Mercados automáticos de fútbol:</strong> 1X2, doble oportunidad, ambos equipos marcan y total de goles con línea .5. Los demás mercados se muestran en la pestaña Mercados y se habilitarán solo al disponer de datos y liquidación adecuados.</p>
+        <p class="small"><strong>Mercados que el escáner X3 puede evaluar:</strong> 1X2, doble oportunidad, ambos equipos marcan, total y total por equipo, portería a cero, ganar sin recibir goles, par/impar, marcador correcto y hándicap europeo. También puede evaluar córners, remates, tiros al arco, faltas y tarjetas cuando hay historial suficiente y OddsPapi publica todas las selecciones; los mercados de 1.º/2.º tiempo requieren registros HT/FT válidos. Las selecciones con devolución posible y los mercados sin datos, cuotas completas, consenso y valor positivo quedan fuera de la X3.</p>
         <div class="actions"><button class="action" id="football-build-parlay" type="button">Buscar mejores picks y X3 de fútbol</button><button class="action secondary" id="football-run-backtest" type="button">Medir acierto histórico del modelo</button></div>
         <div id="football-message" class="fileline" aria-live="polite"></div>
         <div id="football-backtest-result"></div>
