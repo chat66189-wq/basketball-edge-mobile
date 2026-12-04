@@ -1848,8 +1848,11 @@ function footballPickHtml(candidate,index){
  const metricLabels={corners:'córners',corners_home:'córners del local',corners_away:'córners del visitante',corners_first_half:'córners del 1T',corners_second_half:'córners del 2T',shots:'remates',shots_home:'remates del local',shots_away:'remates del visitante',shots_on_target:'remates al arco',shots_on_target_home:'remates al arco del local',shots_on_target_away:'remates al arco del visitante',fouls:'faltas',fouls_home:'faltas del local',fouls_away:'faltas del visitante',yellow_cards:'tarjetas amarillas',yellow_cards_home:'amarillas del local',yellow_cards_away:'amarillas del visitante',red_cards:'tarjetas rojas',red_cards_home:'rojas del local',red_cards_away:'rojas del visitante'};
  const periodLabel=candidate.period==='first_half'?'primer tiempo':candidate.period==='second_half'?'segundo tiempo':'partido completo';
  const meanHome=Number(candidate.lambda_home||0),meanAway=Number(candidate.lambda_away||0);
+ const teamSpecificMetric=isStat&&/(?:_home|_away)$/.test(candidate.stat_metric||'');
  const projectionText=isStat
-  ?'Media esperada de '+safe(metricLabels[candidate.stat_metric]||'estadística')+': local '+meanHome.toFixed(2)+' · visitante '+meanAway.toFixed(2)+' · total '+Number(candidate.expected_total_stat??(meanHome+meanAway)).toFixed(2)
+  ?teamSpecificMetric
+    ?'Media esperada de '+safe(metricLabels[candidate.stat_metric]||'estadística')+': '+Number(candidate.expected_total_stat??(candidate.stat_metric.endsWith('_home')?meanHome:meanAway)).toFixed(2)
+    :'Media esperada de '+safe(metricLabels[candidate.stat_metric]||'estadística')+': local '+meanHome.toFixed(2)+' · visitante '+meanAway.toFixed(2)+' · total '+Number(candidate.expected_total_stat??(meanHome+meanAway)).toFixed(2)
   :'Goles esperados ('+periodLabel+'): local '+meanHome.toFixed(2)+' · visitante '+meanAway.toFixed(2)+' · total '+(meanHome+meanAway).toFixed(2);
  return '<article class="record"><strong>'+safe(candidate.game)+'</strong>'+
   '<p>'+safe(candidate.competition)+' · '+new Date(candidate.start_time).toLocaleString('es-AR',{dateStyle:'short',timeStyle:'short'})+'</p>'+
