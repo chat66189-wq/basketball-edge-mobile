@@ -1,7 +1,7 @@
 """OddsPapi soccer adapter (sportId=10) with exact market/outcome grouping.
 
-Only full-time 1X2, BTTS and half-goal match totals are normalized. Market IDs,
-outcome IDs and lines are taken from OddsPapi's live catalogue, never guessed.
+Only full-time markets with a complete, explicit catalogue mapping are normalized.
+Market IDs, outcome IDs, periods and lines are taken from OddsPapi's live catalogue.
 """
 from __future__ import annotations
 
@@ -29,8 +29,19 @@ def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
 
 
+def _period_key(value: Any) -> str | None:
+    key = _key(value)
+    if key in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}:
+        return "full_time"
+    if key in {"firsthalf", "halftime", "1sthalf", "half1", "h1", "1h", "firstperiod", "period1", "ht"}:
+        return "first_half"
+    if key in {"secondhalf", "2ndhalf", "half2", "h2", "2h", "secondperiod", "period2", "2ht"}:
+        return "second_half"
+    return None
+
+
 def _period_is_fulltime(value: Any) -> bool:
-    return _key(value) in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}
+    return _period_key(value) == "full_time"
 
 
 def _outcome_key(value: Any, family: str) -> str | None:
@@ -41,88 +52,260 @@ def _outcome_key(value: Any, family: str) -> str | None:
                 "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
     if family == "double_chance":
         return {"1x": "1x", "12": "12", "x2": "x2", "homedraw": "1x", "homeaway": "12", "drawaway": "x2"}.get(label)
-    if family == "btts":
+    if family in {"btts", "clean_sheet_home", "clean_sheet_away",
+                  "win_to_nil_home", "win_to_nil_away"}:
         return {"yes": "yes", "no": "no"}.get(label)
-    if family == "total":
+    if family in {"total", "team_total_home", "team_total_away", "asian_total", "stat_total"}:
         return {"over": "over", "o": "over", "under": "under", "u": "under"}.get(label)
+    if family == "odd_even":
+        return {"odd": "odd", "even": "even", "oddnumber": "odd", "evennumber": "even"}.get(label)
+    if family in {"draw_no_bet", "asian_handicap"}:
+        return {"1": "home", "home": "home", "participant1": "home", "team1": "home",
+                "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
+    if family == "three_way_handicap":
+        return {"1": "home", "home": "home", "participant1": "home", "team1": "home",
+                "x": "draw", "draw": "draw", "tie": "draw",
+                "2": "away", "away": "away", "participant2": "away", "team2": "away"}.get(label)
+    if family == "correct_score":
+        import re
+        score = re.fullmatch(r"(\d+)\s*[:\-]\s*(\d+)", str(value or "").strip())
+        if score:
+            return f"score_{int(score.group(1))}_{int(score.group(2))}"
+        aliases = {
+            "anyotherhomewin": "other_home_win",
+            "otherhomewin": "other_home_win",
+            "anyotherdraw": "other_draw",
+            "otherdraw": "other_draw",
+            "anyotherawaywin": "other_away_win",
+            "otherawaywin": "other_away_win",
+        }
+        return aliases.get(label)
     return None
+
+
+def _stat_metric(row: dict) -> str | None:
+    name = _key(row.get("marketName"))
+    kind = _key(row.get("marketType"))
+    period = _period_key(row.get("period"))
+
+    if "corner" in name:
+        base = "corners"
+    elif "yellowcard" in name or "yellowcards" in name:
+        base = "yellow_cards"
+    elif "redcard" in name or "redcards" in name:
+        base = "red_cards"
+    elif "shotontarget" in name or "shotsontarget" in name or "ontarget" in name:
+        base = "shots_on_target"
+    elif "shot" in name:
+        base = "shots"
+    elif "foul" in name:
+        base = "fouls"
+    else:
+        return None
+
+    home_side = any(token in name for token in ("hometeam", "participant1", "team1")) or name.startswith("home")
+    away_side = any(token in name for token in ("awayteam", "participant2", "team2")) or name.startswith("away")
+    if home_side and away_side:
+        return None
+    if home_side or away_side:
+        if period != "full_time":
+            return None
+        return f"{base}_{'home' if home_side else 'away'}"
+
+    if base == "corners" and period == "first_half":
+        metric = "corners_first_half"
+    elif base == "corners" and period == "second_half":
+        metric = "corners_second_half"
+    elif period in {"first_half", "second_half"}:
+        return None
+    else:
+        metric = base
+
+    if not (
+        "total" in name or "overunder" in name
+        or kind in {"total", "totals", "overunder", "totalpoints"}
+    ):
+        return None
+    return metric
 
 
 def _family(row: dict) -> str | None:
     name = _key(row.get("marketName"))
     kind = _key(row.get("marketType"))
+    try:
+        handicap = float(row.get("handicap"))
+    except (TypeError, ValueError):
+        handicap = 0.0
+
+    if _stat_metric(row):
+        return "stat_total"
+    if "hometeamtotal" in name or "hometeamgoals" in name or "totalgoalshome" in name:
+        return "team_total_home"
+    if "awayteamtotal" in name or "awayteamgoals" in name or "totalgoalsaway" in name:
+        return "team_total_away"
+    if "cleansheet" in name:
+        if any(token in name for token in ("home", "participant1", "team1")):
+            return "clean_sheet_home"
+        if any(token in name for token in ("away", "participant2", "team2")):
+            return "clean_sheet_away"
+    if "wintonil" in name or "wintosnil" in name:
+        if any(token in name for token in ("home", "participant1", "team1")):
+            return "win_to_nil_home"
+        if any(token in name for token in ("away", "participant2", "team2")):
+            return "win_to_nil_away"
+    if "oddeven" in name or name in {"oddoreven", "totalgoalsparimpar"}:
+        return "odd_even"
+    if "drawnobet" in name:
+        return "draw_no_bet"
+    if "correctscore" in name or "exactscore" in name:
+        return "correct_score"
+    if "europeanhandicap" in name or "threewayhandicap" in name or kind in {"europeanhandicap", "handicap3way"}:
+        return "three_way_handicap"
+    if "asianhandicap" in name or kind in {"asianhandicap", "handicap2way"}:
+        return "asian_handicap"
+
     if kind == "1x2" or name in {"fulltimeresult", "matchresult", "fulltime1x2", "1x2"}:
         return "one_x_two"
     if "doublechance" in name or "doublechance" in kind:
         return "double_chance"
     if "bothteamstoscore" in name or name in {"btts", "bothteamsscore"}:
         return "btts"
-    if "overunderfulltime" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
+    if "overunder" in name or "totalgoals" in name or name in {"fulltimeoverunder", "overundergoals"}:
+        if abs(handicap % 1.0) < 1e-8:
+            return "asian_total"
         return "total"
     return None
-
 
 def _catalogue() -> dict[str, dict]:
     rows = _get("markets", {"language": "en"}, ttl=86400)
     if not isinstance(rows, list):
         raise OddsPapiError("OddsPapi devolvió un catálogo de mercados inesperado.")
     result: dict[str, dict] = {}
+    fixed_sides = {
+        "one_x_two": {"home", "draw", "away"},
+        "double_chance": {"1x", "12", "x2"},
+        "btts": {"yes", "no"},
+        "total": {"over", "under"},
+        "stat_total": {"over", "under"},
+        "team_total_home": {"over", "under"},
+        "team_total_away": {"over", "under"},
+        "clean_sheet_home": {"yes", "no"},
+        "clean_sheet_away": {"yes", "no"},
+        "win_to_nil_home": {"yes", "no"},
+        "win_to_nil_away": {"yes", "no"},
+        "odd_even": {"odd", "even"},
+        "draw_no_bet": {"home", "away"},
+        "asian_total": {"over", "under"},
+        "asian_handicap": {"home", "away"},
+        "three_way_handicap": {"home", "draw", "away"},
+    }
     for row in rows:
         if not isinstance(row, dict) or str(row.get("sportId") or "") != str(SPORT_ID_FOOTBALL):
             continue
-        if row.get("playerProp") is not False or not _period_is_fulltime(row.get("period")):
+        if row.get("playerProp") is not False:
+            continue
+        period = _period_key(row.get("period"))
+        if period not in {"full_time", "first_half", "second_half"}:
             continue
         family = _family(row)
         if not family:
             continue
-        expected = {
-            "one_x_two": {"home", "draw", "away"},
-            "double_chance": {"1x", "12", "x2"},
-            "btts": {"yes", "no"},
-            "total": {"over", "under"},
-        }[family]
+        if period != "full_time" and family in {"stat_total"}:
+            metric = _stat_metric(row)
+            if metric not in {"corners_first_half", "corners_second_half"}:
+                continue
         raw = row.get("outcomes") or []
-        outcomes = {}
+        outcomes: dict[str, str] = {}
         if isinstance(raw, list):
-            for item in raw:
-                if isinstance(item, dict) and item.get("outcomeId") is not None:
-                    side = _outcome_key(item.get("outcomeName"), family)
-                    if side:
-                        outcomes[str(item["outcomeId"])] = side
+            iterable = ((item.get("outcomeId"), item.get("outcomeName"))
+                        for item in raw if isinstance(item, dict))
         elif isinstance(raw, dict):
-            for outcome_id, item in raw.items():
-                label = item.get("outcomeName") if isinstance(item, dict) else item
-                side = _outcome_key(label, family)
-                if side:
-                    outcomes[str(outcome_id)] = side
-        if set(outcomes.values()) != expected:
+            iterable = ((outcome_id, item.get("outcomeName") if isinstance(item, dict) else item)
+                        for outcome_id, item in raw.items())
+        else:
+            continue
+        for outcome_id, outcome_name in iterable:
+            if outcome_id is None:
+                continue
+            side = _outcome_key(outcome_name, family)
+            if side:
+                outcomes[str(outcome_id)] = side
+        if len(outcomes) != len(set(outcomes.values())):
             continue
         try:
             market_length = int(row.get("marketLength") or 0)
         except (TypeError, ValueError):
             continue
-        if market_length != len(expected):
+        if market_length != len(outcomes):
             continue
+        side_keys = set(outcomes.values())
+        if family == "correct_score":
+            exact_scores = {key for key in side_keys if key.startswith("score_")}
+            required_other = {"other_home_win", "other_draw", "other_away_win"}
+            if len(exact_scores) < 4 or not required_other.issubset(side_keys):
+                continue
+        elif side_keys != fixed_sides.get(family):
+            continue
+
         handicap = None
-        if family == "total":
+        if family in {"total", "team_total_home", "team_total_away"}:
             try:
                 handicap = float(row.get("handicap"))
             except (TypeError, ValueError):
                 continue
-            # Totals with an integer or quarter line need a push/Asian settlement
-            # distribution. This v1 adapter only admits half-goal binary settlement.
             if not (0.5 <= handicap <= 8.5) or abs(handicap % 1.0 - 0.5) > 1e-8:
                 continue
+        elif family == "asian_total":
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            if not (0.5 <= handicap <= 8.5) or round(handicap % 1.0, 8) not in {0.0, 0.5}:
+                continue
+        elif family == "stat_total":
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            metric = _stat_metric(row)
+            maximums = {
+                "corners": 40.5, "corners_home": 40.5, "corners_away": 40.5,
+                "corners_first_half": 25.5, "corners_second_half": 25.5,
+                "shots": 60.5, "shots_home": 60.5, "shots_away": 60.5,
+                "shots_on_target": 30.5, "shots_on_target_home": 30.5, "shots_on_target_away": 30.5,
+                "fouls": 60.5, "fouls_home": 60.5, "fouls_away": 60.5,
+                "yellow_cards": 20.5, "yellow_cards_home": 20.5, "yellow_cards_away": 20.5,
+                "red_cards": 5.5, "red_cards_home": 5.5, "red_cards_away": 5.5,
+            }
+            if metric not in maximums or not (0.5 <= handicap <= maximums[metric]):
+                continue
+            if abs(handicap % 1.0 - 0.5) > 1e-8:
+                continue
+        elif family in {"asian_handicap", "three_way_handicap"}:
+            try:
+                handicap = float(row.get("handicap"))
+            except (TypeError, ValueError):
+                continue
+            if family == "asian_handicap":
+                if not (-4.0 <= handicap <= 4.0) or round(handicap % 1.0, 8) not in {0.0, 0.5}:
+                    continue
+            elif not (-3.0 <= handicap <= 3.0) or not handicap.is_integer() or handicap == 0:
+                continue
+        else:
+            handicap = None
+
         result[str(row.get("marketId"))] = {
             "market_id": str(row.get("marketId")),
+            "period": period,
             "family": family,
             "market_name": str(row.get("marketName") or family),
             "handicap": handicap,
             "outcomes": outcomes,
+            "outcome_keys": sorted(side_keys),
             "market_type": str(row.get("marketType") or ""),
+            "metric": _stat_metric(row) if family == "stat_total" else None,
         }
     return result
-
 
 def _fixture_competition(fixture: dict) -> str:
     for field in ("tournamentName", "tournamentSlug", "categoryName"):
@@ -157,8 +340,9 @@ def _fixture_rows(payload: Any) -> list[dict]:
 
 
 def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], captured_at: str) -> dict:
-    groups: dict[tuple[str, float | None], dict[str, dict[str, float]]] = {}
-    quote_sources: dict[tuple[str, float | None], dict[str, dict[str, str]]] = {}
+    groups: dict[tuple[str, float | None, str | None, str], dict[str, dict[str, float]]] = {}
+    quote_sources: dict[tuple[str, float | None, str | None, str], dict[str, dict[str, str]]] = {}
+    outcome_keys_by_market: dict[tuple[str, float | None, str | None, str], set[str]] = {}
     for bookmaker, board in (boards or {}).items():
         if not isinstance(board, dict) or not board.get("bookmakerIsActive", True) or board.get("suspended"):
             continue
@@ -168,7 +352,10 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 continue
             family = metadata["family"]
             line = metadata["handicap"]
-            key = (family, line)
+            metric = metadata.get("metric")
+            period = metadata.get("period") or "full_time"
+            key = (family, line, metric, period)
+            outcome_keys_by_market.setdefault(key, set(metadata["outcome_keys"]))
             prices: dict[str, float] = {}
             changed: dict[str, str] = {}
             for outcome_id, outcome in (market.get("outcomes") or {}).items():
@@ -187,12 +374,7 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                     continue
                 prices[side] = price
                 changed[side] = str(player.get("changedAt") or player.get("bookmakerChangedAt") or "")
-            expected = {
-                "one_x_two": {"home", "draw", "away"},
-                "double_chance": {"1x", "12", "x2"},
-                "btts": {"yes", "no"},
-                "total": {"over", "under"},
-            }[family]
+            expected = set(metadata["outcome_keys"])
             if set(prices) != expected:
                 continue
             group = groups.setdefault(key, {})
@@ -202,22 +384,54 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
                 quote_sources.setdefault(key, {})[str(bookmaker)] = changed
 
     markets = []
-    for (family, line), bookmakers in groups.items():
+    for (family, line, metric, period), bookmakers in groups.items():
         identities = {_bookmaker_identity(book) for book in bookmakers}
         identities.discard(None)
         if len(identities) < 2:
             continue
+        family_labels = {
+            "one_x_two": "Resultado final 1X2",
+            "double_chance": "Doble oportunidad",
+            "btts": "Ambos equipos marcan",
+            "total": "Total de goles",
+            "team_total_home": "Total de goles del local",
+            "team_total_away": "Total de goles del visitante",
+            "clean_sheet_home": "Local mantiene la portería a cero",
+            "clean_sheet_away": "Visitante mantiene la portería a cero",
+            "win_to_nil_home": "Local gana sin recibir goles",
+            "win_to_nil_away": "Visitante gana sin recibir goles",
+            "odd_even": "Total de goles par/impar",
+            "draw_no_bet": "Empate no válido",
+            "asian_total": "Total asiático de goles",
+            "asian_handicap": "Hándicap asiático",
+            "three_way_handicap": "Hándicap europeo",
+            "correct_score": "Marcador correcto",
+        }
+        stat_labels = {
+            "corners": "Total de córners",
+            "corners_first_half": "Córners del primer tiempo",
+            "corners_second_half": "Córners del segundo tiempo",
+            "shots": "Total de remates",
+            "shots_on_target": "Total de remates al arco",
+            "fouls": "Total de faltas",
+            "yellow_cards": "Total de tarjetas amarillas",
+            "red_cards": "Total de tarjetas rojas",
+        }
+        market_label = stat_labels.get(metric) if family == "stat_total" else family_labels.get(family)
+        period_labels = {"first_half": " (1er tiempo)", "second_half": " (2º tiempo)"}
+        if period != "full_time" and period not in period_labels:
+            continue
+        if not market_label:
+            continue
         markets.append({
             "market": family,
-            "market_label": {
-                "one_x_two": "Resultado final 1X2",
-                "double_chance": "Doble oportunidad",
-                "btts": "Ambos equipos marcan",
-                "total": "Total de goles",
-            }[family],
+            "market_label": market_label + period_labels.get(period, ""),
             "line": line,
+            "metric": metric,
+            "period": period,
+            "outcome_keys": sorted(outcome_keys_by_market.get((family, line, metric, period), set())),
             "bookmakers": bookmakers,
-            "source_changed_at": quote_sources.get((family, line), {}),
+            "source_changed_at": quote_sources.get((family, line, metric, period), {}),
             "captured_at": captured_at,
             "market_identities": len(identities),
         })
@@ -388,5 +602,21 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "bookmaker_count": len(selected),
         "tournaments_queried": chosen_tournaments,
         "market_catalogue_size": len(catalogue),
-        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hubo mercados full-time 1X2, doble oportunidad, BTTS o totales .5 que cumplieran los controles de catálogo y consenso.",
+        "supported_market_families": sorted({item["family"] for item in catalogue.values()}),
+        "supported_market_periods": sorted({
+            f'{item["family"]}:{item.get("period") or "full_time"}'
+            for item in catalogue.values()
+        }),
+        "normalized_market_count": sum(len(item.get("markets") or []) for item in games_out),
+        "normalized_market_families": sorted({
+            market["market"]
+            for item in games_out
+            for market in (item.get("markets") or [])
+        }),
+        "normalized_market_periods": sorted({
+            f'{market["market"]}:{market.get("period") or "full_time"}'
+            for item in games_out
+            for market in (item.get("markets") or [])
+        }),
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no se identificaron mercados FT completos y compatibles en al menos dos casas independientes para ninguno.",
     }

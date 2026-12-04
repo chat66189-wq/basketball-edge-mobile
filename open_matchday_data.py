@@ -35,7 +35,8 @@ _PROVIDER_WARNINGS = [
     "open-matchday se ofrece para uso personal/no comercial y requiere atribución. No redistribuyas sus datos ni los uses como feed comercial.",
     "La compilación agrega fuentes externas cuyos propios términos siguen aplicando. Los datos pueden contener errores, retrasos o campos faltantes; verificá la información antes de apostar.",
     "La actualización publicada es diaria, no en vivo. No contiene cuotas actuales, xG, alineaciones ni lesiones.",
-    "El modelo actual solo estima mercados derivados de goles. Aunque se importen tiros, córners y tarjetas, esos mercados no se habilitan automáticamente hasta contar con modelos y validación propios.",
+    "El motor también estima algunos totales FT de córners, remates, tiros al arco, faltas y tarjetas cuando hay al menos 40 partidos de liga y 8 observaciones por equipo para esa estadística; si no, se abstiene.",
+    "La cobertura estadística es irregular: los campos vacíos significan dato no disponible, nunca cero. Los mercados de primer/segundo tiempo, córners por mitad, secuencias y jugadores siguen sujetos a requisitos adicionales.",
 ]
 
 
@@ -151,6 +152,8 @@ def catalog(season: str = "2026-27", search: str | None = None) -> dict:
             "has_shots": True,
             "has_corners": True,
             "has_cards": True,
+            "has_half_time_scores": True,
+            "match_stat_coverage_is_sparse": True,
             "has_xg": False,
             "has_lineups": False,
             "has_odds": False,
@@ -262,6 +265,20 @@ def _normalise_csv_rows(text: str, folder: str, season: str, season_code: str) -
             value = _optional_int(row, key)
             if value is not None:
                 game[key] = value
+        ht_home = game.get("ht_home")
+        ht_away = game.get("ht_away")
+        if ht_home is not None and ht_away is not None and ht_home <= home_goals and ht_away <= away_goals:
+            game["second_half_home_goals"] = home_goals - ht_home
+            game["second_half_away_goals"] = away_goals - ht_away
+        raw_goal_minutes = str(row.get("goal_minutes") or "").strip()
+        if raw_goal_minutes and len(raw_goal_minutes) <= 500:
+            try:
+                minutes = [int(part.strip()) for part in raw_goal_minutes.split(",")]
+            except ValueError:
+                minutes = []
+            if minutes and len(minutes) <= 20 and all(1 <= minute <= 130 for minute in minutes):
+                if minutes == sorted(minutes):
+                    game["goal_minutes"] = ",".join(str(minute) for minute in minutes)
         games.append(game)
     return games, skipped
 
@@ -288,6 +305,28 @@ def import_competition(code: str) -> dict:
         raise OpenMatchdayDataError("El archivo publicado no contiene resultados finalizados válidos.", 422)
     league = _league_index().get(folder, {})
     name = league.get("name") or re.sub(r"[_-]+", " ", folder).title()
+    stat_pairs = {
+        "half_time_scores": ("ht_home", "ht_away"),
+        "second_half_goals": ("second_half_home_goals", "second_half_away_goals"),
+        "corners": ("home_corners", "away_corners"),
+        "shots": ("home_shots", "away_shots"),
+        "shots_on_target": ("home_target", "away_target"),
+        "fouls": ("home_fouls", "away_fouls"),
+        "yellow_cards": ("home_yellow", "away_yellow"),
+        "red_cards": ("home_red", "away_red"),
+        "first_half_corners": ("home_corners_1h", "away_corners_1h"),
+        "second_half_corners": ("home_corners_2h", "away_corners_2h"),
+    }
+    stat_coverage = {}
+    for metric, fields in stat_pairs.items():
+        available = sum(
+            1 for game in games
+            if all(field in game for field in fields)
+        )
+        stat_coverage[metric] = {
+            "matches_with_both_team_values": available,
+            "percentage_of_imported_matches": round(available / len(games) * 100.0, 1),
+        }
     return {
         "provider": "open-matchday",
         "source_license": "personal_non_commercial_with_attribution",
@@ -302,6 +341,7 @@ def import_competition(code: str) -> dict:
         "games": games,
         "games_received": len(games),
         "completed_games": len(games),
+        "stat_coverage": stat_coverage,
         "unscored_fixtures_skipped": 0,
         "invalid_rows_skipped": skipped,
         "retrieved_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",

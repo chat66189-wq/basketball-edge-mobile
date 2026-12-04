@@ -62,7 +62,7 @@ class FootballMarketTests(unittest.TestCase):
         self.assertEqual(_outcome_key("X2", "double_chance"), "x2")
         self.assertIsNone(_outcome_key("Home or Draw", "double_chance"))
 
-    def test_cross_sport_market_catalog_marks_unmodelled_markets_as_blocked(self):
+    def test_cross_sport_market_catalog_enables_modelled_data_backed_markets(self):
         catalog = get_market_catalog()
         basketball = catalog["sports"]["basketball"]
         football = catalog["sports"]["football"]
@@ -70,8 +70,20 @@ class FootballMarketTests(unittest.TestCase):
         self.assertIn("double_chance", {item["market_id"] for item in football})
         player_points = next(item for item in basketball if item["market_id"] == "player_points")
         corners = next(item for item in football if item["market_id"] == "corners")
+        offsides = next(item for item in football if item["market_id"] == "offsides")
         self.assertFalse(player_points["automatic_pick_eligible"])
-        self.assertFalse(corners["automatic_pick_eligible"])
+        self.assertTrue(corners["automatic_pick_eligible"])
+        self.assertEqual(corners["status"], "modelled")
+        self.assertFalse(offsides["automatic_pick_eligible"])
+        for market_id in {
+            "team_total", "correct_score", "clean_sheet", "win_to_nil",
+            "odd_even", "three_way_handicap", "first_half", "second_half",
+            "team_corners", "team_stat_totals", "corners_first_half", "corners_second_half",
+            "yellow_cards", "red_cards", "fouls", "shots", "shots_on_target",
+        }:
+            item = next(item for item in football if item["market_id"] == market_id)
+            self.assertEqual(item["status"], "modelled")
+            self.assertTrue(item["automatic_pick_eligible"])
         self.assertFalse(catalog["catalog_is_exhaustive"])
 
 
