@@ -1845,7 +1845,7 @@ document.getElementById('football-import-history').addEventListener('click',asyn
 
 function footballPickHtml(candidate,index){
  const isStat=candidate.market==='stat_total';
- const metricLabels={corners:'córners',corners_home:'córners del local',corners_away:'córners del visitante',corners_first_half:'córners del 1T',corners_second_half:'córners del 2T',shots:'remates',shots_on_target:'remates al arco',fouls:'faltas',yellow_cards:'tarjetas amarillas',red_cards:'tarjetas rojas'};
+ const metricLabels={corners:'córners',corners_home:'córners del local',corners_away:'córners del visitante',corners_first_half:'córners del 1T',corners_second_half:'córners del 2T',shots:'remates',shots_home:'remates del local',shots_away:'remates del visitante',shots_on_target:'remates al arco',shots_on_target_home:'remates al arco del local',shots_on_target_away:'remates al arco del visitante',fouls:'faltas',fouls_home:'faltas del local',fouls_away:'faltas del visitante',yellow_cards:'tarjetas amarillas',yellow_cards_home:'amarillas del local',yellow_cards_away:'amarillas del visitante',red_cards:'tarjetas rojas',red_cards_home:'rojas del local',red_cards_away:'rojas del visitante'};
  const periodLabel=candidate.period==='first_half'?'primer tiempo':candidate.period==='second_half'?'segundo tiempo':'partido completo';
  const meanHome=Number(candidate.lambda_home||0),meanAway=Number(candidate.lambda_away||0);
  const projectionText=isStat
