@@ -1407,8 +1407,20 @@ def extract_public_search_links(page: str) -> list[dict[str, str]]:
         pass
     results = list(parser.links)
     seen = {item.get("url") for item in results}
-    # Some SERPs embed external result URLs in script/config JSON rather than
-    # ordinary anchors. Keep only absolute HTTP links; callers still validate host.
+
+    # Bing's public RSS results are not anchor elements.
+    for item in re.findall(r"(?is)<item\\b[^>]*>(.*?)</item>", page or ""):
+        link_match = re.search(r"(?is)<link[^>]*>\\s*(.*?)\\s*</link>", item)
+        if not link_match:
+            continue
+        url = unwrap_search_url(link_match.group(1).strip())
+        title_match = re.search(r"(?is)<title[^>]*>\\s*(.*?)\\s*</title>", item)
+        title = re.sub(r"<[^>]+>", " ", title_match.group(1)).strip() if title_match else ""
+        if url.startswith("http") and url not in seen:
+            results.append({"url": url, "title": title, "snippet": ""})
+            seen.add(url)
+
+    # Some SERPs embed external result URLs in script/config JSON rather than anchors.
     for raw_url in re.findall(r"https?://[^\\s\\\"'<>]+", page or ""):
         url = unwrap_search_url(raw_url.rstrip("),.;"))
         if url not in seen:
@@ -1438,11 +1450,12 @@ async def find_public_match_stats(
     )
     search_urls = []
     for query in query_templates:
+        encoded = quote_plus(query)
         search_urls.extend([
-            "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
-            "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
-            "https://www.google.com/search?q=" + quote_plus(query) + "&num=10",
-            "https://search.brave.com/search?q=" + quote_plus(query) + "&source=web",
+            "https://www.bing.com/search?q=" + encoded + "&count=10",
+            "https://www.bing.com/search?format=rss&q=" + encoded,
+            "https://html.duckduckgo.com/html/?q=" + encoded,
+            "https://www.google.com/search?q=" + encoded + "&num=10",
         ])
 
     semaphore = asyncio.Semaphore(8)
