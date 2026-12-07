@@ -1507,10 +1507,17 @@ async def find_public_match_stats(
     rows = [row for row, _ in fetched if row]
     errors.extend(error for _, error in fetched if error)
     if not rows:
+        search_hosts = sorted({
+            (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
+            for item in entries
+            if item.get("url", "").startswith("http")
+        })
         errors.append(
             f'Estadísticas públicas no verificadas para {fixture["home"]} vs {fixture["away"]} '
             f'({fixture["date"]}); buscadores disponibles {engines_ok}/{len(search_urls)}, '
-            f'enlaces candidatos {len(candidates)}. No se inventaron valores.'
+            f'enlaces inspeccionados {len(entries)}, dominios detectados '
+            f'{", ".join(search_hosts[:12]) or "ninguno"}, candidatos válidos {len(candidates)}. '
+            "No se inventaron valores."
         )
     return merge_matches([rows]) if rows else [], errors
 
