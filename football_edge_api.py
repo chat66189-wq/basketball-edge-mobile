@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -33,7 +33,7 @@ app.add_middleware(
 HTTP = httpx.AsyncClient(
     timeout=httpx.Timeout(40.0, connect=15.0),
     follow_redirects=True,
-    headers={"User-Agent": "Mozilla/5.0 (compatible; FootballEdge/1.3; +https://football-edge-mobile.onrender.com)",
+    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/json,text/csv,*/*"},
 )
 CACHE: dict[str, tuple[datetime, Any]] = {}
@@ -88,6 +88,19 @@ ALIASES = [
     {"boca juniors", "boca"},
     {"sevilla", "sevilla fc", "sevilla futbol club", "sevilla futbol club s a d"},
     {"malaga", "malaga cf", "malaga club de futbol", "malaga club de futbol s a d"},
+    {"molynes united", "molynes", "molynes united fc"},
+    {"humble lions", "humble lion", "humble lion fc", "humble lions fc"},
+    {"mount pleasant", "mount pleasant academy", "mount pleasant fa"},
+    {"chapelton", "chapelton maroons", "phoenix chapelton maroons"},
+    {"treasure beach", "treasure beach fc"},
+    {"tru juice", "tru-juice", "tru juice fc"},
+    {"portmore", "portmore united", "portmore united fc"},
+    {"montego bay", "montego bay united", "montego bay united fc"},
+    {"waterhouse", "waterhouse fc"},
+    {"cavalier", "cavalier fc"},
+    {"arnett gardens", "arnett gardens fc"},
+    {"dunbeholden", "dunbeholden fc"},
+    {"tivoli", "tivoli gardens"},
 ]
 
 def norm(value: Any) -> str:
@@ -132,7 +145,7 @@ def parse_date(value: Any) -> str | None:
         return None
     # Keep complete human-readable dates; truncate only ISO timestamps.
     candidate = text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else text
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y"):
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%d %B %Y"):
         try:
             return datetime.strptime(candidate, fmt).date().isoformat()
         except ValueError:
@@ -910,6 +923,285 @@ def apply_statz_metric(
     return updated
 
 
+class MatchAnchorCollector(HTMLParser):
+    """Collects public match links and their visible text from ordinary HTML pages."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+        self.current = None
+        self.depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and self.current is None:
+            self.current = {"url": dict(attrs).get("href", ""), "parts": []}
+            self.depth = 1
+        elif self.current is not None:
+            self.depth += 1
+
+    def handle_endtag(self, tag):
+        if self.current is None:
+            return
+        self.depth -= 1
+        if tag == "a" and self.depth <= 0:
+            text_value = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
+            if text_value:
+                self.links.append({"url": self.current["url"], "text": text_value})
+            self.current = None
+            self.depth = 0
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["parts"].append(data)
+
+
+BETEXPLORER_TEAM_URLS = {
+    "molynes united": "https://www.betexplorer.com/football/team/molynes-united/EqamFmnd/results/",
+    "humble lions": "https://www.betexplorer.com/football/team/humble-lions/lGr4z8rK/results/",
+}
+
+
+def target_at_edge(text: str, team: str) -> tuple[str, str] | None:
+    """Splits two visible team labels when the searched club is at either edge."""
+    value = re.sub(r"\s+", " ", str(text or "")).strip(" \t\r\n-|")
+    aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
+    aliases.add(norm(team))
+    for alias in sorted((x for x in aliases if x), key=len, reverse=True):
+        pattern = r"(?<![A-Za-z0-9])" + r"[\s\-_]+".join(re.escape(x) for x in alias.split()) + r"(?![A-Za-z0-9])"
+        found = re.search(pattern, value, re.IGNORECASE)
+        if not found:
+            continue
+        before = value[:found.start()].strip(" \t\r\n-|")
+        after = value[found.end():].strip(" \t\r\n-|")
+        if not before and after:
+            return team, after
+        if before and not after:
+            return before, team
+    return None
+
+
+def parse_betexplorer_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads played match rows from BetExplorer's public HTML results page."""
+    output = []
+    seen = set()
+
+    # First try the table structure, where home, away, full-time score and date
+    # normally occupy separate cells.
+    for table in extract_html_tables(page):
+        for cells in table:
+            if not cells:
+                continue
+            date_index = next((i for i, value in enumerate(cells) if parse_date(value)), None)
+            score_index = next((i for i, value in enumerate(cells) if parse_score_pair(value)[0] is not None), None)
+            if date_index is None or score_index is None or score_index < 2:
+                continue
+            home = re.sub(r"^\d+\.\s*Round\s*", "", cells[score_index - 2]).strip()
+            away = cells[score_index - 1].strip()
+            if not home or not away or not (same_team(team, home) or same_team(team, away)):
+                continue
+            gh, ga = parse_score_pair(cells[score_index])
+            row = make_match(
+                date_value=cells[date_index], home=home, away=away, gh=gh, ga=ga,
+                competition="Competición actual", source="BetExplorer resultados",
+            )
+            if row:
+                row["source_urls"] = [source_url]
+                row["source_checks"] = ["BetExplorer resultados"]
+                row["verification_level"] = "single-public-source"
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+
+    # BetExplorer also has a div-rendered layout on some pages; read each round block.
+    if len(output) < 10:
+        plain = html_text(page)
+        row_pattern = re.compile(
+            r"\b\d{1,2}\.\s*Round\b(.*?)(?=\b\d{1,2}\.\s*Round\b|\bHelp:|\bCopyright|$)",
+            re.IGNORECASE | re.DOTALL,
+        )
+        for match in row_pattern.finditer(plain):
+            segment = match.group(1)
+            date_match = re.search(r"\b\d{2}\.\d{2}\.\d{4}\b", segment)
+            score_match = re.search(r"(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?!\d)", segment)
+            if not date_match or not score_match:
+                continue
+            sides = target_at_edge(segment[:score_match.start()], team)
+            if not sides:
+                continue
+            home, away = sides
+            row = make_match(
+                date_value=date_match.group(0), home=home, away=away,
+                gh=score_match.group(1), ga=score_match.group(2),
+                competition="Competición actual", source="BetExplorer resultados",
+            )
+            if row:
+                row["source_urls"] = [source_url]
+                row["source_checks"] = ["BetExplorer resultados"]
+                row["verification_level"] = "single-public-source"
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+
+    today = date.today().isoformat()
+    return sorted(
+        [row for row in output if row["date"] <= today],
+        key=lambda row: row["date"],
+        reverse=True,
+    )
+
+
+def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads completed FT/AET/PEN match links from BeSoccer's public team history."""
+    parser = MatchAnchorCollector()
+    parser.feed(page or "")
+    output = []
+    seen = set()
+    for link in parser.links:
+        label = link["text"]
+        if not re.match(r"^(?:FT|AET|PEN)\s+", label, re.IGNORECASE):
+            continue
+        date_match = re.search(r"(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})$", label)
+        if not date_match:
+            continue
+        match_date = parse_date(date_match.group(1))
+        if not match_date or match_date > date.today().isoformat():
+            continue
+        body = label[:date_match.start()].strip()
+        body = re.sub(r"^(?:FT|AET|PEN)\s+", "", body, flags=re.IGNORECASE)
+        round_match = re.search(
+            r"\b(?:Round|Matchday|Week|Jornada|Fecha)\s+\d+\s+",
+            body,
+            re.IGNORECASE,
+        )
+        if round_match:
+            body = body[round_match.end():].strip()
+        score_match = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", body)
+        if not score_match:
+            continue
+        home = body[:score_match.start()].strip(" -|")
+        away = body[score_match.end():].strip(" -|")
+        if not home or not away or not (same_team(team, home) or same_team(team, away)):
+            continue
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=score_match.group(1), ga=score_match.group(2),
+            competition="Competición actual", source="BeSoccer resultados",
+        )
+        if row:
+            row["source_urls"] = [source_url]
+            row["source_checks"] = ["BeSoccer resultados"]
+            row["verification_level"] = "single-public-source"
+            key = match_key(row)
+            if key not in seen:
+                seen.add(key)
+                output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def resolve_betexplorer_team_url(team: str) -> str | None:
+    known = BETEXPLORER_TEAM_URLS.get(norm(team))
+    if known:
+        return known
+    query = quote_plus(f'site:betexplorer.com/football/team "{team}" results fixtures')
+    search_urls = [
+        "https://www.bing.com/search?q=" + query + "&count=10",
+        "https://html.duckduckgo.com/html/?q=" + query,
+    ]
+    semaphore = asyncio.Semaphore(2)
+    pages = await asyncio.gather(*(bounded_fetch(url, semaphore) for url in search_urls))
+    for _, page in pages:
+        for entry in parse_search_results(page or ""):
+            url = entry.get("url", "")
+            host = (urlparse(url).hostname or "").lower()
+            path = urlparse(url).path
+            if "betexplorer.com" not in host or "/football/team/" not in path:
+                continue
+            if norm(team) not in norm(entry.get("title", "") + " " + entry.get("snippet", "")):
+                continue
+            base = path.rstrip("/")
+            if not base.endswith("/results"):
+                base += "/results"
+            return "https://www.betexplorer.com" + base + "/"
+    return None
+
+
+async def load_public_team_history(team: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Gets current results from public HTML pages only; no sports API or API key."""
+    bet_url = await resolve_betexplorer_team_url(team)
+    besoccer_slug = norm(team).replace(" ", "-")
+    besoccer_url = f"https://www.besoccer.com/team/matches/{besoccer_slug}"
+
+    async def fetch(url: str, source: str):
+        try:
+            page = await get_text(url, ttl_hours=1)
+            return source, url, page, None
+        except Exception as exc:
+            return source, url, None, f"{source}: {type(exc).__name__}: {str(exc)[:160]}"
+
+    requests = [fetch(besoccer_url, "BeSoccer")]
+    if bet_url:
+        requests.append(fetch(bet_url, "BetExplorer"))
+    else:
+        return [], [f"BetExplorer: no se encontró una ficha pública para {team}."]
+
+    results = await asyncio.gather(*requests)
+    pages = {}
+    errors = []
+    for source, url, page, error in results:
+        if error:
+            errors.append(error)
+        elif page:
+            pages[source] = (url, page)
+
+    bet_rows = []
+    beso_rows = []
+    if "BetExplorer" in pages:
+        url, page = pages["BetExplorer"]
+        bet_rows = parse_betexplorer_profile(team, page, url)
+    if "BeSoccer" in pages:
+        url, page = pages["BeSoccer"]
+        beso_rows = parse_besoccer_profile(team, page, url)
+
+    if not bet_rows:
+        errors.append(f"BetExplorer: no se pudieron extraer resultados de {team}.")
+    if not beso_rows:
+        errors.append(f"BeSoccer: no se pudieron extraer resultados de {team}.")
+
+    # BetExplorer anchors the published date. BeSoccer may render a match one day
+    # later due to timezone differences; we still require identical teams and score.
+    verified = []
+    for primary in bet_rows:
+        matches = []
+        for secondary in beso_rows:
+            if not (
+                same_team(primary["home"], secondary["home"])
+                and same_team(primary["away"], secondary["away"])
+                and primary["home_goals"] == secondary["home_goals"]
+                and primary["away_goals"] == secondary["away_goals"]
+            ):
+                continue
+            try:
+                delta = abs(
+                    (date.fromisoformat(primary["date"]) - date.fromisoformat(secondary["date"])).days
+                )
+            except ValueError:
+                continue
+            if delta <= 1:
+                matches.append(secondary)
+        if not matches:
+            continue
+        secondary = matches[0]
+        row = primary.copy()
+        row["sources"] = sorted(set(primary.get("sources", []) + secondary.get("sources", [])))
+        row["source_checks"] = ["BetExplorer resultados", "BeSoccer resultados"]
+        row["source_urls"] = sorted(set(primary.get("source_urls", []) + secondary.get("source_urls", [])))
+        row["verification_level"] = "two-public-source-consensus"
+        verified.append(row)
+
+    return verified, errors
+
+
 async def load_statz_team(team: str) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Scrapes public Statz HTML pages; no sports API, API key or paid feed is called."""
     slug = statz_slug(team)
@@ -1100,39 +1392,6 @@ class AnalyzeRequest(BaseModel):
 async def health():
     return {"ok": True, "name": "Football Edge API", "version": APP_VERSION}
 
-@app.get("/api/source-check")
-async def source_check(team: str):
-    slug = norm(team).replace(" ", "-")
-    gsa = {
-        "molynes united": "https://globalsportsarchive.com/en/soccer/team/molynes-united-fc/10526/matches",
-        "humble lions": "https://globalsportsarchive.com/en/soccer/team/humble-lion-fc/15496/matches",
-    }.get(norm(team))
-    urls = {
-        "statz": f"https://statz.ai/team/{statz_slug(team)}",
-        "besoccer": f"https://www.besoccer.com/team/matches/{slug}",
-        "kodata": f"https://bet.kodataltd.org/results/team/{slug}",
-    }
-    if gsa:
-        urls["global_sports_archive"] = gsa
-    async def check(name, url):
-        try:
-            response = await HTTP.get(url, timeout=18.0)
-            body = response.text
-            return {
-                "source": name, "status": response.status_code,
-                "url": str(response.url), "bytes": len(response.content),
-                "content_type": response.headers.get("content-type", ""),
-                "title": (re.search(r"<title[^>]*>(.*?)</title>", body, re.I|re.S).group(1).strip()
-                          if re.search(r"<title[^>]*>(.*?)</title>", body, re.I|re.S) else ""),
-                "tables": len(extract_html_tables(body)),
-                "text_preview": html_text(body)[:260],
-            }
-        except Exception as exc:
-            return {"source": name, "url": url, "error": type(exc).__name__ + ": " + str(exc)[:220]}
-    results = await asyncio.gather(*(check(name, url) for name, url in urls.items()))
-    return {"team": team, "checks": results}
-
-
 @app.post("/api/analyze")
 async def analyze(body: AnalyzeRequest):
     if norm(body.home) == norm(body.away):
@@ -1169,6 +1428,19 @@ async def analyze(body: AnalyzeRequest):
     else:
         statz_away_rows, away_errors, away_meta = statz_results[1]
     source_errors.extend(home_errors + away_errors)
+
+    # Fallback for clubs whose Statz page is unavailable: cross-check current
+    # results from two public HTML pages before adding them to the last-10 sample.
+    if len(statz_home_rows) < 10:
+        public_home_rows, public_home_errors = await load_public_team_history(home_name)
+        source_errors.extend(public_home_errors)
+        if len(public_home_rows) >= 10:
+            statz_home_rows = public_home_rows
+    if len(statz_away_rows) < 10:
+        public_away_rows, public_away_errors = await load_public_team_history(away_name)
+        source_errors.extend(public_away_errors)
+        if len(public_away_rows) >= 10:
+            statz_away_rows = public_away_rows
 
     # If Statz still lists a fixture as "next" but that fixture should already be finished,
     # require agreement from two different public websites before inserting it into either history.
@@ -1314,12 +1586,11 @@ async def analyze(body: AnalyzeRequest):
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Sin APIs deportivas ni claves externas: se consultan páginas HTML públicas de equipos y estadísticas, "
-            "más archivos CSV históricos descargables para el cara a cara. "
-            "Los últimos diez se toman exclusivamente de la tabla actual de cada equipo. "
-            "Si una página de equipo sigue mostrando como próximo un encuentro cuya fecha ya pasó, "
-            "se buscan resultados en páginas públicas y se exige que dos dominios independientes coincidan. "
-            "Los desacuerdos o datos no publicados no se convierten en ceros ni se rellenan con promedios."
+            "Sin APIs deportivas ni claves externas: se consultan páginas HTML públicas de Statz, BetExplorer y BeSoccer, "
+            "además de archivos CSV históricos descargables únicamente para el cara a cara. "
+            "Cuando Statz no entrega diez resultados, se intenta recuperar el historial desde BetExplorer y contrastar cada marcador "
+            "con BeSoccer; para confirmar un partido deben coincidir local, visitante y marcador, tolerando un día de diferencia "
+            "por zonas horarias. Los partidos sin coincidencia no entran en la muestra y las estadísticas no publicadas permanecen vacías."
         ),
     }
 
