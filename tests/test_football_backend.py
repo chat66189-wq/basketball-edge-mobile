@@ -8,7 +8,8 @@ from datetime import date
 
 from football_edge_api import (
     enrich_matches_from_pool,
-    find_public_match_stats,\n    get_text,
+    find_public_match_stats,
+    get_text,
     load_open_matchday_current_season,
     merge_matches,
     open_matchday_folders_for_analysis,
