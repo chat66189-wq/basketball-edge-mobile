@@ -8,7 +8,9 @@ from starlette.middleware.cors import CORSMiddleware
 from datetime import date, timedelta
 
 from football_edge_api import (
-    AnalyzeRequest,\n    analyze,\n    enrich_matches_from_pool,
+    AnalyzeRequest,
+    analyze,
+    enrich_matches_from_pool,
     extract_labelled_stat_pair,
     find_public_match_stats,
     get_text,
@@ -368,7 +370,7 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
         )
         rows, errors = await find_public_match_stats(fixture_row)
-        self.assertTrue(rows, msg="No verifiable 365Scores/SportingLife H2H stats found: " + repr(errors))
+        self.assertTrue(rows, msg="No verifiable Sporting Life date-indexed H2H stats found: " + repr(errors))
         row = rows[0]
         self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
         self.assertEqual((row["sot_home"], row["sot_away"]), (3, 6))
