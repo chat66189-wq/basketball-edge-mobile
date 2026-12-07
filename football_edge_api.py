@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 OPEN_MATCHDAY_TREE = "https://api.github.com/repos/oladeeayo/open-matchday/git/trees/master?recursive=1"
 OPEN_MATCHDAY_RAW = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
@@ -163,8 +163,17 @@ def csv_rows(text: str) -> list[dict[str, str]]:
     except Exception:
         return []
 
+def canonical_team_key(value: Any) -> str:
+    normalized = norm(value)
+    aliases = ALIAS_LOOKUP.get(normalized)
+    return min(aliases) if aliases else normalized
+
 def match_key(row: dict[str, Any]) -> tuple[str, str, str]:
-    return (str(row.get("date") or ""), norm(row.get("home")), norm(row.get("away")))
+    return (
+        str(row.get("date") or ""),
+        canonical_team_key(row.get("home")),
+        canonical_team_key(row.get("away")),
+    )
 
 def make_match(
     *,
@@ -208,6 +217,8 @@ def make_match(
         "first_goal_known": bool(first_goal_known),
         "competition": competition or "Competición no identificada",
         "sources": [source] if source else [],
+        "data_conflict": False,
+        "score_conflicts": [],
     }
 
 def first_goal_map(goal_rows: list[dict[str, str]]) -> dict[tuple[str, str, str], str | None]:
@@ -369,10 +380,21 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 merged[key] = row.copy()
                 continue
             old = merged[key]
+            old_score = (old.get("home_goals"), old.get("away_goals"))
+            new_score = (row.get("home_goals"), row.get("away_goals"))
+            if old_score != new_score:
+                old["data_conflict"] = True
+                conflicts = old.setdefault("score_conflicts", [])
+                conflict = {
+                    "score": f'{new_score[0]}-{new_score[1]}',
+                    "sources": list(row.get("sources", [])),
+                }
+                if conflict not in conflicts:
+                    conflicts.append(conflict)
             old_priority = max((priority.get(s, 0) for s in old["sources"]), default=0)
             new_priority = max((priority.get(s, 0) for s in row["sources"]), default=0)
             for field, value in row.items():
-                if field in {"sources", "date", "home", "away"}:
+                if field in {"sources", "date", "home", "away", "data_conflict", "score_conflicts"}:
                     continue
                 if value is None:
                     continue
@@ -381,7 +403,7 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
             old["sources"] = sorted(set(old["sources"] + row["sources"]))
             if old.get("competition") == "Competición no identificada":
                 old["competition"] = row.get("competition")
-    return sorted(merged.values(), key=lambda x: x["date"], reverse=True)
+    return sorted(merged.values(), key=lambda x: (x["date"], x.get("home", ""), x.get("away", "")), reverse=True)
 
 def best_team_name(query: str, rows: list[dict[str, Any]]) -> tuple[str | None, list[str]]:
     counts = Counter()
@@ -390,29 +412,36 @@ def best_team_name(query: str, rows: list[dict[str, Any]]) -> tuple[str | None, 
         counts[row["away"]] += 1
     names = list(counts.keys())
     q = norm(query)
+
+    # Accept only exact team names or an explicit alias. Similar spellings
+    # are suggestions, never an automatic club selection.
     exact = [n for n in names if same_team(query, n)]
     if exact:
         exact.sort(key=lambda n: (counts[n], len(n)), reverse=True)
         return exact[0], exact[:5]
-    # Recognize common Spanish club names even when a provider uses a variant
-    # or its current-season file has not yet indexed the club.
+
     known_names = {
         "sevilla": "Sevilla FC", "sevilla fc": "Sevilla FC",
         "malaga": "Malaga CF", "malaga cf": "Malaga CF",
     }
     if q in known_names:
         return known_names[q], [known_names[q]]
+
     ranked = sorted(
         ((SequenceMatcher(None, q, norm(n)).ratio(), counts[n], n) for n in names),
         reverse=True,
     )
-    suggestions = [n for score, _, n in ranked[:5] if score >= 0.55]
-    if ranked and ranked[0][0] >= 0.82 and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.04):
-        return ranked[0][2], suggestions
+    suggestions = [n for score, _, n in ranked[:5] if score >= 0.50]
     return None, suggestions
 
 def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
-    return [r for r in rows if same_team(team, r["home"]) or same_team(team, r["away"])]
+    today = date.today().isoformat()
+    return [
+        r for r in rows
+        if r.get("date") and r["date"] <= today
+        and not r.get("data_conflict", False)
+        and (same_team(team, r["home"]) or same_team(team, r["away"]))
+    ]
 
 def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
     is_home = same_team(team, row["home"])
@@ -441,6 +470,8 @@ def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
         "date": row["date"], "team": team,
         "opponent": row["away"] if is_home else row["home"],
         "home": row["home"], "away": row["away"],
+        "home_goals": row["home_goals"], "away_goals": row["away_goals"],
+        "sources": row.get("sources", []),
         "team_side": "home" if is_home else "away",
         "team_goals": gf, "opponent_goals": ga, "total_goals": gf + ga,
         "result": result,
@@ -525,7 +556,8 @@ async def analyze(body: AnalyzeRequest):
     cutoff = cutoff_date.isoformat()
     h2h = [
         r for r in all_rows
-        if r["date"] >= cutoff
+        if r["date"] >= cutoff and r["date"] <= today.isoformat()
+        and not r.get("data_conflict", False)
         and ((same_team(r["home"], home_name) and same_team(r["away"], away_name))
              or (same_team(r["home"], away_name) and same_team(r["away"], home_name)))
     ]
@@ -536,6 +568,11 @@ async def analyze(body: AnalyzeRequest):
         "away_name": away_name,
         "home_matches_found": len(home_all),
         "away_matches_found": len(away_all),
+        "history_status": {
+            "home_last10_complete": len(home_last) == 10,
+            "away_last10_complete": len(away_last) == 10,
+            "excluded_score_conflicts": sum(1 for row in all_rows if row.get("data_conflict")),
+        },
         "home_last10": [team_view(r, home_name) for r in home_last],
         "away_last10": [team_view(r, away_name) for r in away_last],
         "h2h": h2h,
@@ -554,7 +591,10 @@ async def analyze(body: AnalyzeRequest):
         "coverage_note": (
             "Se fusionan los datos de las fuentes disponibles. El archivo Football Charts cubre resultados de 92 ligas entre 2023 y julio de 2026; "
             "Open-Matchday publica la temporada 2026/27 de 75 competiciones; football-data.co.uk aporta estadísticas históricas para varias ligas europeas. "
-            "No todos los proveedores publican tiros, córners, tarjetas ni el autor del primer gol en todos los encuentros."
+            "Los nombres de equipos se resuelven solo por coincidencia exacta o alias explícito; las similitudes de escritura son sugerencias, nunca selecciones automáticas. "
+            "Los duplicados entre fuentes se fusionan por fecha y equipos normalizados. Si dos fuentes discrepan en el marcador, el encuentro se excluye del historial. "
+            "El informe usa los últimos partidos localizados y verificados; si no hay diez de cada equipo, no publica coincidencias como si la muestra estuviera completa. "
+            "Las estadísticas de tiros, córners, tarjetas y primer gol dependen de la cobertura de cada proveedor."
         ),
     }
 
