@@ -392,10 +392,18 @@ def enrich_matches_from_pool(
             and same_fixture_result(base, row, max_days=max_days)
             and any(row.get(field) is not None for field in STAT_PAIR_FIELDS)
         ]
-        candidate_dates = {row.get("date") for row in candidates}
-        if candidates and len(candidate_dates) == 1:
+        if candidates:
+            distances = [
+                match_day_distance(base.get("date"), row.get("date"))
+                for row in candidates
+            ]
+            nearest = min(value for value in distances if value is not None)
+            selected = [
+                row for row, distance in zip(candidates, distances)
+                if distance == nearest
+            ]
             aligned = []
-            for candidate in candidates:
+            for candidate in selected:
                 copy = dict(candidate)
                 copy["date"] = base["date"]
                 aligned.append(copy)
