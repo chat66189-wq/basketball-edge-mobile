@@ -1260,34 +1260,35 @@ def extract_labelled_stat_pair(
 ) -> tuple[int, int] | None:
     """Find a home/away number pair adjacent to an explicit statistic label."""
     raw = re.sub(r"\s+", " ", str(text_value or ""))
-    for label in labels:
-        after = re.compile(
-            rf"(?:^|[^A-Za-z])(?:{label})"
-            rf"(?:\s*[:\-]\s*|\s+)"
-            rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
-            re.IGNORECASE,
+    found_pairs = []
+    for priority, label in enumerate(labels):
+        patterns = (
+            re.compile(
+                rf"(?:^|[^A-Za-z])(?:{label})"
+                rf"(?:\s*[:\-]\s*|\s+)"
+                rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                rf"(?<!\d)(\d{{1,2}})\s+(?:{label})\s+"
+                rf"(\d{{1,2}})(?!\d)",
+                re.IGNORECASE,
+            ),
+            re.compile(
+                rf"(?<!\d)(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})\s+(?:{label})(?![A-Za-z])",
+                re.IGNORECASE,
+            ),
         )
-        found = after.search(raw)
-        if found:
-            return int(found.group(1)), int(found.group(2))
-
-        around = re.compile(
-            rf"(?<!\d)(\d{{1,2}})\s+(?:{label})\s+"
-            rf"(\d{{1,2}})(?!\d)",
-            re.IGNORECASE,
-        )
-        found = around.search(raw)
-        if found:
-            return int(found.group(1)), int(found.group(2))
-
-        before = re.compile(
-            rf"(?<!\d)(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})\s+(?:{label})(?![A-Za-z])",
-            re.IGNORECASE,
-        )
-        found = before.search(raw)
-        if found:
-            return int(found.group(1)), int(found.group(2))
-    return None
+        for pattern in patterns:
+            found = pattern.search(raw)
+            if found:
+                found_pairs.append(
+                    (found.start(), priority, int(found.group(1)), int(found.group(2)))
+                )
+    if not found_pairs:
+        return None
+    _, _, first_value, second_value = min(found_pairs, key=lambda item: (item[0], item[1]))
+    return first_value, second_value
 
 
 def team_mentioned_in_text(team: str, text_value: str) -> bool:
@@ -1367,7 +1368,6 @@ def parse_public_match_stats_page(
 
 
 MATCH_STATS_DOMAINS = {
-    "365scores.com",
     "sportinglife.com",
     "espn.com",
     "skysports.com",
@@ -1375,10 +1375,44 @@ MATCH_STATS_DOMAINS = {
 }
 
 
+class SearchLinkCollector(HTMLParser):
+    """Collects outbound anchors from search HTML even when SERP wrappers change."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "a":
+            values = dict(attrs)
+            href = values.get("href", "")
+            if href:
+                self.current = {"url": unwrap_search_url(href), "parts": []}
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "a" and self.current is not None:
+            label = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
+            self.links.append({"url": self.current["url"], "title": label, "snippet": ""})
+            self.current = None
+
+
+def extract_public_search_links(page: str) -> list[dict[str, str]]:
+    parser = SearchLinkCollector()
+    try:
+        parser.feed(page or "")
+    except Exception:
+        pass
+    return parser.links
+
+
 async def find_public_match_stats(
     fixture: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Finds and verifies a public match report; no sports API endpoints are used."""
+    """Finds a public match report; accepts stats only after score/team/date checks."""
     try:
         d = date.fromisoformat(fixture["date"])
     except (KeyError, ValueError):
@@ -1388,30 +1422,41 @@ async def find_public_match_stats(
         f"{d.day} {d.strftime('%B %Y')}",
         f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
     ]
-    query = (
-        f'"{fixture["home"]}" "{fixture["away"]}" '
-        f'("{date_labels[0]}" OR "{date_labels[1]}") '
-        "match statistics shots on target corners yellow cards red cards"
+    names = f'"{fixture["home"]}" "{fixture["away"]}"'
+    date_query = f'("{date_labels[0]}" OR "{date_labels[1]}")'
+    query_templates = (
+        f'site:sportinglife.com/football/live {names} {date_query} stats',
+        f'site:tribuna.com/en/match {names} {date_query} statistics',
+        f'site:tribuna.com/es/match {names} {date_query} estadísticas',
+        f'site:skysports.com/football {names} {date_query} stats',
     )
-    urls = [
-        "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
-        "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
-    ]
+    search_urls = []
+    for query in query_templates:
+        search_urls.extend([
+            "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
+            "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
+        ])
+
+    semaphore = asyncio.Semaphore(6)
 
     async def fetch_search(url: str):
-        try:
-            return url, await get_text(url, ttl_hours=6), None
-        except Exception as exc:
-            return url, None, type(exc).__name__
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=6), None
+            except Exception as exc:
+                return url, None, type(exc).__name__
 
-    search_results = await asyncio.gather(*(fetch_search(url) for url in urls))
-    entries = []
+    search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
     errors = []
-    for url, page, error in search_results:
+    entries = []
+    engines_ok = 0
+    for search_url, page, error in search_results:
         if error:
-            errors.append(f"buscador {urlparse(url).hostname}: {error}")
-        elif page:
-            entries.extend(parse_search_results(page))
+            errors.append(f"buscador {urlparse(search_url).hostname}: {error}")
+            continue
+        engines_ok += 1
+        entries.extend(parse_search_results(page))
+        entries.extend(extract_public_search_links(page))
 
     candidates = []
     seen = set()
@@ -1423,32 +1468,41 @@ async def find_public_match_stats(
             continue
         if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
             continue
+        if host == "sportinglife.com" and "/football/live/" not in parsed.path:
+            continue
+        if host == "tribuna.com" and "/match/" not in parsed.path:
+            continue
         seen.add(url)
-        # A result snippet can occasionally carry all stats itself; accept it only
-        # if the strict fixture identity checks also pass.
-        snippet_row = parse_public_match_stats_page(fixture, entry.get("snippet", ""), url)
-        if snippet_row:
-            candidates.append(snippet_row)
-        else:
-            candidates.append({"url": url, "title": entry.get("title", ""), "snippet": entry.get("snippet", "")})
 
-    candidates = candidates[:6]
+        # Sporting Life stores the detailed statistics on a /stats sub-page.
+        if host == "sportinglife.com" and not parsed.path.rstrip("/").endswith("/stats"):
+            url = parsed._replace(path=parsed.path.rstrip("/") + "/stats").geturl()
+        candidates.append({"url": url, "title": entry.get("title", ""), "snippet": entry.get("snippet", "")})
+
+    # Prefer Sporting Life and Tribuna candidates, which expose the complete
+    # statistics table in server-rendered HTML.
+    candidates.sort(key=lambda item: (
+        0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
+        1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
+    ))
+    candidates = candidates[:10]
 
     async def fetch_candidate(item):
-        if "url" not in item:
-            return item
         try:
             page = await get_text(item["url"], ttl_hours=24)
-        except Exception:
-            return None
-        return parse_public_match_stats_page(fixture, page, item["url"])
+        except Exception as exc:
+            return None, f'{urlparse(item["url"]).hostname}: {type(exc).__name__}'
+        row = parse_public_match_stats_page(fixture, page, item["url"])
+        return row, None if row else f'{urlparse(item["url"]).hostname}: página recibida pero no validada'
 
     fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
-    rows = [row for row in fetched if row]
+    rows = [row for row, _ in fetched if row]
+    errors.extend(error for _, error in fetched if error)
     if not rows:
         errors.append(
             f'Estadísticas públicas no verificadas para {fixture["home"]} vs {fixture["away"]} '
-            f'({fixture["date"]}); no se inventaron valores.'
+            f'({fixture["date"]}); buscadores disponibles {engines_ok}/{len(search_urls)}, '
+            f'enlaces candidatos {len(candidates)}. No se inventaron valores.'
         )
     return merge_matches([rows]) if rows else [], errors
 
