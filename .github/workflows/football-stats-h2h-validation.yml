@@ -3,6 +3,8 @@ name: Football stats and H2H validation
 on:
   push:
     branches: ["feature/football-stats-h2h"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
