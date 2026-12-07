@@ -505,6 +505,13 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (3, 4))
         self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (1, 2))
         self.assertEqual((home_h2h["team_red"], away_h2h["team_red"]), (0, 0))
+
+        self.assertEqual((home_h2h["total_shots"], away_h2h["total_shots"]), (26, 26))
+        self.assertEqual((home_h2h["total_sot"], away_h2h["total_sot"]), (9, 9))
+        self.assertEqual((home_h2h["total_corners"], away_h2h["total_corners"]), (7, 7))
+        self.assertEqual((home_h2h["total_yellow"], away_h2h["total_yellow"]), (3, 3))
+        self.assertEqual((home_h2h["total_red"], away_h2h["total_red"]), (0, 0))
+        self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
         self.assertIn("sportinglife.com", " ".join(home_h2h.get("sources", [])))
         self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
 
