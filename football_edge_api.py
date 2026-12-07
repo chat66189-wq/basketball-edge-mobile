@@ -640,9 +640,13 @@ def date_mentioned(text: str, date_value: str) -> bool:
         d.isoformat(),
         f"{d.day} {d.strftime('%B %Y')}",
         f"{d.day} {d.strftime('%b %Y')}",
+        f"{d.strftime('%B')} {d.day}, {d.year}",
+        f"{d.strftime('%b')} {d.day}, {d.year}",
+        f"{d.day} {d.strftime('%B')}, {d.year}",
         d.strftime("%d/%m/%Y"),
         f"{d.day}/{d.month}/{d.year}",
         f"{d.month}/{d.day}/{d.year}",
+        d.strftime("%Y/%m/%d"),
     ]
     ntext = norm(text)
     return any(norm(item) in ntext for item in variants)
@@ -1285,11 +1289,6 @@ async def analyze(body: AnalyzeRequest):
             "Los desacuerdos o datos no publicados no se convierten en ceros ni se rellenan con promedios."
         ),
     }
-
-@app.get("/api/debug/public-consensus")
-async def debug_public_consensus(home: str = "Abha", away: str = "Al Kholood", match_date: str = "2026-12-07"):
-    return await verify_public_fixture(home, away, match_date)
-
 
 @app.on_event("shutdown")
 async def shutdown_event():
