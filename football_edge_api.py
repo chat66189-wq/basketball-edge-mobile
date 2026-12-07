@@ -1286,6 +1286,11 @@ async def analyze(body: AnalyzeRequest):
         ),
     }
 
+@app.get("/api/debug/public-consensus")
+async def debug_public_consensus(home: str = "Abha", away: str = "Al Kholood", match_date: str = "2026-12-07"):
+    return await verify_public_fixture(home, away, match_date)
+
+
 @app.on_event("shutdown")
 async def shutdown_event():
     await HTTP.aclose()
