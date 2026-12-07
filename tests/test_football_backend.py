@@ -11,9 +11,9 @@ from football_edge_api import (
     AnalyzeRequest,
     analyze,
     enrich_matches_from_pool,
-    extract_labelled_stat_pair,
+    extract_labelled_stat_pair,\n    extract_html_tables,
     find_public_match_stats,
-    get_text,
+    get_text,\n    html_text,
     load_open_matchday_current_season,
     merge_matches,
     open_matchday_folders_for_analysis,
@@ -345,6 +345,16 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             any(row.get("corners_home") is not None or row.get("corners_away") is not None for row in barcelona),
             "The Barcelona current-season CSV rows contain no corner data.",
         )
+
+    async def test_scangoal_h2h_public_page_exposes_match_history_table(self):
+        url = "https://scangoal.com/h2h/barcelona-vs-manchester-city"
+        page = await get_text(url, ttl_hours=0)
+        self.assertTrue(page, "ScanGoal returned an empty H2H page.")
+        tables = extract_html_tables(page)
+        print("SCANGOAL_TABLES", [table[:8] for table in tables[:5]])
+        plain = html_text(page)
+        self.assertIn("Head-to-head history", plain)
+        self.assertIn("31.07.24", plain)
 
     async def test_sportinglife_public_stats_page_is_accessible_and_parseable(self):
         fixture_row = fixture(
