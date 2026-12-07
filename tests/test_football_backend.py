@@ -433,8 +433,9 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             ga=2,
             source="Football Charts",
         )
+        cutoff = today.replace(year=today.year - 3)
         old_h2h = fixture(
-            day=(today - timedelta(days=365 * 3 + 1)).isoformat(),
+            day=(cutoff - timedelta(days=1)).isoformat(),
             home="Barcelona",
             away="Manchester City",
             gh=1,
