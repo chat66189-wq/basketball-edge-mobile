@@ -1266,32 +1266,27 @@ def extract_labelled_stat_pair(
     text_value: str,
     labels: tuple[str, ...],
 ) -> tuple[int, int] | None:
-    """Find a home/away number pair adjacent to an explicit statistic label."""
+    """Finds two values immediately after a statistic label.
+
+    It deliberately does not read number pairs before a label: the preceding
+    number can be the away value of the previous statistic (e.g. total shots
+    followed immediately by shots on target).
+    """
     raw = re.sub(r"\s+", " ", str(text_value or ""))
-    found_pairs = []
+    matches = []
     for priority, label in enumerate(labels):
-        patterns = (
-            re.compile(
-                rf"(?:^|[^A-Za-z])(?:{label})"
-                rf"(?:\s*[:\-]\s*|\s+)"
-                rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
-                re.IGNORECASE,
-            ),
-            re.compile(
-                rf"(?<!\d)(\d{{1,2}})\s+(?:{label})\s+"
-                rf"(\d{{1,2}})(?!\d)",
-                re.IGNORECASE,
-            ),
+        pattern = re.compile(
+            rf"(?:^|[^A-Za-z])(?:{label})"
+            rf"(?:\s*[:\-]\s*|\s+)"
+            rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
+            re.IGNORECASE,
         )
-        for pattern in patterns:
-            found = pattern.search(raw)
-            if found:
-                found_pairs.append(
-                    (found.start(), priority, int(found.group(1)), int(found.group(2)))
-                )
-    if not found_pairs:
+        found = pattern.search(raw)
+        if found:
+            matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
+    if not matches:
         return None
-    _, _, first_value, second_value = min(found_pairs, key=lambda item: (item[0], item[1]))
+    _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
     return first_value, second_value
 
 
@@ -1410,7 +1405,16 @@ def extract_public_search_links(page: str) -> list[dict[str, str]]:
         parser.feed(page or "")
     except Exception:
         pass
-    return parser.links
+    results = list(parser.links)
+    seen = {item.get("url") for item in results}
+    # Some SERPs embed external result URLs in script/config JSON rather than
+    # ordinary anchors. Keep only absolute HTTP links; callers still validate host.
+    for raw_url in re.findall(r"https?://[^\\s\\\"'<>]+", page or ""):
+        url = unwrap_search_url(raw_url.rstrip("),.;"))
+        if url not in seen:
+            results.append({"url": url, "title": "", "snippet": ""})
+            seen.add(url)
+    return results
 
 
 async def find_public_match_stats(
@@ -1426,22 +1430,22 @@ async def find_public_match_stats(
         f"{d.day} {d.strftime('%B %Y')}",
         f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
     ]
-    names = f'"{fixture["home"]}" "{fixture["away"]}"'
-    date_query = f'("{date_labels[0]}" OR "{date_labels[1]}")'
+    names = f'{fixture["home"]} {fixture["away"]}'
     query_templates = (
-        f'site:sportinglife.com/football/live {names} {date_query} stats',
-        f'site:tribuna.com/en/match {names} {date_query} statistics',
-        f'site:tribuna.com/es/match {names} {date_query} estadísticas',
-        f'site:skysports.com/football {names} {date_query} stats',
+        f'site:sportinglife.com/football/live {names} {d.year} statistics',
+        f'site:tribuna.com {names} {d.year} shots corners cards',
+        f'{names} "{date_labels[0]}" "shots on target" corners cards',
     )
     search_urls = []
     for query in query_templates:
         search_urls.extend([
             "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
             "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
+            "https://www.google.com/search?q=" + quote_plus(query) + "&num=10",
+            "https://search.brave.com/search?q=" + quote_plus(query) + "&source=web",
         ])
 
-    semaphore = asyncio.Semaphore(6)
+    semaphore = asyncio.Semaphore(8)
 
     async def fetch_search(url: str):
         async with semaphore:
