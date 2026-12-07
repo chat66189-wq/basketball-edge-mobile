@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import csv
 import io
 import re
@@ -8,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -17,7 +18,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 APP_VERSION = "1.4.0"
-OPEN_MATCHDAY_RAW = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -517,6 +517,36 @@ def extract_statz_page_meta(team: str, page: str) -> dict[str, Any]:
     return {"updated_date": updated_date, "next_fixture": next_fixture}
 
 
+def unwrap_search_url(href: str) -> str:
+    try:
+        parsed = urlparse(href)
+        params = parse_qs(parsed.query)
+        host = (parsed.hostname or "").lower()
+        if "duckduckgo.com" in host and params.get("uddg"):
+            return unquote(params["uddg"][0])
+        if "google." in host and params.get("q"):
+            return unquote(params["q"][0])
+        if "bing.com" in host and params.get("u"):
+            token = params["u"][0]
+            if token.startswith("a1"):
+                token = token[2:]
+            try:
+                padding = "=" * (-len(token) % 4)
+                decoded = base64.urlsafe_b64decode(token + padding).decode("utf-8", "ignore")
+                if decoded.startswith("http"):
+                    return decoded
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return href
+
+
+def flexible_team_pattern(team: str) -> str:
+    tokens = norm(team).split()
+    return r"[\s\-_]+".join(re.escape(token) for token in tokens)
+
+
 class PublicSearchResultsParser(HTMLParser):
     """Reads ordinary Bing/ DuckDuckGo HTML search-result pages; no API or key."""
     def __init__(self):
@@ -558,8 +588,9 @@ class PublicSearchResultsParser(HTMLParser):
             self.depth += 1
         if tag == "a":
             href = attrs.get("href", "")
-            if href.startswith("http") and not self.current["url"]:
-                self.current["url"] = href
+            resolved_href = unwrap_search_url(href) if href.startswith("http") else href
+            if resolved_href.startswith("http") and not self.current["url"]:
+                self.current["url"] = resolved_href
             if "result__a" in classes and not self.current["title"]:
                 self.capture, self.capture_tag = "title", "a"
                 self.title_parts = []
@@ -621,23 +652,16 @@ def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] |
     raw = re.sub(r"\s+", " ", html_text(text))
     if not raw:
         return None
+    h = flexible_team_pattern(home)
+    a = flexible_team_pattern(away)
     score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", raw))
-    h = re.escape(home)
-    a = re.escape(away)
     for score in score_matches:
-        before = raw[max(0, score.start() - 140):score.start()]
-        after = raw[score.end():min(len(raw), score.end() + 140)]
-        before_home = re.search(h, before, re.IGNORECASE)
-        before_away = re.search(a, before, re.IGNORECASE)
-        after_home = re.search(h, after, re.IGNORECASE)
-        after_away = re.search(a, after, re.IGNORECASE)
-        left = raw[max(0, score.start() - 140):score.start()]
-        right = raw[score.end():min(len(raw), score.end() + 140)]
+        left = raw[max(0, score.start() - 160):score.start()]
+        right = raw[score.end():min(len(raw), score.end() + 160)]
         if re.search(h, left, re.IGNORECASE) and re.search(a, right, re.IGNORECASE):
             return int(score.group(1)), int(score.group(2))
         if re.search(a, left, re.IGNORECASE) and re.search(h, right, re.IGNORECASE):
             return int(score.group(2)), int(score.group(1))
-    # Match-report pages often put the teams in the headline and the result in a labelled sentence.
     labelled = re.search(
         r"(?:full\s*time|fulltime|final\s*score|match\s*finished|finished\s*result|result)\s*[:\-]?\s*"
         r"(\d{1,2})\s*[-–:]\s*(\d{1,2})",
@@ -649,14 +673,6 @@ def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] |
         apos = re.search(a, raw, re.IGNORECASE).start()
         pair = (int(labelled.group(1)), int(labelled.group(2)))
         return pair if hpos < apos else (pair[1], pair[0])
-    # Search-result headings frequently contain "Home 1-1 Away".
-    for score in score_matches:
-        left = raw[max(0, score.start() - 110):score.start()]
-        right = raw[score.end():min(len(raw), score.end() + 110)]
-        if re.search(h, left, re.IGNORECASE) and re.search(a, right, re.IGNORECASE):
-            return int(score.group(1)), int(score.group(2))
-        if re.search(a, left, re.IGNORECASE) and re.search(h, right, re.IGNORECASE):
-            return int(score.group(2)), int(score.group(1))
     return None
 
 
@@ -937,22 +953,6 @@ async def load_statz_team(team: str) -> tuple[list[dict[str, Any]], list[str], d
         if updated == 0:
             errors.append(f"Statz: no se pudieron validar estadísticas {page_key} para {team}.")
     return matches, errors, meta
-
-
-def current_team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
-    current_sources = {"Open-Matchday 2026/27", "Statz 2026/27"}
-    return [
-        row for row in team_rows(rows, team)
-        if any(source in current_sources for source in row.get("sources", []))
-    ]
-
-
-def current_team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
-    current_sources = {"Open-Matchday 2026/27", "Statz 2026/27"}
-    return [
-        row for row in team_rows(rows, team)
-        if any(source in current_sources for source in row.get("sources", []))
-    ]
 
 
 def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -1255,8 +1255,8 @@ async def analyze(body: AnalyzeRequest):
             "home_last10_complete": len(home_last) == 10,
             "away_last10_complete": len(away_last) == 10,
             "excluded_score_conflicts": sum(1 for row in all_rows if row.get("data_conflict")),
-            "home_latest_verified": home_last[0]["date"] if home_last else None,
-            "away_latest_verified": away_last[0]["date"] if away_last else None,
+            "home_latest_date": home_last[0]["date"] if home_last else None,
+            "away_latest_date": away_last[0]["date"] if away_last else None,
             "home_current_games": len(statz_home_rows),
             "away_current_games": len(statz_away_rows),
         },
