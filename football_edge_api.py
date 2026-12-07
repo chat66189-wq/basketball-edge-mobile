@@ -971,8 +971,17 @@ def unwrap_search_url(href: str) -> str:
 
 
 def flexible_team_pattern(team: str) -> str:
-    tokens = norm(team).split()
-    return r"[\s\-_]+".join(re.escape(token) for token in tokens)
+    aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
+    aliases.add(norm(team))
+    patterns = []
+    for alias in sorted((value for value in aliases if value), key=len, reverse=True):
+        tokens = alias.split()
+        patterns.append(
+            r"(?<![A-Za-z0-9])"
+            + r"[\s\-_]+".join(re.escape(token) for token in tokens)
+            + r"(?![A-Za-z0-9])"
+        )
+    return "(?:" + "|".join(patterns) + ")" if patterns else r"(?!)"
 
 
 class PublicSearchResultsParser(HTMLParser):
@@ -1064,18 +1073,22 @@ def date_mentioned(text: str, date_value: str) -> bool:
         d = datetime.strptime(date_value, "%Y-%m-%d").date()
     except ValueError:
         return False
-    variants = [
-        d.isoformat(),
-        f"{d.day} {d.strftime('%B %Y')}",
-        f"{d.day} {d.strftime('%b %Y')}",
-        f"{d.strftime('%B')} {d.day}, {d.year}",
-        f"{d.strftime('%b')} {d.day}, {d.year}",
-        f"{d.day} {d.strftime('%B')}, {d.year}",
-        d.strftime("%d/%m/%Y"),
-        f"{d.day}/{d.month}/{d.year}",
-        f"{d.month}/{d.day}/{d.year}",
-        d.strftime("%Y/%m/%d"),
-    ]
+    variants = []
+    for offset in (-1, 0, 1):
+        candidate = d + timedelta(days=offset)
+        variants.extend([
+            candidate.isoformat(),
+            f"{candidate.day} {candidate.strftime('%B %Y')}",
+            f"{candidate.day} {candidate.strftime('%b %Y')}",
+            f"{candidate.strftime('%B')} {candidate.day}, {candidate.year}",
+            f"{candidate.strftime('%b')} {candidate.day}, {candidate.year}",
+            f"{candidate.day} {candidate.strftime('%B')}, {candidate.year}",
+            candidate.strftime("%d/%m/%Y"),
+            candidate.strftime("%d/%m/%y"),
+            f"{candidate.day}/{candidate.month}/{candidate.year}",
+            f"{candidate.month}/{candidate.day}/{candidate.year}",
+            candidate.strftime("%Y/%m/%d"),
+        ])
     ntext = norm(text)
     return any(norm(item) in ntext for item in variants)
 
@@ -1205,6 +1218,248 @@ async def verify_public_fixture(home: str, away: str, match_date: str) -> dict[s
             for score, data in by_score.items()
         ],
     }
+
+
+class MetaDescriptionCollector(HTMLParser):
+    """Collects public metadata descriptions that some match pages server-render."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.values = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "meta":
+            return
+        values = {str(key).lower(): str(value or "") for key, value in attrs}
+        key = (values.get("name") or values.get("property") or "").lower()
+        content = values.get("content", "")
+        if content and key in {"description", "og:description", "twitter:description"}:
+            self.values.append(content)
+
+
+def public_match_page_text(page: str) -> str:
+    parser = MetaDescriptionCollector()
+    try:
+        parser.feed(page or "")
+    except Exception:
+        pass
+    visible = html_text(page or "")
+    return re.sub(r"\s+", " ", " ".join([visible, *parser.values])).strip()
+
+
+def extract_labelled_stat_pair(
+    text_value: str,
+    labels: tuple[str, ...],
+) -> tuple[int, int] | None:
+    """Find a home/away number pair adjacent to an explicit statistic label."""
+    raw = re.sub(r"\s+", " ", str(text_value or ""))
+    for label in labels:
+        after = re.compile(
+            rf"(?:^|[^A-Za-z])(?:{label})"
+            rf"(?:\s*[:\-]\s*|\s+)"
+            rf"(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})(?!\d)",
+            re.IGNORECASE,
+        )
+        found = after.search(raw)
+        if found:
+            return int(found.group(1)), int(found.group(2))
+
+        around = re.compile(
+            rf"(?<!\d)(\d{{1,2}})\s+(?:{label})\s+"
+            rf"(\d{{1,2}})(?!\d)",
+            re.IGNORECASE,
+        )
+        found = around.search(raw)
+        if found:
+            return int(found.group(1)), int(found.group(2))
+    return None
+
+
+def parse_public_match_stats_page(
+    fixture: dict[str, Any],
+    page: str,
+    source_url: str,
+) -> dict[str, Any] | None:
+    """Accept public match stats only after teams, date and full-time score match."""
+    plain = public_match_page_text(page)
+    if not plain:
+        return None
+    if not team_mentioned_in_text(fixture["home"], plain):
+        return None
+    if not team_mentioned_in_text(fixture["away"], plain):
+        return None
+    if not date_mentioned(plain, fixture["date"]):
+        return None
+
+    score = extract_oriented_score(plain, fixture["home"], fixture["away"])
+    expected = (fixture["home_goals"], fixture["away_goals"])
+    if score != expected:
+        return None
+
+    pairs = {
+        "shots": extract_labelled_stat_pair(plain, (
+            r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
+            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
+        )),
+        "sot": extract_labelled_stat_pair(plain, (
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"on\s+target",
+            r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
+        )),
+        "corners": extract_labelled_stat_pair(plain, (
+            r"corners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina",
+        )),
+        "yellow": extract_labelled_stat_pair(plain, (
+            r"yellow\s+cards?", r"tarjetas\s+amarillas?", r"amarillas?",
+        )),
+        "red": extract_labelled_stat_pair(plain, (
+            r"red\s+cards?", r"tarjetas\s+rojas?", r"rojas?",
+        )),
+    }
+    if not any(value is not None for value in pairs.values()):
+        return None
+
+    host = (urlparse(source_url).hostname or "fuente pública").lower().removeprefix("www.")
+    row = make_match(
+        date_value=fixture["date"],
+        home=fixture["home"],
+        away=fixture["away"],
+        gh=fixture["home_goals"],
+        ga=fixture["away_goals"],
+        competition=fixture.get("competition") or "Enfrentamiento directo",
+        source=f"estadísticas públicas de partido ({host})",
+        shots_h=pairs["shots"][0] if pairs["shots"] else None,
+        shots_a=pairs["shots"][1] if pairs["shots"] else None,
+        sot_h=pairs["sot"][0] if pairs["sot"] else None,
+        sot_a=pairs["sot"][1] if pairs["sot"] else None,
+        corners_h=pairs["corners"][0] if pairs["corners"] else None,
+        corners_a=pairs["corners"][1] if pairs["corners"] else None,
+        yellow_h=pairs["yellow"][0] if pairs["yellow"] else None,
+        yellow_a=pairs["yellow"][1] if pairs["yellow"] else None,
+        red_h=pairs["red"][0] if pairs["red"] else None,
+        red_a=pairs["red"][1] if pairs["red"] else None,
+    )
+    if not row:
+        return None
+    row["source_urls"] = [source_url]
+    row["source_checks"] = [host]
+    row["verification_level"] = "public match report · teams/date/score checked"
+    return row
+
+
+MATCH_STATS_DOMAINS = {
+    "365scores.com",
+    "sportinglife.com",
+    "espn.com",
+    "skysports.com",
+    "tribuna.com",
+}
+
+
+async def find_public_match_stats(
+    fixture: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Finds and verifies a public match report; no sports API endpoints are used."""
+    try:
+        d = date.fromisoformat(fixture["date"])
+    except (KeyError, ValueError):
+        return [], ["Estadísticas de partido: fecha inválida."]
+
+    date_labels = [
+        f"{d.day} {d.strftime('%B %Y')}",
+        f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
+    ]
+    query = (
+        f'"{fixture["home"]}" "{fixture["away"]}" '
+        f'("{date_labels[0]}" OR "{date_labels[1]}") '
+        "match statistics shots on target corners yellow cards red cards"
+    )
+    urls = [
+        "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
+        "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
+    ]
+
+    async def fetch_search(url: str):
+        try:
+            return url, await get_text(url, ttl_hours=6), None
+        except Exception as exc:
+            return url, None, type(exc).__name__
+
+    search_results = await asyncio.gather(*(fetch_search(url) for url in urls))
+    entries = []
+    errors = []
+    for url, page, error in search_results:
+        if error:
+            errors.append(f"buscador {urlparse(url).hostname}: {error}")
+        elif page:
+            entries.extend(parse_search_results(page))
+
+    candidates = []
+    seen = set()
+    for entry in entries:
+        url = entry.get("url", "")
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if not url.startswith("http") or url in seen:
+            continue
+        if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
+            continue
+        seen.add(url)
+        # A result snippet can occasionally carry all stats itself; accept it only
+        # if the strict fixture identity checks also pass.
+        snippet_row = parse_public_match_stats_page(fixture, entry.get("snippet", ""), url)
+        if snippet_row:
+            candidates.append(snippet_row)
+        else:
+            candidates.append({"url": url, "title": entry.get("title", ""), "snippet": entry.get("snippet", "")})
+
+    candidates = candidates[:6]
+
+    async def fetch_candidate(item):
+        if "url" not in item:
+            return item
+        try:
+            page = await get_text(item["url"], ttl_hours=24)
+        except Exception:
+            return None
+        return parse_public_match_stats_page(fixture, page, item["url"])
+
+    fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
+    rows = [row for row in fetched if row]
+    if not rows:
+        errors.append(
+            f'Estadísticas públicas no verificadas para {fixture["home"]} vs {fixture["away"]} '
+            f'({fixture["date"]}); no se inventaron valores.'
+        )
+    return merge_matches([rows]) if rows else [], errors
+
+
+async def enrich_public_match_stats(
+    matches: list[dict[str, Any]],
+    max_fixtures: int = 10,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Complements missing metrics only for a bounded number of actual fixtures."""
+    unique = {}
+    for row in matches or []:
+        if public_match_stats_needed(row):
+            unique.setdefault(match_key(row), row)
+    targets = list(unique.values())[:max_fixtures]
+    if not targets:
+        return matches or [], []
+
+    semaphore = asyncio.Semaphore(4)
+
+    async def bounded_lookup(row):
+        async with semaphore:
+            return await find_public_match_stats(row)
+
+    results = await asyncio.gather(*(bounded_lookup(row) for row in targets))
+    public_rows = []
+    errors = []
+    for rows, row_errors in results:
+        public_rows.extend(rows)
+        errors.extend(row_errors)
+    return enrich_matches_from_pool(matches or [], public_rows), errors
+
+
 
 
 def fixture_is_finished(fixture: dict[str, Any]) -> bool:
