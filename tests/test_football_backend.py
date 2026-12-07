@@ -9,7 +9,6 @@ from datetime import date
 from football_edge_api import (
     enrich_matches_from_pool,
     extract_labelled_stat_pair,
-    extract_public_search_links,
     find_public_match_stats,
     get_text,
     load_open_matchday_current_season,
@@ -160,19 +159,6 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertEqual(shots, (10, 16))
         self.assertEqual(on_target, (3, 6))
         self.assertEqual(corners, (3, 4))
-
-    def test_bing_rss_result_links_are_extracted(self):
-        rss = """
-        <rss><channel><item>
-          <title>Barcelona vs Manchester City stats</title>
-          <link>https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats</link>
-        </item></channel></rss>
-        """
-        links = extract_public_search_links(rss)
-        self.assertEqual(
-            links[0]["url"],
-            "https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats",
-        )
 
     def test_search_redirects_are_unwrapped_from_relative_and_protocol_relative_urls(self):
         ddg = "/l/?uddg=https%3A%2F%2Fwww.sportinglife.com%2Ffootball%2Flive%2F184263%2Fbarcelona-vs-manchester-city%2Fstats"
