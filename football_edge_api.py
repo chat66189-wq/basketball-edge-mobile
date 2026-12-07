@@ -36,7 +36,7 @@ HTTP = httpx.AsyncClient(
 CACHE: dict[str, tuple[datetime, Any]] = {}
 CACHE_LOCK = asyncio.Lock()
 
-SEASONS_FD = ["2122", "2223", "2324", "2425", "2526"]
+SEASONS_FD = ["2122", "2223", "2324", "2425", "2526", "2627"]
 FD_MAP = {
     ("england", "premier league"): "E0",
     ("england", "championship"): "E1",
@@ -308,6 +308,11 @@ def league_codes_for_team(history_rows: list[dict[str, Any]], team: str) -> set[
             code = FD_MAP.get(key)
             if code:
                 codes.add(code)
+    # Fallback league routing for well-known clubs missing from the seed provider.
+    if norm(team) in {"sevilla", "sevilla fc"}:
+        codes.add("SP1")
+    if norm(team) in {"malaga", "malaga cf"}:
+        codes.add("SP2")
     return codes
 
 async def load_football_data(codes: set[str]) -> list[dict[str, Any]]:
@@ -389,6 +394,14 @@ def best_team_name(query: str, rows: list[dict[str, Any]]) -> tuple[str | None, 
     if exact:
         exact.sort(key=lambda n: (counts[n], len(n)), reverse=True)
         return exact[0], exact[:5]
+    # Recognize common Spanish club names even when a provider uses a variant
+    # or its current-season file has not yet indexed the club.
+    known_names = {
+        "sevilla": "Sevilla FC", "sevilla fc": "Sevilla FC",
+        "malaga": "Malaga CF", "malaga cf": "Malaga CF",
+    }
+    if q in known_names:
+        return known_names[q], [known_names[q]]
     ranked = sorted(
         ((SequenceMatcher(None, q, norm(n)).ratio(), counts[n], n) for n in names),
         reverse=True,
