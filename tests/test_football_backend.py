@@ -276,12 +276,12 @@ class MatchStatisticsTests(unittest.TestCase):
           <p>Match date: 31 July 2024</p>
           <p>Full time FC Barcelona 2 - 2 Manchester City</p>
           <p>43% Possession 57%</p>
-          <p>10 Total Remates 16</p>
-          <p>3 Remates al arco 6</p>
-          <p>2 - 3 Grandes chances</p>
-          <p>3 - 4 Saques de Esquina</p>
+          <p>Total Remates 10 16</p>
+          <p>Remates al arco 3 6</p>
+          <p>Grandes chances 2 - 3</p>
+          <p>Saques de Esquina 3 - 4</p>
           <p>Tarjetas Rojas 0 - 0</p>
-          <p>1 - 2 Tarjetas Amarillas</p>
+          <p>Tarjetas Amarillas 1 - 2</p>
         </body></html>
         """
 
