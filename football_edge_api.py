@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -291,6 +291,87 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 current["verification_level"] = incoming["verification_level"]
 
     return sorted(merged.values(), key=lambda row: row.get("date") or "", reverse=True)
+
+
+def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
+    """Return the non-conflicting fixtures involving a team, newest first."""
+    selected = [
+        row for row in rows or []
+        if isinstance(row, dict)
+        and not row.get("data_conflict", False)
+        and (same_team(team, row.get("home")) or same_team(team, row.get("away")))
+    ]
+    return sorted(selected, key=lambda row: row.get("date") or "", reverse=True)
+
+
+def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
+    """Orient a raw home/away fixture from the requested team's perspective.
+
+    A total statistic is only exposed when both sides have a value; missing
+    opponent statistics are never treated as zero.
+    """
+    is_home = same_team(team, row.get("home"))
+    is_away = same_team(team, row.get("away"))
+    if not is_home and not is_away:
+        raise ValueError(f"{team!r} does not participate in this fixture.")
+
+    own_side = "home" if is_home else "away"
+    opponent_side = "away" if is_home else "home"
+    own_goals = row["home_goals"] if is_home else row["away_goals"]
+    opponent_goals = row["away_goals"] if is_home else row["home_goals"]
+    if own_goals > opponent_goals:
+        result = "V"
+    elif own_goals < opponent_goals:
+        result = "D"
+    else:
+        result = "E"
+
+    def side_value(stat: str, side: str):
+        return row.get(f"{stat}_{side}")
+
+    def total_value(stat: str):
+        home_value = row.get(f"{stat}_home")
+        away_value = row.get(f"{stat}_away")
+        if home_value is None or away_value is None:
+            return None
+        return home_value + away_value
+
+    first_goal_known = bool(row.get("first_goal_known", False))
+    first_goal_side = row.get("first_goal_side")
+    return {
+        **row,
+        "team_side": own_side,
+        "opponent": row["away"] if is_home else row["home"],
+        "team_goals": own_goals,
+        "opponent_goals": opponent_goals,
+        "total_goals": own_goals + opponent_goals,
+        "result": result,
+        "both_teams_scored": own_goals > 0 and opponent_goals > 0,
+        "clean_sheet": opponent_goals == 0,
+        "conceded_goal": opponent_goals > 0,
+        "team_first_to_score": (
+            first_goal_side == own_side if first_goal_known else None
+        ),
+        "team_first_to_concede": (
+            first_goal_side == opponent_side if first_goal_known else None
+        ),
+        "team_shots": side_value("shots", own_side),
+        "opponent_shots": side_value("shots", opponent_side),
+        "total_shots": total_value("shots"),
+        "team_sot": side_value("sot", own_side),
+        "opponent_sot": side_value("sot", opponent_side),
+        "total_sot": total_value("sot"),
+        "team_corners": side_value("corners", own_side),
+        "opponent_corners": side_value("corners", opponent_side),
+        "total_corners": total_value("corners"),
+        "team_yellow": side_value("yellow", own_side),
+        "opponent_yellow": side_value("yellow", opponent_side),
+        "total_yellow": total_value("yellow"),
+        "team_red": side_value("red", own_side),
+        "opponent_red": side_value("red", opponent_side),
+        "total_red": total_value("red"),
+    }
+
 
 def make_match(
     *,
