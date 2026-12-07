@@ -129,9 +129,12 @@ def parse_date(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
         return None
+    # Keep full human-readable dates such as "3 Dec 2026"; ISO timestamps
+    # are normalized to the date portion before strict parsing.
+    candidate = text[:10] if re.match(r"^\\d{4}-\\d{2}-\\d{2}", text) else text
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y"):
         try:
-            return datetime.strptime(text[:10], fmt).date().isoformat()
+            return datetime.strptime(candidate, fmt).date().isoformat()
         except ValueError:
             pass
     try:
