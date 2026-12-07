@@ -8,6 +8,7 @@ from datetime import date
 
 from football_edge_api import (
     enrich_matches_from_pool,
+    extract_labelled_stat_pair,
     find_public_match_stats,
     get_text,
     load_open_matchday_current_season,
@@ -19,6 +20,7 @@ from football_edge_api import (
     stats_categories_coverage,
     team_rows,
     team_view,
+    unwrap_search_url,
 )
 
 
@@ -145,6 +147,32 @@ class MergeMatchesTests(unittest.TestCase):
 
 
 class MatchStatisticsTests(unittest.TestCase):
+    def test_stat_pair_does_not_mix_shots_with_next_shots_on_target(self):
+        text_value = "10 Total Shots 16 Shots on Target 3 6 Corners 3 4 Yellow Cards 1 2"
+        shots = extract_labelled_stat_pair(text_value, (
+            r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
+        ))
+        on_target = extract_labelled_stat_pair(text_value, (
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
+        ))
+        corners = extract_labelled_stat_pair(text_value, (r"corners?",))
+        self.assertEqual(shots, (10, 16))
+        self.assertEqual(on_target, (3, 6))
+        self.assertEqual(corners, (3, 4))
+
+    def test_search_redirects_are_unwrapped_from_relative_and_protocol_relative_urls(self):
+        ddg = "/l/?uddg=https%3A%2F%2Fwww.sportinglife.com%2Ffootball%2Flive%2F184263%2Fbarcelona-vs-manchester-city%2Fstats"
+        protocol_relative = "//duckduckgo.com/l/?uddg=https%3A%2F%2Ftribuna.com%2Fen%2Fmatch%2F102536902%2F"
+        self.assertEqual(
+            unwrap_search_url(ddg),
+            "https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats",
+        )
+        self.assertEqual(
+            unwrap_search_url(protocol_relative),
+            "https://tribuna.com/en/match/102536902/",
+        )
+
+
     def test_enrich_matches_joins_exact_score_and_all_requested_statistics(self):
         target = fixture(day="2026-12-01", home="FC Barcelona", away="Real Madrid")
         source = fixture(day="2026-11-30", home="Barcelona", away="Real Madrid")
