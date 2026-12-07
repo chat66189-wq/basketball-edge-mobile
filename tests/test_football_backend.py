@@ -333,6 +333,25 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 2))
         self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
 
+    async def test_sportinglife_public_stats_page_is_accessible_and_parseable(self):
+        fixture_row = fixture(
+            day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
+        )
+        url = "https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats"
+        page = await get_text(url, ttl_hours=0)
+        self.assertTrue(page, "Sporting Life returned an empty public match page.")
+        row = parse_public_match_stats_page(fixture_row, page, url)
+        self.assertIsNotNone(
+            row,
+            "Sporting Life page was retrieved but could not be parsed. "
+            f"length={len(page)}, title={page[:500]!r}",
+        )
+        self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (3, 6))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (3, 4))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 2))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+
     async def test_public_h2h_report_search_finds_verified_2024_stats(self):
         fixture_row = fixture(
             day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
