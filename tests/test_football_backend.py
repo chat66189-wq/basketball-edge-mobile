@@ -20,7 +20,7 @@ from football_edge_api import (
     stats_categories_coverage,
     team_rows,
     team_view,
-    unwrap_search_url,
+    unwrap_search_url,\n    extract_public_search_links,
 )
 
 
@@ -148,7 +148,7 @@ class MergeMatchesTests(unittest.TestCase):
 
 class MatchStatisticsTests(unittest.TestCase):
     def test_stat_pair_does_not_mix_shots_with_next_shots_on_target(self):
-        text_value = "10 Total Shots 16 Shots on Target 3 6 Corners 3 4 Yellow Cards 1 2"
+        text_value = "Total Shots 10 16 Shots on Target 3 6 Corners 3 4 Yellow Cards 1 2"
         shots = extract_labelled_stat_pair(text_value, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
         ))
@@ -159,6 +159,19 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertEqual(shots, (10, 16))
         self.assertEqual(on_target, (3, 6))
         self.assertEqual(corners, (3, 4))
+
+    def test_bing_rss_result_links_are_extracted(self):
+        rss = """
+        <rss><channel><item>
+          <title>Barcelona vs Manchester City stats</title>
+          <link>https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats</link>
+        </item></channel></rss>
+        """
+        links = extract_public_search_links(rss)
+        self.assertEqual(
+            links[0]["url"],
+            "https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats",
+        )
 
     def test_search_redirects_are_unwrapped_from_relative_and_protocol_relative_urls(self):
         ddg = "/l/?uddg=https%3A%2F%2Fwww.sportinglife.com%2Ffootball%2Flive%2F184263%2Fbarcelona-vs-manchester-city%2Fstats"
