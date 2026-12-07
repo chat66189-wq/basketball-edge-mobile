@@ -893,6 +893,24 @@ async def analyze(body: AnalyzeRequest):
         ),
     }
 
+@app.get("/api/debug/current-team")
+async def debug_current_team(team: str = "Abha"):
+    rows, errors = await load_statz_team(team)
+    return {
+        "ok": bool(rows),
+        "team": team,
+        "count": len(rows),
+        "latest_date": rows[0]["date"] if rows else None,
+        "matches": [
+            {"date": row["date"], "home": row["home"], "away": row["away"],
+             "home_goals": row["home_goals"], "away_goals": row["away_goals"],
+             "sources": row.get("sources", [])}
+            for row in rows[:10]
+        ],
+        "source_errors": errors,
+    }
+
+
 @app.on_event("shutdown")
 async def shutdown_event():
     await HTTP.aclose()
