@@ -471,7 +471,6 @@ def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
         "opponent": row["away"] if is_home else row["home"],
         "home": row["home"], "away": row["away"],
         "home_goals": row["home_goals"], "away_goals": row["away_goals"],
-        "sources": row.get("sources", []),
         "team_side": "home" if is_home else "away",
         "team_goals": gf, "opponent_goals": ga, "total_goals": gf + ga,
         "result": result,
@@ -593,7 +592,7 @@ async def analyze(body: AnalyzeRequest):
             "Open-Matchday publica la temporada 2026/27 de 75 competiciones; football-data.co.uk aporta estadísticas históricas para varias ligas europeas. "
             "Los nombres de equipos se resuelven solo por coincidencia exacta o alias explícito; las similitudes de escritura son sugerencias, nunca selecciones automáticas. "
             "Los duplicados entre fuentes se fusionan por fecha y equipos normalizados. Si dos fuentes discrepan en el marcador, el encuentro se excluye del historial. "
-            "El informe usa los últimos partidos localizados y verificados; si no hay diez de cada equipo, no publica coincidencias como si la muestra estuviera completa. "
+            "El informe toma los diez registros más recientes localizados y sin conflictos en las fuentes disponibles; esto no garantiza que las fuentes cubran todos los torneos disputados por cada club. Si no se encuentran diez registros para ambos, no publica coincidencias como si la muestra estuviera completa. "
             "Las estadísticas de tiros, córners, tarjetas y primer gol dependen de la cobertura de cada proveedor."
         ),
     }
