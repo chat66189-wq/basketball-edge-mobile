@@ -879,6 +879,32 @@ def parse_statz_profile(team: str, page: str) -> list[dict[str, Any]]:
     return sorted(output, key=lambda item: item["date"], reverse=True)
 
 
+async def load_statz_team(team: str) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Loads the team's current public Statz results page; no API key is used."""
+    url = f"https://statz.ai/team/{statz_slug(team)}"
+    errors: list[str] = []
+    try:
+        # Keep the cache short so newly completed fixtures do not remain stale for a day.
+        page = await get_text(url, ttl_hours=1)
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status:
+            errors.append(f"Statz: HTTP {status} al consultar el perfil público de {team}.")
+        else:
+            errors.append(f"Statz: {type(exc).__name__} al consultar el perfil público de {team}.")
+        return [], errors, {}
+
+    meta = extract_statz_page_meta(team, page)
+    rows = parse_statz_profile(team, page)
+    if not rows:
+        errors.append(
+            f"Statz: la página de {team} respondió, pero no se pudo interpretar su tabla de partidos."
+        )
+    elif len(rows) < 10:
+        errors.append(f"Statz: solo se pudieron extraer {len(rows)}/10 partidos del perfil actual de {team}.")
+    return rows, errors, meta
+
+
 def apply_statz_metric(
     team: str,
     matches: list[dict[str, Any]],
