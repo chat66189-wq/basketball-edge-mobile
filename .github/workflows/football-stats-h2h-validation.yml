@@ -3,6 +3,8 @@ name: Football stats and H2H validation
 on:
   push:
     branches: ["feature/football-stats-h2h"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -47,3 +49,120 @@ jobs:
           Path("/tmp/football-edge-inline.js").write_text("\n;\n".join(scripts), encoding="utf-8")
           PY
           node --check /tmp/football-edge-inline.js
+
+      - name: Run feature API end-to-end against real public data sources
+        env:
+          ORIGIN: "http://127.0.0.1:8765"
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          base = os.environ["ORIGIN"]
+          log = open("/tmp/football-edge-api.log", "w", encoding="utf-8")
+          process = subprocess.Popen(
+              [sys.executable, "-m", "uvicorn", "football_edge_api:app", "--host", "127.0.0.1", "--port", "8765"],
+              stdout=log,
+              stderr=subprocess.STDOUT,
+          )
+
+          def request(path, method="GET", headers=None, data=None, timeout=30):
+              req = urllib.request.Request(base + path, data=data, headers=headers or {}, method=method)
+              return urllib.request.urlopen(req, timeout=timeout)
+
+          try:
+              health = None
+              for _ in range(60):
+                  try:
+                      with request("/api/health", timeout=5) as response:
+                          health = json.loads(response.read().decode("utf-8"))
+                      if health.get("version") == "1.8.0" and health.get("ok") is True:
+                          break
+                  except Exception:
+                      time.sleep(1)
+              else:
+                  raise SystemExit("Feature API did not start with expected version 1.8.0.")
+
+              origin = "https://football-edge-mobile.onrender.com"
+              with request("/api/health", headers={"Origin": origin}) as response:
+                  if response.headers.get("Access-Control-Allow-Origin") != "*":
+                      raise SystemExit("Feature API missing CORS header.")
+              preflight = {
+                  "Origin": origin,
+                  "Access-Control-Request-Method": "POST",
+                  "Access-Control-Request-Headers": "content-type",
+              }
+              with request("/api/analyze", method="OPTIONS", headers=preflight) as response:
+                  if response.status not in (200, 204):
+                      raise SystemExit(f"Feature CORS preflight returned {response.status}.")
+                  if response.headers.get("Access-Control-Allow-Origin") != "*":
+                      raise SystemExit("Feature API preflight missing CORS header.")
+
+              payload = json.dumps({"home": "Barcelona", "away": "Manchester City"}).encode("utf-8")
+              headers = {"Content-Type": "application/json", "Origin": origin}
+              try:
+                  with request("/api/analyze", method="POST", headers=headers, data=payload, timeout=300) as response:
+                      result = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")[:2000]
+                  raise SystemExit(f"Feature analysis returned HTTP {exc.code}: {detail}")
+
+              if result.get("ok") is not True:
+                  raise SystemExit("Feature analysis failed: " + json.dumps(result, ensure_ascii=False)[:4000])
+              home = result.get("home_last10") or []
+              away = result.get("away_last10") or []
+              h2h = result.get("h2h") or []
+              if len(home) != 10 or len(away) != 10:
+                  raise SystemExit(f"Last-10 incomplete: Barcelona {len(home)}/10, Manchester City {len(away)}/10.")
+              if not h2h:
+                  raise SystemExit("No verified head-to-head fixtures found in the three-year window.")
+
+              categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
+              coverage = result.get("stats_coverage") or {}
+              required_sections = ("home_last10", "away_last10", "h2h_home", "h2h_away")
+              missing = []
+              for section in required_sections:
+                  section_data = coverage.get(section) or {}
+                  for category in categories:
+                      value = section_data.get(category) or {}
+                      available = int(value.get("available") or 0)
+                      if available < 1:
+                          missing.append(f"{section}.{category}={available}/{value.get('total', 0)}")
+              if missing:
+                  raise SystemExit(
+                      "At least one requested metric has no real public coverage in this sample: "
+                      + ", ".join(missing)
+                      + "\nCoverage: " + json.dumps(coverage, ensure_ascii=False)
+                  )
+
+              today = time.strftime("%Y-%m-%d", time.gmtime())
+              from datetime import date, timedelta
+              current = date.fromisoformat(today)
+              try:
+                  cutoff = current.replace(year=current.year - 3)
+              except ValueError:
+                  cutoff = current.replace(year=current.year - 3, day=28)
+              for match in h2h:
+                  match_date = date.fromisoformat(match["date"])
+                  if not cutoff <= match_date <= current:
+                      raise SystemExit("H2H match outside three-year window: " + match["date"])
+
+              print("Feature API 1.8.0: healthy; CORS and preflight: OK.")
+              print(f"Recent matches: Barcelona {len(home)}/10; Manchester City {len(away)}/10.")
+              print(f"Verified H2H matches in three years: {len(h2h)}.")
+              print("Real stats coverage:")
+              print(json.dumps(coverage, ensure_ascii=False, indent=2))
+              print("Feature API end-to-end test: PASS.")
+          finally:
+              process.terminate()
+              try:
+                  process.wait(timeout=10)
+              except subprocess.TimeoutExpired:
+                  process.kill()
+              log.close()
+          PY
