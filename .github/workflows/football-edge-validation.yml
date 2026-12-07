@@ -2,7 +2,7 @@ name: Fútbol Edge validation
 
 on:
   push:
-    branches: [football-edge-v1]
+    branches: [football-edge-v1, feature/football-stats-h2h]
   workflow_dispatch:
 
 jobs:
