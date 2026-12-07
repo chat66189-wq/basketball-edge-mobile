@@ -451,7 +451,6 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             source="Football Charts",
         )
         public_rows.extend([
-            with_stats(dict(h2h), 2),
             with_stats(dict(old_h2h), 2),
             with_stats(dict(future_h2h), 2),
         ])
@@ -472,10 +471,6 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
                 new=AsyncMock(return_value=(public_rows, [], {
                     "season": "2627", "files_requested": 2, "files_loaded": 2, "rows": len(public_rows)
                 })),
-            ),
-            patch(
-                "football_edge_api.enrich_public_match_stats",
-                new=AsyncMock(side_effect=lambda rows, max_fixtures=10: (rows, [])),
             ),
         ):
             result = await analyze(AnalyzeRequest(home="Barcelona", away="Manchester City"))
@@ -505,11 +500,13 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
 
         home_h2h = result["h2h_home"][0]
         away_h2h = result["h2h_away"][0]
-        self.assertEqual((home_h2h["team_shots"], away_h2h["team_shots"]), (12, 10))
-        self.assertEqual((home_h2h["team_sot"], away_h2h["team_sot"]), (6, 5))
-        self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (7, 6))
-        self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (2, 1))
+        self.assertEqual((home_h2h["team_shots"], away_h2h["team_shots"]), (10, 16))
+        self.assertEqual((home_h2h["team_sot"], away_h2h["team_sot"]), (3, 6))
+        self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (3, 4))
+        self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (1, 2))
         self.assertEqual((home_h2h["team_red"], away_h2h["team_red"]), (0, 0))
+        self.assertIn("sportinglife.com", " ".join(home_h2h.get("sources", [])))
+        self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
 
 
 class CorsErrorVisibilityTests(unittest.IsolatedAsyncioTestCase):
