@@ -955,7 +955,15 @@ def extract_statz_page_meta(team: str, page: str) -> dict[str, Any]:
 
 def unwrap_search_url(href: str) -> str:
     try:
-        parsed = urlparse(href)
+        value = str(href or "").strip()
+        if value.startswith("//"):
+            value = "https:" + value
+        elif value.startswith("/l/?") or value.startswith("/l/??"):
+            value = "https://duckduckgo.com" + value
+        elif value.startswith("/ck/a?"):
+            value = "https://www.bing.com" + value
+
+        parsed = urlparse(value)
         params = parse_qs(parsed.query)
         host = (parsed.hostname or "").lower()
         if "duckduckgo.com" in host and params.get("uddg"):
@@ -973,9 +981,9 @@ def unwrap_search_url(href: str) -> str:
                     return decoded
             except Exception:
                 pass
+        return value
     except Exception:
-        pass
-    return href
+        return href
 
 
 def flexible_team_pattern(team: str) -> str:
@@ -1272,10 +1280,6 @@ def extract_labelled_stat_pair(
             re.compile(
                 rf"(?<!\d)(\d{{1,2}})\s+(?:{label})\s+"
                 rf"(\d{{1,2}})(?!\d)",
-                re.IGNORECASE,
-            ),
-            re.compile(
-                rf"(?<!\d)(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})\s+(?:{label})(?![A-Za-z])",
                 re.IGNORECASE,
             ),
         )
