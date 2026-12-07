@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -929,30 +929,21 @@ class MatchAnchorCollector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links = []
         self.current = None
-        self.depth = 0
 
     def handle_starttag(self, tag, attrs):
         if tag == "a" and self.current is None:
             self.current = {"url": dict(attrs).get("href", ""), "parts": []}
-            self.depth = 1
-        elif self.current is not None:
-            self.depth += 1
 
     def handle_endtag(self, tag):
-        if self.current is None:
-            return
-        self.depth -= 1
-        if tag == "a" and self.depth <= 0:
+        if tag == "a" and self.current is not None:
             text_value = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
             if text_value:
                 self.links.append({"url": self.current["url"], "text": text_value})
             self.current = None
-            self.depth = 0
 
     def handle_data(self, data):
         if self.current is not None:
             self.current["parts"].append(data)
-
 
 BETEXPLORER_TEAM_URLS = {
     "molynes united": "https://www.betexplorer.com/football/team/molynes-united/EqamFmnd/results/",
