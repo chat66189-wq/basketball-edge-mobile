@@ -1271,6 +1271,14 @@ def extract_labelled_stat_pair(
         found = around.search(raw)
         if found:
             return int(found.group(1)), int(found.group(2))
+
+        before = re.compile(
+            rf"(?<!\d)(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})\s+(?:{label})(?![A-Za-z])",
+            re.IGNORECASE,
+        )
+        found = before.search(raw)
+        if found:
+            return int(found.group(1)), int(found.group(2))
     return None
 
 
