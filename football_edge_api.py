@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -1429,6 +1429,97 @@ def extract_public_search_links(page: str) -> list[dict[str, str]]:
     return results
 
 
+async def find_sporting_life_match_url(
+    fixture: dict[str, Any],
+) -> tuple[str | None, list[str]]:
+    """Resolve a match URL from Sporting Life's public date fixtures pages."""
+    try:
+        match_day = date.fromisoformat(fixture["date"])
+    except (KeyError, ValueError):
+        return None, ["Sporting Life: fecha inválida para buscar el encuentro."]
+
+    days = [match_day + timedelta(days=offset) for offset in (-1, 0, 1)]
+    urls = [
+        f"https://www.sportinglife.com/football/fixtures-results/{day.isoformat()}"
+        for day in days
+    ]
+    semaphore = asyncio.Semaphore(3)
+
+    async def fetch_day(url: str):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=12), None
+            except Exception as exc:
+                return url, None, type(exc).__name__
+
+    pages = await asyncio.gather(*(fetch_day(url) for url in urls))
+    errors = []
+    matches = []
+    for page_url, page, error in pages:
+        if not page:
+            if error:
+                errors.append(f"Sporting Life {page_url.rsplit('/', 1)[-1]}: {error}")
+            continue
+        parser = MatchAnchorCollector()
+        try:
+            parser.feed(page)
+        except Exception:
+            continue
+        for link in parser.links:
+            href = urljoin("https://www.sportinglife.com", link.get("url") or "")
+            parsed = urlparse(href)
+            if parsed.hostname not in {"www.sportinglife.com", "sportinglife.com"}:
+                continue
+            if "/football/live/" not in parsed.path:
+                continue
+            identity = f'{link.get("text", "")} {parsed.path}'
+            if not team_mentioned_in_text(fixture["home"], identity):
+                continue
+            if not team_mentioned_in_text(fixture["away"], identity):
+                continue
+            matches.append(href)
+
+    unique = list(dict.fromkeys(matches))
+    if len(unique) == 1:
+        return unique[0], errors
+    if len(unique) > 1:
+        # Fixture date pages may link both the live score page and its stats page.
+        base_urls = {}
+        for url in unique:
+            path_value = urlparse(url).path.rstrip("/")
+            base = path_value.removesuffix("/stats")
+            base_urls[base] = url
+        if len(base_urls) == 1:
+            return next(iter(base_urls.values())), errors
+        return None, errors + [
+            f"Sporting Life: se encontraron {len(unique)} enlaces candidatos y no se pudo elegir uno sin ambigüedad."
+        ]
+    return None, errors
+
+
+async def fetch_sporting_life_match_stats(
+    fixture: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Resolve a dated fixture page, then parse the server-rendered detailed stats."""
+    match_url, errors = await find_sporting_life_match_url(fixture)
+    if not match_url:
+        return [], errors
+    parsed = urlparse(match_url)
+    path_value = parsed.path.rstrip("/")
+    stats_path = path_value if path_value.endswith("/stats") else path_value + "/stats"
+    stats_url = parsed._replace(path=stats_path).geturl()
+    try:
+        page = await get_text(stats_url, ttl_hours=24)
+    except Exception as exc:
+        return [], errors + [f"Sporting Life {stats_url}: {type(exc).__name__}"]
+    row = parse_public_match_stats_page(fixture, page, stats_url)
+    if not row:
+        return [], errors + [
+            f"Sporting Life {stats_url}: la ficha no coincidió en equipos, fecha y marcador, o no expuso las estadísticas."
+        ]
+    return [row], errors
+
+
 async def find_public_match_stats(
     fixture: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1443,6 +1534,11 @@ async def find_public_match_stats(
         f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
     ]
     names = f'{fixture["home"]} {fixture["away"]}'
+    # First use the date-indexed Sporting Life match centre; this avoids relying
+    # on search engines for matches whose report pages have numeric-only IDs.
+    resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
+    if resolved_rows:
+        return merge_matches([resolved_rows]), resolved_errors
     query_templates = (
         f'site:sportinglife.com/football/live {names} {d.year} statistics',
         f'site:tribuna.com {names} {d.year} shots corners cards',
