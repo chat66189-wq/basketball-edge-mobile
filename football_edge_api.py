@@ -1409,19 +1409,19 @@ def extract_public_search_links(page: str) -> list[dict[str, str]]:
     seen = {item.get("url") for item in results}
 
     # Bing's public RSS results are not anchor elements.
-    for item in re.findall(r"(?is)<item\\b[^>]*>(.*?)</item>", page or ""):
-        link_match = re.search(r"(?is)<link[^>]*>\\s*(.*?)\\s*</link>", item)
+    for item in re.findall(r"(?is)<item\b[^>]*>(.*?)</item>", page or ""):
+        link_match = re.search(r"(?is)<link[^>]*>\s*(.*?)\s*</link>", item)
         if not link_match:
             continue
         url = unwrap_search_url(link_match.group(1).strip())
-        title_match = re.search(r"(?is)<title[^>]*>\\s*(.*?)\\s*</title>", item)
+        title_match = re.search(r"(?is)<title[^>]*>\s*(.*?)\s*</title>", item)
         title = re.sub(r"<[^>]+>", " ", title_match.group(1)).strip() if title_match else ""
         if url.startswith("http") and url not in seen:
             results.append({"url": url, "title": title, "snippet": ""})
             seen.add(url)
 
     # Some SERPs embed external result URLs in script/config JSON rather than anchors.
-    for raw_url in re.findall(r"https?://[^\\s\\\"'<>]+", page or ""):
+    for raw_url in re.findall(r"https?://[^\s\"'<>]+", page or ""):
         url = unwrap_search_url(raw_url.rstrip("),.;"))
         if url not in seen:
             results.append({"url": url, "title": "", "snippet": ""})
