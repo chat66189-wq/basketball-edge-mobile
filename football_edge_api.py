@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 OPEN_MATCHDAY_TREE = "https://api.github.com/repos/oladeeayo/open-matchday/git/trees/master?recursive=1"
 OPEN_MATCHDAY_RAW = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
@@ -516,7 +516,13 @@ async def analyze(body: AnalyzeRequest):
     away_all = team_rows(all_rows, away_name)
     home_last = home_all[:10]
     away_last = away_all[:10]
-    cutoff = (date.today() - timedelta(days=365 * 5 + 2)).isoformat()
+    today = date.today()
+    try:
+        cutoff_date = today.replace(year=today.year - 3)
+    except ValueError:
+        # Ajuste para el 29 de febrero en años bisiestos.
+        cutoff_date = today.replace(year=today.year - 3, day=28)
+    cutoff = cutoff_date.isoformat()
     h2h = [
         r for r in all_rows
         if r["date"] >= cutoff
@@ -535,7 +541,7 @@ async def analyze(body: AnalyzeRequest):
         "h2h": h2h,
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],
-        "h2h_period": {"from": cutoff, "to": date.today().isoformat()},
+        "h2h_period": {"from": cutoff, "to": today.isoformat(), "years": 3},
         "data_totals": {
             "open_matchday_rows": len(current_rows),
             "football_charts_rows": len(history_rows),
