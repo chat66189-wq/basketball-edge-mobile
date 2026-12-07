@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -965,7 +965,7 @@ class MatchAnchorCollector(HTMLParser):
 
 BETEXPLORER_TEAM_URLS = {
     "molynes united": "https://www.betexplorer.com/football/team/molynes-united/EqamFmnd/results/",
-    "humble lions": "https://www.betexplorer.com/football/team/humble-lions/lGr4z8rK/results/",
+    "humble lions": "https://www.betexplorer.com/football/team/humble-lions/lGr4z8rK/results/results/",
 }
 
 
@@ -1342,7 +1342,18 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
 
 
 async def load_public_team_history(team: str) -> tuple[list[dict[str, Any]], list[str]]:
-    rows, errors, _ = await load_crosschecked_public_history(team)
+    rows, errors, details = await load_crosschecked_public_history(team)
+    if len(rows) < 10 and details:
+        providers = []
+        for name, info in details.items():
+            if isinstance(info, dict) and "url" in info:
+                providers.append(
+                    f'{name}: HTTP {info.get("status") or "sin respuesta"}, '
+                    f'{info.get("bytes", 0)} bytes, '
+                    f'{info.get("parsed_matches", 0)} partidos extraídos'
+                )
+        providers.append(f'Consenso entre fuentes: {details.get("consensus_matches", len(rows))}/10')
+        errors.append("Diagnóstico de fuentes: " + " · ".join(providers))
     return rows, errors
 
 
