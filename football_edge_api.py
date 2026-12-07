@@ -580,7 +580,7 @@ async def load_statz_team(team: str) -> tuple[list[dict[str, Any]], list[str]]:
     async def fetch(url: str) -> tuple[str, str | None]:
         async with sem:
             try:
-                return url, await get_text(url, ttl_hours=4)
+                return url, await get_text(url, ttl_hours=1)
             except Exception:
                 return url, None
 
