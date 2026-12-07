@@ -4,7 +4,7 @@ import httpx
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 
-from football_edge_api import merge_matches
+from football_edge_api import merge_matches, team_rows, team_view
 
 
 def fixture(day="2026-12-01", home="Barcelona", away="Real Madrid", gh=2, ga=1, source="Statz"):
@@ -74,6 +74,48 @@ class MergeMatchesTests(unittest.TestCase):
 
         self.assertEqual(len(result), 2)
         self.assertEqual([row["date"] for row in result], ["2026-12-01", "2026-11-25"])
+
+    def test_team_rows_filters_conflicts_and_sorts_newest_first(self):
+        newer = fixture(day="2026-12-01", source="A")
+        older = fixture(day="2026-11-20", source="B")
+        conflict = fixture(day="2026-11-25", source="C")
+        conflict["data_conflict"] = True
+
+        result = team_rows([older, conflict, newer], "FC Barcelona")
+
+        self.assertEqual([row["date"] for row in result], ["2026-12-01", "2026-11-20"])
+
+    def test_team_view_orients_stats_and_preserves_missing_values(self):
+        row = fixture(home="Barcelona", away="Bayern Munich", gh=1, ga=2)
+        row.update({
+            "shots_home": 8, "shots_away": 12,
+            "sot_home": 3, "sot_away": 5,
+            "corners_home": 4, "corners_away": 6,
+            "yellow_home": 2, "yellow_away": None,
+            "red_home": 0, "red_away": 1,
+            "first_goal_side": "away", "first_goal_known": True,
+        })
+
+        view = team_view(row, "Barcelona")
+
+        self.assertEqual(view["team_side"], "home")
+        self.assertEqual(view["result"], "D")
+        self.assertEqual(view["team_goals"], 1)
+        self.assertEqual(view["opponent_goals"], 2)
+        self.assertEqual(view["total_shots"], 20)
+        self.assertEqual(view["team_sot"], 3)
+        self.assertEqual(view["opponent_sot"], 5)
+        self.assertEqual(view["team_first_to_score"], False)
+        self.assertEqual(view["team_first_to_concede"], True)
+        self.assertIsNone(view["total_yellow"])
+        self.assertIsNone(view["opponent_yellow"])
+
+    def test_unknown_first_scorer_stays_unknown(self):
+        row = fixture(gh=1, ga=0)
+        row["first_goal_known"] = False
+        view = team_view(row, "Barcelona")
+        self.assertIsNone(view["team_first_to_score"])
+        self.assertIsNone(view["team_first_to_concede"])
 
     def test_input_rows_are_not_mutated(self):
         first = fixture(source="Fuente A")
