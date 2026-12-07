@@ -8,7 +8,7 @@ from datetime import date
 
 from football_edge_api import (
     enrich_matches_from_pool,
-    find_public_match_stats,
+    find_public_match_stats,\n    get_text,
     load_open_matchday_current_season,
     merge_matches,
     open_matchday_folders_for_analysis,
@@ -313,6 +313,25 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             any(row.get("corners_home") is not None or row.get("corners_away") is not None for row in barcelona),
             "The Barcelona current-season CSV rows contain no corner data.",
         )
+
+    async def test_365scores_public_match_page_is_accessible_and_parseable(self):
+        fixture_row = fixture(
+            day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
+        )
+        url = "https://www.365scores.com/es-mx/football/match/club-friendlies-321/barcelona-manchester-city-110-132-321"
+        page = await get_text(url, ttl_hours=0)
+        self.assertTrue(page, "365Scores returned an empty public match page.")
+        row = parse_public_match_stats_page(fixture_row, page, url)
+        self.assertIsNotNone(
+            row,
+            "365Scores page was retrieved but could not be parsed. "
+            f"length={len(page)}, title={page[:500]!r}, has_shots={'Total Remates' in page or 'Total Shots' in page}",
+        )
+        self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (3, 6))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (3, 4))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 2))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
 
     async def test_public_h2h_report_search_finds_verified_2024_stats(self):
         fixture_row = fixture(
