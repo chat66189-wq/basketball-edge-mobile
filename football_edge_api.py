@@ -6,6 +6,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
+from html.parser import HTMLParser
 from typing import Any
 
 import httpx
@@ -13,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 OPEN_MATCHDAY_TREE = "https://api.github.com/repos/oladeeayo/open-matchday/git/trees/master?recursive=1"
 OPEN_MATCHDAY_RAW = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
@@ -31,7 +32,8 @@ app.add_middleware(
 HTTP = httpx.AsyncClient(
     timeout=httpx.Timeout(40.0, connect=15.0),
     follow_redirects=True,
-    headers={"User-Agent": "FootballEdgePersonalResearch/1.0"},
+    headers={"User-Agent": "Mozilla/5.0 (compatible; FootballEdge/1.3; +https://football-edge-mobile.onrender.com)",
+        "Accept": "text/html,application/xhtml+xml,application/json,text/csv,*/*"},
 )
 CACHE: dict[str, tuple[datetime, Any]] = {}
 CACHE_LOCK = asyncio.Lock()
@@ -127,7 +129,7 @@ def parse_date(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
         return None
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d"):
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y"):
         try:
             return datetime.strptime(text[:10], fmt).date().isoformat()
         except ValueError:
@@ -366,10 +368,260 @@ async def load_football_data(codes: set[str]) -> list[dict[str, Any]]:
                 output.append(match)
     return output
 
+class HTMLTableCollector(HTMLParser):
+    """Extracts simple HTML tables without adding a third-party dependency."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables = []
+        self.depth = 0
+        self.table = None
+        self.row = None
+        self.cell = None
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in {"script", "style", "noscript"}:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag == "table":
+            self.depth += 1
+            if self.depth == 1:
+                self.table = []
+        elif self.depth == 1 and tag == "tr":
+            self.row = []
+        elif self.depth == 1 and tag in {"td", "th"}:
+            self.cell = []
+        elif self.depth == 1 and tag == "br" and self.cell is not None:
+            self.cell.append(" ")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in {"script", "style", "noscript"} and self.skip_depth:
+            self.skip_depth -= 1
+            return
+        if self.skip_depth:
+            return
+        if self.depth == 1 and tag in {"td", "th"} and self.cell is not None:
+            value = re.sub(r"\\s+", " ", "".join(self.cell)).strip()
+            if self.row is not None:
+                self.row.append(value)
+            self.cell = None
+        elif self.depth == 1 and tag == "tr":
+            if self.row and self.table is not None:
+                self.table.append(self.row)
+            self.row = None
+        elif tag == "table" and self.depth:
+            self.depth -= 1
+            if self.depth == 0 and self.table is not None:
+                if self.table:
+                    self.tables.append(self.table)
+                self.table = None
+
+    def handle_data(self, data):
+        if not self.skip_depth and self.cell is not None:
+            self.cell.append(data)
+
+
+def extract_html_tables(page: str) -> list[list[list[str]]]:
+    parser = HTMLTableCollector()
+    parser.feed(page or "")
+    return parser.tables
+
+
+def find_game_table(tables: list[list[list[str]]]):
+    for table in tables:
+        for header_index, row in enumerate(table[:12]):
+            heads = [norm(value) for value in row]
+            date_index = next((i for i, h in enumerate(heads) if h in {"date", "match date"}), None)
+            opponent_index = next((i for i, h in enumerate(heads) if h in {"opponent", "opposition"}), None)
+            score_index = next((i for i, h in enumerate(heads) if h in {"score", "result"}), None)
+            if date_index is not None and opponent_index is not None and score_index is not None:
+                return table, header_index, heads, date_index, opponent_index, score_index
+    return None
+
+
+def parse_score_pair(value: Any) -> tuple[int | None, int | None]:
+    match = re.search(r"(?<!\\d)(\\d+)\\s*[-–:]\\s*(\\d+)(?!\\d)", str(value or ""))
+    if not match:
+        return None, None
+    return int(match.group(1)), int(match.group(2))
+
+
+def statz_slug(team: str) -> str:
+    overrides = {
+        "abha saudi club": "abha",
+        "al kholood saudi club": "al-kholood",
+        "al draih": "al-diraiyah",
+        "al qadsiah": "al-qadsiah",
+        "al taawon": "al-taawoun",
+        "al taee": "al-taee",
+        "al orobah": "al-orobah",
+        "neom": "neom-sc",
+    }
+    normalized = norm(team)
+    return overrides.get(normalized, normalized.replace(" ", "-"))
+
+
+def statz_side_and_opponent(value: str) -> tuple[str | None, str]:
+    raw = str(value or "").strip()
+    match = re.search(r"\\(([HA])\\)\\s*$", raw, re.IGNORECASE)
+    if not match:
+        return None, raw
+    side = match.group(1).upper()
+    opponent = re.sub(r"\\s*\\([HA]\\)\\s*$", "", raw, flags=re.IGNORECASE).strip()
+    return side, opponent
+
+
+def parse_statz_profile(team: str, page: str) -> list[dict[str, Any]]:
+    found = find_game_table(extract_html_tables(page))
+    if not found:
+        return []
+    table, header_index, headers, date_index, opponent_index, score_index = found
+    competition_index = next((i for i, h in enumerate(headers) if h in {"competition", "league"}), None)
+    side_index = next((i for i, h in enumerate(headers) if h in {"h a", "venue", "home away", "side"}), None)
+    today = date.today().isoformat()
+    output = []
+    for cells in table[header_index + 1:]:
+        if max(date_index, opponent_index, score_index) >= len(cells):
+            continue
+        match_date = parse_date(cells[date_index])
+        if not match_date or match_date > today:
+            continue
+        side, opponent = statz_side_and_opponent(cells[opponent_index])
+        if side is None and side_index is not None and side_index < len(cells):
+            venue = norm(cells[side_index])
+            side = "H" if venue in {"h", "home"} else "A" if venue in {"a", "away"} else None
+        if side not in {"H", "A"} or not opponent:
+            continue
+        team_goals, opponent_goals = parse_score_pair(cells[score_index])
+        if team_goals is None or opponent_goals is None:
+            continue
+        if side == "H":
+            home, away = team, opponent
+            goals_home, goals_away = team_goals, opponent_goals
+        else:
+            home, away = opponent, team
+            goals_home, goals_away = opponent_goals, team_goals
+        competition = cells[competition_index] if competition_index is not None and competition_index < len(cells) else "Temporada 2026/27"
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=goals_home, ga=goals_away,
+            competition=competition or "Temporada 2026/27",
+            source="Statz 2026/27",
+        )
+        if row:
+            output.append(row)
+    return sorted(output, key=lambda item: item["date"], reverse=True)
+
+
+def apply_statz_metric(team: str, matches: list[dict[str, Any]], page: str, team_field: str, opponent_field: str) -> int:
+    found = find_game_table(extract_html_tables(page))
+    if not found:
+        return 0
+    table, header_index, headers, date_index, opponent_index, score_index = found
+    team_header = norm(team)
+    own_index = next((i for i, h in enumerate(headers) if i > score_index and h == team_header), score_index + 1)
+    opponent_stat_index = next((i for i, h in enumerate(headers) if i > score_index and h in {"opponent", "opposition"}), own_index + 1)
+    total_index = next((i for i, h in enumerate(headers) if i > score_index and h == "total"), None)
+    updated = 0
+    for cells in table[header_index + 1:]:
+        if max(date_index, opponent_index, score_index, own_index, opponent_stat_index) >= len(cells):
+            continue
+        match_date = parse_date(cells[date_index])
+        if not match_date:
+            continue
+        side, opponent = statz_side_and_opponent(cells[opponent_index])
+        if side not in {"H", "A"}:
+            continue
+        team_value = parse_int(cells[own_index])
+        opponent_value = parse_int(cells[opponent_stat_index])
+        if team_value is None or opponent_value is None:
+            continue
+        for match in matches:
+            if match["date"] != match_date:
+                continue
+            team_is_home = same_team(team, match["home"])
+            recorded_opponent = match["away"] if team_is_home else match["home"]
+            if not same_team(recorded_opponent, opponent):
+                continue
+            score_home, score_away = parse_score_pair(cells[score_index])
+            if score_home is not None and (score_home, score_away) != (match["home_goals"], match["away_goals"]):
+                continue
+            if team_is_home:
+                match[team_field] = team_value
+                match[opponent_field] = opponent_value
+            else:
+                match[team_field] = opponent_value
+                match[opponent_field] = team_value
+            match["sources"] = sorted(set(match.get("sources", []) + ["Statz 2026/27"]))
+            updated += 1
+            break
+    return updated
+
+
+async def load_statz_team(team: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """Loads a team's current-season last games and match-level totals from Statz."""
+    slug = statz_slug(team)
+    root = f"https://statz.ai/team/{slug}"
+    pages = {
+        "profile": root,
+        "corners": root + "/corners",
+        "shots": root + "/shots-total",
+        "sot": root + "/shots-on-target",
+        "yellow": root + "/yellowcards",
+    }
+    sem = asyncio.Semaphore(5)
+
+    async def fetch(url: str) -> tuple[str, str | None]:
+        async with sem:
+            try:
+                return url, await get_text(url, ttl_hours=4)
+            except Exception:
+                return url, None
+
+    fetched = await asyncio.gather(*(fetch(url) for url in pages.values()))
+    content_by_url = {url: content for url, content in fetched if content is not None}
+    profile = content_by_url.get(pages["profile"])
+    if not profile:
+        return [], [f"Statz: no se pudo consultar el perfil de {team}."]
+    matches = parse_statz_profile(team, profile)
+    if not matches:
+        return [], [f"Statz: no se pudieron verificar los partidos recientes de {team}."]
+
+    metric_pages = [
+        ("corners", "corners_home", "corners_away"),
+        ("shots", "shots_home", "shots_away"),
+        ("sot", "sot_home", "sot_away"),
+        ("yellow", "yellow_home", "yellow_away"),
+    ]
+    errors = []
+    for page_key, team_field, opponent_field in metric_pages:
+        page = content_by_url.get(pages[page_key])
+        if not page:
+            errors.append(f"Statz: estadística {page_key} no disponible para {team}.")
+            continue
+        updated = apply_statz_metric(team, matches, page, team_field, opponent_field)
+        if updated == 0:
+            errors.append(f"Statz: no se pudieron cruzar los partidos de {page_key} para {team}.")
+    return matches, errors
+
+
+def current_team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
+    current_sources = {"Open-Matchday 2026/27", "Statz 2026/27"}
+    return [
+        row for row in team_rows(rows, team)
+        if any(source in current_sources for source in row.get("sources", []))
+    ]
+
+
 def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     merged: dict[tuple[str, str, str], dict[str, Any]] = {}
     priority = {
-        "Open-Matchday 2026/27": 3,
+        "Open-Matchday 2026/27": 5,
+        "Statz 2026/27": 4,
         "football-data.co.uk 2021–2026": 2,
         "Football Charts 2023–2026": 1,
     }
@@ -541,11 +793,47 @@ async def analyze(body: AnalyzeRequest):
         football_data_rows = []
         source_errors.append(f"Football-data.co.uk: {type(exc).__name__}")
 
-    all_rows = merge_matches([history_rows, football_data_rows, current_rows])
+    statz_results = await asyncio.gather(
+        load_statz_team(home_name), load_statz_team(away_name), return_exceptions=True
+    )
+    statz_home_rows, statz_away_rows = [], []
+    if isinstance(statz_results[0], Exception):
+        source_errors.append(f"Statz {home_name}: {type(statz_results[0]).__name__}")
+    else:
+        statz_home_rows, statz_errors = statz_results[0]
+        source_errors.extend(statz_errors)
+    if isinstance(statz_results[1], Exception):
+        source_errors.append(f"Statz {away_name}: {type(statz_results[1]).__name__}")
+    else:
+        statz_away_rows, statz_errors = statz_results[1]
+        source_errors.extend(statz_errors)
+
+    statz_rows = statz_home_rows + statz_away_rows
+    all_rows = merge_matches([history_rows, football_data_rows, statz_rows, current_rows])
     home_all = team_rows(all_rows, home_name)
     away_all = team_rows(all_rows, away_name)
-    home_last = home_all[:10]
-    away_last = away_all[:10]
+    # Only current-season verified feeds may define the last-ten sample.
+    # Historical archives enrich H2H and context, but never replace missing recent results.
+    home_current = current_team_rows(all_rows, home_name)
+    away_current = current_team_rows(all_rows, away_name)
+    if not home_current or not away_current:
+        return {
+            "ok": False,
+            "error": (
+                "No se pudo verificar un historial actual para ambos equipos. "
+                "No se usaron archivos históricos antiguos como sustituto de sus últimos partidos. "
+                f"Partidos actuales encontrados: {home_name} {len(home_current)}/10 · "
+                f"{away_name} {len(away_current)}/10."
+            ),
+            "home_suggestions": home_suggestions,
+            "away_suggestions": away_suggestions,
+            "source_errors": source_errors,
+            "current_matches_found": {
+                "home": len(home_current), "away": len(away_current)
+            },
+        }
+    home_last = home_current[:10]
+    away_last = away_current[:10]
     today = date.today()
     try:
         cutoff_date = today.replace(year=today.year - 3)
@@ -571,6 +859,10 @@ async def analyze(body: AnalyzeRequest):
             "home_last10_complete": len(home_last) == 10,
             "away_last10_complete": len(away_last) == 10,
             "excluded_score_conflicts": sum(1 for row in all_rows if row.get("data_conflict")),
+            "home_latest_verified": home_last[0]["date"] if home_last else None,
+            "away_latest_verified": away_last[0]["date"] if away_last else None,
+            "home_current_games": len(home_current),
+            "away_current_games": len(away_current),
         },
         "home_last10": [team_view(r, home_name) for r in home_last],
         "away_last10": [team_view(r, away_name) for r in away_last],
@@ -582,18 +874,20 @@ async def analyze(body: AnalyzeRequest):
             "open_matchday_rows": len(current_rows),
             "football_charts_rows": len(history_rows),
             "football_data_rows": len(football_data_rows),
+            "statz_rows": len(statz_rows),
             "merged_rows": len(all_rows),
         },
         "sources": unique_sources,
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Se fusionan los datos de las fuentes disponibles. El archivo Football Charts cubre resultados de 92 ligas entre 2023 y julio de 2026; "
-            "Open-Matchday publica la temporada 2026/27 de 75 competiciones; football-data.co.uk aporta estadísticas históricas para varias ligas europeas. "
+            "Los últimos diez partidos se seleccionan únicamente de fuentes de temporada actual verificadas: Open-Matchday 2026/27 y Statz 2026/27. "
+            "Football Charts y football-data.co.uk se usan como archivo histórico y contexto, nunca para rellenar un historial reciente que no se haya podido verificar. "
             "Los nombres de equipos se resuelven solo por coincidencia exacta o alias explícito; las similitudes de escritura son sugerencias, nunca selecciones automáticas. "
             "Los duplicados entre fuentes se fusionan por fecha y equipos normalizados. Si dos fuentes discrepan en el marcador, el encuentro se excluye del historial. "
             "El informe toma los diez registros más recientes localizados y sin conflictos en las fuentes disponibles; esto no garantiza que las fuentes cubran todos los torneos disputados por cada club. Si no se encuentran diez registros para ambos, no publica coincidencias como si la muestra estuviera completa. "
-            "Las estadísticas de tiros, córners, tarjetas y primer gol dependen de la cobertura de cada proveedor."
+            "Statz aporta registros recientes por equipo y estadísticas de córners, tiros, tiros a puerta y amarillas cuando están publicadas. "
+            "Los valores no disponibles se dejan vacíos y no se interpretan como cero."
         ),
     }
 
