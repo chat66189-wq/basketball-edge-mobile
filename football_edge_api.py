@@ -17,18 +17,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
 app = FastAPI(title="Football Edge API", version=APP_VERSION)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
-)
 
 HTTP = httpx.AsyncClient(
     timeout=httpx.Timeout(40.0, connect=15.0),
@@ -206,6 +199,98 @@ def match_key(row: dict[str, Any]) -> tuple[str, str, str]:
         canonical_team_key(row.get("home")),
         canonical_team_key(row.get("away")),
     )
+
+
+def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Merge duplicate fixtures from different datasets without hiding score conflicts.
+
+    Input order defines metric precedence: earlier sources win when two providers
+    publish different non-null values. Missing values are filled from later sources.
+    A conflicting final score is retained as an explicit data conflict so callers
+    can exclude the fixture from head-to-head calculations.
+    """
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    metric_fields = (
+        "ht_home", "ht_away",
+        "shots_home", "shots_away",
+        "sot_home", "sot_away",
+        "corners_home", "corners_away",
+        "yellow_home", "yellow_away",
+        "red_home", "red_away",
+    )
+
+    for group in groups or []:
+        for incoming in group or []:
+            if not isinstance(incoming, dict):
+                continue
+            if not incoming.get("date") or not incoming.get("home") or not incoming.get("away"):
+                continue
+            key = match_key(incoming)
+            if not all(key):
+                continue
+
+            current = merged.get(key)
+            if current is None:
+                current = dict(incoming)
+                for list_field in ("sources", "source_checks", "source_urls", "score_conflicts", "stat_conflicts"):
+                    value = current.get(list_field) or []
+                    current[list_field] = list(value) if isinstance(value, (list, tuple, set)) else [str(value)]
+                current["data_conflict"] = bool(current.get("data_conflict", False))
+                current["first_goal_known"] = bool(current.get("first_goal_known", False))
+                merged[key] = current
+                continue
+
+            # Keep the first score as the working value, but never silently merge
+            # two providers that disagree about the final result.
+            first_score = (current.get("home_goals"), current.get("away_goals"))
+            next_score = (incoming.get("home_goals"), incoming.get("away_goals"))
+            if None not in first_score and None not in next_score and first_score != next_score:
+                current["data_conflict"] = True
+                conflict = {
+                    "score": f"{next_score[0]}-{next_score[1]}",
+                    "source": ", ".join(incoming.get("sources") or incoming.get("source_checks") or ["fuente no identificada"]),
+                }
+                if conflict not in current["score_conflicts"]:
+                    current["score_conflicts"].append(conflict)
+            if incoming.get("data_conflict"):
+                current["data_conflict"] = True
+            for conflict in incoming.get("score_conflicts") or []:
+                if conflict not in current["score_conflicts"]:
+                    current["score_conflicts"].append(conflict)
+
+            for field in metric_fields:
+                old_value = current.get(field)
+                new_value = incoming.get(field)
+                if old_value is None and new_value is not None:
+                    current[field] = new_value
+                elif old_value is not None and new_value is not None and old_value != new_value:
+                    conflict = {"field": field, "kept": old_value, "other": new_value}
+                    if conflict not in current["stat_conflicts"]:
+                        current["stat_conflicts"].append(conflict)
+
+            old_first = current.get("first_goal_side")
+            new_first = incoming.get("first_goal_side")
+            if not current.get("first_goal_known") and incoming.get("first_goal_known"):
+                current["first_goal_side"] = new_first
+                current["first_goal_known"] = True
+            elif current.get("first_goal_known") and incoming.get("first_goal_known") and old_first != new_first:
+                current.setdefault("stat_conflicts", []).append({
+                    "field": "first_goal_side", "kept": old_first, "other": new_first,
+                })
+
+            if not current.get("competition") or current.get("competition") == "Competición no identificada":
+                current["competition"] = incoming.get("competition") or current.get("competition")
+
+            for list_field in ("sources", "source_checks", "source_urls"):
+                values = current.setdefault(list_field, [])
+                for value in incoming.get(list_field) or []:
+                    if value not in values:
+                        values.append(value)
+
+            if current.get("verification_level") in (None, "", "single-public-source") and incoming.get("verification_level"):
+                current["verification_level"] = incoming["verification_level"]
+
+    return sorted(merged.values(), key=lambda row: row.get("date") or "", reverse=True)
 
 def make_match(
     *,
@@ -1710,3 +1795,15 @@ async def analyze(body: AnalyzeRequest):
 @app.on_event("shutdown")
 async def shutdown_event():
     await HTTP.aclose()
+
+
+# Wrap the complete FastAPI application so CORS headers are also present on
+# unhandled 500 responses. This lets Safari distinguish server errors from
+# genuine network/CORS connection failures.
+app = CORSMiddleware(
+    app,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
