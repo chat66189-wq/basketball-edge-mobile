@@ -282,15 +282,19 @@ async def load_football_charts() -> list[dict[str, Any]]:
                 gh, ga = parse_int(row.get("home_goals")), parse_int(row.get("away_goals"))
         else:
             gh, ga = parse_int(row.get("home_goals")), parse_int(row.get("away_goals"))
+        halftime = row.get("ht_result") or ""
+        hth = halftime.split(":")[0] if ":" in halftime else None
+        hta = halftime.split(":")[1] if ":" in halftime else None
         match = make_match(
             date_value=row.get("match_date"), home=row.get("home_team"), away=row.get("away_team"),
-            gh=gh, ga=ga, hth=(row.get("ht_result") or "").split(":")[0] if ":" in (row.get("ht_result") or "") else None,
-            hta=(row.get("ht_result") or "").split(":")[1] if ":" in (row.get("ht_result") or "") else None,
+            gh=gh, ga=ga, hth=hth, hta=hta,
             competition=f'{row.get("country") or ""} · {row.get("league_name") or row.get("league") or ""}',
             source="Football Charts 2023–2026",
             first_goal_known=(gh == 0 and ga == 0),
         )
         if match:
+            match["_country"] = row.get("country") or ""
+            match["_league_name"] = row.get("league_name") or ""
             output.append(match)
     return output
 
