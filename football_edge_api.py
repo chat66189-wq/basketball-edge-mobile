@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -999,10 +999,14 @@ PUBLIC_TEAM_PAGES = {
     "molynes united": {
         "oleball": "https://oleball.com/team/molynes-united",
         "gsa": "https://globalsportsarchive.com/en/soccer/team/molynes-united-fc/10526/matches",
+        "besoccer": "https://www.besoccer.com/team/matches/molynes-united",
+        "orcascore": "https://orcascore.com/en/team/molynes-united-fc?tab=results",
     },
     "humble lions": {
         "oleball": "https://oleball.com/team/humble-lions",
         "gsa": "https://globalsportsarchive.com/en/soccer/team/humble-lion-fc/15496/matches",
+        "besoccer": "https://www.besoccer.com/team/matches/humble-lions",
+        "orcascore": "https://orcascore.com/en/team/humble-lions-fc?tab=results",
     },
 }
 
@@ -1074,27 +1078,27 @@ def parse_oleball_profile(team: str, page: str, source_url: str) -> list[dict[st
 
 
 def parse_gsa_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
-    """Parses completed-match links from Global Sports Archive's public HTML."""
-    parser = MatchAnchorCollector()
-    parser.feed(page or "")
+    """Reads GSA last-match rows from anchor text and plain visible page text."""
     output = []
     seen = set()
-    for link in parser.links:
-        label = re.sub(r"\s+", " ", link.get("text", "")).strip()
+
+    def add_label(label: str):
+        label = re.sub(r"[\xa0\u2007\u202f]+", " ", str(label or ""))
+        label = re.sub(r"\s+", " ", label).strip()
         date_match = re.match(r"^(\d{2}\.\d{2}\.\d{4})\s+", label)
         if not date_match:
-            continue
+            return
         match_date = parse_date(date_match.group(1))
         if not match_date or match_date > date.today().isoformat():
-            continue
-        body = re.sub(r"\s+[WDL]\s*$", "", label[date_match.end():].strip())
+            return
+        body = re.sub(r"\s+[WDL]\s*$", "", label[date_match.end():].strip(), flags=re.IGNORECASE)
         score_match = re.search(r"(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?!\d)", body)
         if not score_match:
-            continue
+            return
         home = clean_team_cell(body[:score_match.start()])
         away = clean_team_cell(body[score_match.end():])
         if not home or not away or not (same_team(team, home) or same_team(team, away)):
-            continue
+            return
         row = make_match(
             date_value=match_date, home=home, away=away,
             gh=score_match.group(1), ga=score_match.group(2),
@@ -1106,6 +1110,30 @@ def parse_gsa_profile(team: str, page: str, source_url: str) -> list[dict[str, A
             if key not in seen:
                 seen.add(key)
                 output.append(row)
+
+    parser = MatchAnchorCollector()
+    try:
+        parser.feed(page or "")
+        for link in parser.links:
+            add_label(link.get("text", ""))
+    except Exception:
+        pass
+
+    # Some GSA responses expose visible match text outside normal anchor nodes.
+    # Parse only the Last Matches section and exclude the upcoming fixtures block.
+    if len(output) < 10:
+        plain = html_text(page or "")
+        if "Last Matches" in plain:
+            section = plain.split("Last Matches", 1)[1]
+            if "Next Matches" in section:
+                section = section.split("Next Matches", 1)[0]
+        else:
+            section = plain
+        date_matches = list(re.finditer(r"\b\d{2}\.\d{2}\.\d{4}\b", section))
+        for index, found in enumerate(date_matches):
+            end = date_matches[index + 1].start() if index + 1 < len(date_matches) else len(section)
+            add_label(found.group(0) + " " + section[found.end():end])
+
     return sorted(output, key=lambda row: row["date"], reverse=True)
 
 
@@ -1225,6 +1253,7 @@ def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[s
         )
         if round_match:
             body = body[round_match.end():].strip()
+        body = re.sub(r"^(?:Premier League|Jamaica Premier League)\.?\s+", "", body, flags=re.IGNORECASE)
         score_match = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", body)
         if not score_match:
             continue
@@ -1245,6 +1274,53 @@ def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[s
             if key not in seen:
                 seen.add(key)
                 output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def parse_orcascore_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Parses completed Jamaica Premier League matches from OrcaScore's team history."""
+    plain = html_text(page or "")
+    output = []
+    seen = set()
+    today = date.today()
+    season_start_year = today.year if today.month >= 8 else today.year - 1
+    season_start = date(season_start_year, 8, 1)
+
+    pattern = re.compile(
+        r"\bFT\s+(\d{1,2})\s+([A-Za-z]{3})\s+(.*?)(?=\bFT\s+\d{1,2}\s+[A-Za-z]{3}\s+|$)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for match in pattern.finditer(plain):
+        day_value, month_name, rest = match.groups()
+        try:
+            month_value = datetime.strptime(month_name.title(), "%b").month
+        except ValueError:
+            continue
+        year_value = season_start_year if month_value >= 8 else season_start_year + 1
+        match_date = parse_date(f"{int(day_value):02d} {month_name.title()} {year_value}")
+        if not match_date or not (season_start.isoformat() <= match_date <= today.isoformat()):
+            continue
+
+        segment = re.sub(r"\s+", " ", rest).strip()
+        score_match = re.search(r"(.+?)\s+(\d{1,2})\s+(\d{1,2})\s*$", segment)
+        if not score_match:
+            continue
+        sides = target_at_edge(score_match.group(1), team)
+        if not sides:
+            continue
+        home, away = sides
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=score_match.group(2), ga=score_match.group(3),
+            competition="Jamaica Premier League", source="OrcaScore",
+        )
+        if row:
+            attach_public_source(row, "OrcaScore", source_url)
+            key = match_key(row)
+            if key not in seen:
+                seen.add(key)
+                output.append(row)
+
     return sorted(output, key=lambda row: row["date"], reverse=True)
 
 
@@ -1315,6 +1391,10 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
             parsed[name] = parse_oleball_profile(team, body, url)
         elif name == "gsa":
             parsed[name] = parse_gsa_profile(team, body, url)
+        elif name == "besoccer":
+            parsed[name] = parse_besoccer_profile(team, body, url)
+        elif name == "orcascore":
+            parsed[name] = parse_orcascore_profile(team, body, url)
         elif name == "betexplorer":
             parsed[name] = parse_betexplorer_profile(team, body, url)
         diagnostics[name]["parsed_matches"] = len(parsed[name])
@@ -1322,6 +1402,8 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
     source_names = {
         "oleball": "Oleball resultados",
         "gsa": "Global Sports Archive",
+        "besoccer": "BeSoccer resultados",
+        "orcascore": "OrcaScore resultados",
         "betexplorer": "BetExplorer resultados",
     }
     for name in urls:
