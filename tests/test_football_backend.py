@@ -9,6 +9,7 @@ from datetime import date
 from football_edge_api import (
     enrich_matches_from_pool,
     extract_labelled_stat_pair,
+    extract_public_search_links,
     find_public_match_stats,
     get_text,
     load_open_matchday_current_season,
@@ -20,7 +21,7 @@ from football_edge_api import (
     stats_categories_coverage,
     team_rows,
     team_view,
-    unwrap_search_url,\n    extract_public_search_links,
+    unwrap_search_url,
 )
 
 
