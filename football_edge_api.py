@@ -17,9 +17,49 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.8.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
+OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
+OPEN_MATCHDAY_RAW_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master"
+OPEN_MATCHDAY_SEASON = "2627"
+OPEN_MATCHDAY_CODE_FOLDERS = {
+    "E0": "data/ENG_1_premier-league",
+    "E1": "data/ENG_2_championship",
+    "E2": "data/ENG_3_league-one",
+    "E3": "data/ENG_4_league-two",
+    "SP1": "data/ESP_1_la-liga",
+    "SP2": "data/ESP_2_segunda-division",
+    "I1": "data/ITA_1_serie-a",
+    "I2": "data/ITA_2_serie-b",
+    "D1": "data/GER_1_bundesliga",
+    "D2": "data/GER_2_2-bundesliga",
+    "F1": "data/FRA_1_ligue-1",
+    "F2": "data/FRA_2_ligue-2",
+    "N1": "data/NED_1_eredivisie",
+    "B1": "data/BEL_1_pro-league",
+    "P1": "data/POR_1_primeira-liga",
+    "SC0": "data/SCO_1_premiership",
+    "SC1": "data/SCO_2_championship",
+    "SC2": "data/SCO_3_league-one",
+    "SC3": "data/SCO_4_league-two",
+    "T1": "data/TUR_1_super-lig",
+    "G1": "data/GRE_1_super-league",
+}
+OPEN_MATCHDAY_EXTRA_FOLDERS = {
+    "uefa champions league": "data/UEFA_1_champions-league",
+    "champions league": "data/UEFA_1_champions-league",
+    "uefa europa league": "data/UEFA_1_europa-league",
+    "europa league": "data/UEFA_1_europa-league",
+    "uefa conference league": "data/UEFA_1_conference-league",
+    "conference league": "data/UEFA_1_conference-league",
+    "fa cup": "data/ENG_CUP_fa-cup",
+    "efl cup": "data/ENG_CUP_efl-cup",
+    "carabao cup": "data/ENG_CUP_efl-cup",
+    "copa del rey": "data/ESP_CUP_copa-del-rey",
+    "coppa italia": "data/ITA_CUP_coppa-italia",
+    "dfb pokal": "data/GER_CUP_dfb-pokal",
+}
 
 app = FastAPI(title="Football Edge API", version=APP_VERSION)
 
@@ -258,13 +298,22 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 if conflict not in current["score_conflicts"]:
                     current["score_conflicts"].append(conflict)
 
+            conflicted_fields = {
+                item.get("field") for item in current.get("stat_conflicts", [])
+                if isinstance(item, dict)
+            }
             for field in metric_fields:
+                if field in conflicted_fields:
+                    current[field] = None
+                    continue
                 old_value = current.get(field)
                 new_value = incoming.get(field)
                 if old_value is None and new_value is not None:
                     current[field] = new_value
                 elif old_value is not None and new_value is not None and old_value != new_value:
-                    conflict = {"field": field, "kept": old_value, "other": new_value}
+                    # A disagreement is unknown; never keep an arbitrary provider value.
+                    current[field] = None
+                    conflict = {"field": field, "values": sorted({old_value, new_value})}
                     if conflict not in current["stat_conflicts"]:
                         current["stat_conflicts"].append(conflict)
 
@@ -291,6 +340,89 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 current["verification_level"] = incoming["verification_level"]
 
     return sorted(merged.values(), key=lambda row: row.get("date") or "", reverse=True)
+
+
+def match_day_distance(first: Any, second: Any) -> int | None:
+    try:
+        return abs((date.fromisoformat(str(first)) - date.fromisoformat(str(second))).days)
+    except (TypeError, ValueError):
+        return None
+
+
+STAT_PAIR_FIELDS = (
+    "shots_home", "shots_away", "sot_home", "sot_away",
+    "corners_home", "corners_away", "yellow_home", "yellow_away",
+    "red_home", "red_away",
+)
+STAT_CATEGORY_FIELDS = {
+    "shots": ("shots_home", "shots_away"),
+    "shots_on_target": ("sot_home", "sot_away"),
+    "corners": ("corners_home", "corners_away"),
+    "yellow_cards": ("yellow_home", "yellow_away"),
+    "red_cards": ("red_home", "red_away"),
+}
+
+
+def same_fixture_result(first: dict[str, Any], second: dict[str, Any], max_days: int = 1) -> bool:
+    """Match two provider rows only when oriented teams and final score agree."""
+    if not (
+        same_team(first.get("home"), second.get("home"))
+        and same_team(first.get("away"), second.get("away"))
+        and first.get("home_goals") == second.get("home_goals")
+        and first.get("away_goals") == second.get("away_goals")
+    ):
+        return False
+    delta = match_day_distance(first.get("date"), second.get("date"))
+    return delta is not None and delta <= max_days
+
+
+def enrich_matches_from_pool(
+    targets: list[dict[str, Any]],
+    pool: list[dict[str, Any]],
+    max_days: int = 1,
+) -> list[dict[str, Any]]:
+    """Attach stats only from a unique fixture with identical teams and score."""
+    output = []
+    for target in targets or []:
+        base = dict(target)
+        candidates = [
+            row for row in pool or []
+            if row is not target
+            and not row.get("data_conflict", False)
+            and same_fixture_result(base, row, max_days=max_days)
+            and any(row.get(field) is not None for field in STAT_PAIR_FIELDS)
+        ]
+        candidate_dates = {row.get("date") for row in candidates}
+        if candidates and len(candidate_dates) == 1:
+            aligned = []
+            for candidate in candidates:
+                copy = dict(candidate)
+                copy["date"] = base["date"]
+                aligned.append(copy)
+            base = merge_matches([[base], aligned])[0]
+        output.append(base)
+    return sorted(output, key=lambda row: row.get("date") or "", reverse=True)
+
+
+def stats_categories_coverage(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Counts matches where both team values are available for each category."""
+    total = len(rows or [])
+    coverage = {}
+    for category, fields in STAT_CATEGORY_FIELDS.items():
+        available = sum(
+            1 for row in rows or []
+            if row.get(fields[0]) is not None and row.get(fields[1]) is not None
+        )
+        coverage[category] = {"available": available, "total": total}
+    return coverage
+
+
+def public_match_stats_needed(row: dict[str, Any]) -> bool:
+    available = sum(
+        1 for fields in STAT_CATEGORY_FIELDS.values()
+        if row.get(fields[0]) is not None and row.get(fields[1]) is not None
+    )
+    return available < len(STAT_CATEGORY_FIELDS)
 
 
 def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
@@ -526,6 +658,101 @@ async def load_football_data(codes: set[str]) -> list[dict[str, Any]]:
             if match:
                 output.append(match)
     return output
+
+
+def open_matchday_season_code(today: date | None = None) -> str:
+    current = today or date.today()
+    start_year = current.year if current.month >= 8 else current.year - 1
+    return f"{str(start_year)[-2:]}{str(start_year + 1)[-2:]}"
+
+
+def open_matchday_folders_for_analysis(
+    league_codes: set[str],
+    team_matches: list[dict[str, Any]],
+) -> list[str]:
+    folders = {
+        OPEN_MATCHDAY_CODE_FOLDERS[code]
+        for code in league_codes or set()
+        if code in OPEN_MATCHDAY_CODE_FOLDERS
+    }
+    for row in team_matches or []:
+        competition = norm(row.get("competition"))
+        for name, folder in OPEN_MATCHDAY_EXTRA_FOLDERS.items():
+            if name in competition:
+                folders.add(folder)
+    return sorted(folders)
+
+
+async def load_open_matchday_current_season(
+    league_codes: set[str],
+    team_matches: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Loads only the relevant current-season public CSV files; no API key or sports API."""
+    season = open_matchday_season_code()
+    folders = open_matchday_folders_for_analysis(league_codes, team_matches)
+    if not folders:
+        return [], [], {"season": season, "files_requested": 0, "files_loaded": 0, "rows": 0}
+
+    semaphore = asyncio.Semaphore(8)
+
+    async def fetch(folder: str):
+        url = f"{OPEN_MATCHDAY_RAW_BASE}/{folder}/results_{season}.csv"
+        async with semaphore:
+            try:
+                body = await get_text(url, ttl_hours=12)
+                return folder, url, body, None
+            except Exception as exc:
+                return folder, url, None, f"{type(exc).__name__}"
+
+    fetched = await asyncio.gather(*(fetch(folder) for folder in folders))
+    output: list[dict[str, Any]] = []
+    errors: list[str] = []
+    loaded = 0
+    for folder, url, body, error in fetched:
+        if not body:
+            errors.append(f"open-matchday {folder}: {error or 'sin datos'}")
+            continue
+        loaded += 1
+        for source_row in csv_rows(body):
+            match = make_match(
+                date_value=source_row.get("date"),
+                home=source_row.get("home"),
+                away=source_row.get("away"),
+                gh=source_row.get("ft_home"),
+                ga=source_row.get("ft_away"),
+                hth=source_row.get("ht_home"),
+                hta=source_row.get("ht_away"),
+                competition=folder.split("/", 1)[-1].replace("_", " "),
+                source=f'open-matchday ({source_row.get("source") or "public CSV"})',
+                shots_h=source_row.get("home_shots"),
+                shots_a=source_row.get("away_shots"),
+                sot_h=source_row.get("home_target"),
+                sot_a=source_row.get("away_target"),
+                corners_h=source_row.get("home_corners"),
+                corners_a=source_row.get("away_corners"),
+                yellow_h=source_row.get("home_yellow"),
+                yellow_a=source_row.get("away_yellow"),
+                red_h=source_row.get("home_red"),
+                red_a=source_row.get("away_red"),
+            )
+            if not match:
+                continue
+            match["source_urls"] = [
+                url.replace("raw.githubusercontent.com", "github.com").replace("/master/", "/blob/master/")
+            ]
+            match["source_checks"] = ["open-matchday CSV · temporada actual"]
+            match["verification_level"] = "open-matchday current-season result"
+            output.append(match)
+
+    details = {
+        "season": season,
+        "folders": folders,
+        "files_requested": len(folders),
+        "files_loaded": loaded,
+        "rows": len(output),
+    }
+    return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
+
 
 class HTMLTableCollector(HTMLParser):
     """Extracts simple HTML tables without adding a third-party dependency."""
