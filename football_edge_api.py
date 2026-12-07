@@ -399,6 +399,56 @@ def best_team_name(query: str, rows: list[dict[str, Any]]) -> tuple[str | None, 
 def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
     return [r for r in rows if same_team(team, r["home"]) or same_team(team, r["away"])]
 
+def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
+    is_home = same_team(team, row["home"])
+    gf = row["home_goals"] if is_home else row["away_goals"]
+    ga = row["away_goals"] if is_home else row["home_goals"]
+    first_side = row.get("first_goal_side")
+    first_known = bool(row.get("first_goal_known"))
+    first_for = (first_side == ("home" if is_home else "away")) if first_side else False
+    first_against = (first_side == ("away" if is_home else "home")) if first_side else False
+    def pair(home_key, away_key):
+        return (row.get(home_key), row.get(away_key)) if is_home else (row.get(away_key), row.get(home_key))
+    shots, opp_shots = pair("shots_home", "shots_away")
+    sot, opp_sot = pair("sot_home", "sot_away")
+    corners, opp_corners = pair("corners_home", "corners_away")
+    yellow, opp_yellow = pair("yellow_home", "yellow_away")
+    red, opp_red = pair("red_home", "red_away")
+    def total(a, b):
+        return a + b if a is not None and b is not None else None
+    if gf > ga:
+        result = "V"
+    elif gf == ga:
+        result = "E"
+    else:
+        result = "D"
+    return {
+        "date": row["date"], "team": team,
+        "opponent": row["away"] if is_home else row["home"],
+        "home": row["home"], "away": row["away"],
+        "team_side": "home" if is_home else "away",
+        "team_goals": gf, "opponent_goals": ga, "total_goals": gf + ga,
+        "result": result,
+        "team_shots": shots, "opponent_shots": opp_shots,
+        "total_shots": total(shots, opp_shots),
+        "team_sot": sot, "opponent_sot": opp_sot,
+        "total_sot": total(sot, opp_sot),
+        "team_corners": corners, "opponent_corners": opp_corners,
+        "total_corners": total(corners, opp_corners),
+        "team_yellow": yellow, "opponent_yellow": opp_yellow,
+        "total_yellow": total(yellow, opp_yellow),
+        "team_red": red, "opponent_red": opp_red,
+        "total_red": total(red, opp_red),
+        "team_first_to_score": first_for if first_known else None,
+        "team_first_to_concede": first_against if first_known else None,
+        "first_goal_known": first_known,
+        "clean_sheet": ga == 0,
+        "conceded_goal": ga > 0,
+        "both_teams_scored": gf > 0 and ga > 0,
+        "competition": row.get("competition"),
+        "sources": row.get("sources", []),
+    }
+
 class AnalyzeRequest(BaseModel):
     home: str = Field(min_length=2, max_length=100)
     away: str = Field(min_length=2, max_length=100)
@@ -456,9 +506,11 @@ async def analyze(body: AnalyzeRequest):
         "away_name": away_name,
         "home_matches_found": len(home_all),
         "away_matches_found": len(away_all),
-        "home_last10": home_last,
-        "away_last10": away_last,
+        "home_last10": [team_view(r, home_name) for r in home_last],
+        "away_last10": [team_view(r, away_name) for r in away_last],
         "h2h": h2h,
+        "h2h_home": [team_view(r, home_name) for r in h2h],
+        "h2h_away": [team_view(r, away_name) for r in h2h],
         "h2h_period": {"from": cutoff, "to": date.today().isoformat()},
         "data_totals": {
             "open_matchday_rows": len(current_rows),
