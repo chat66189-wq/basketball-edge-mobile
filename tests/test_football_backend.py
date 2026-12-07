@@ -1,13 +1,14 @@
 import unittest
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 
-from datetime import date
+from datetime import date, timedelta
 
 from football_edge_api import (
-    enrich_matches_from_pool,
+    AnalyzeRequest,\n    analyze,\n    enrich_matches_from_pool,
     extract_labelled_stat_pair,
     find_public_match_stats,
     get_text,
@@ -374,6 +375,138 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["corners_home"], row["corners_away"]), (3, 4))
         self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 2))
         self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+
+
+class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_analyze_returns_last10_stats_and_three_year_h2h_coverage(self):
+        today = date.today()
+
+        def with_stats(row, base=0):
+            row.update({
+                "shots_home": 10 + base, "shots_away": 8 + base,
+                "sot_home": 4 + base, "sot_away": 3 + base,
+                "corners_home": 5 + base, "corners_away": 4 + base,
+                "yellow_home": 2, "yellow_away": 1,
+                "red_home": 0, "red_away": 0,
+                "sources": ["open-matchday (CSV público)"],
+                "source_urls": ["https://github.com/oladeeayo/open-matchday"],
+                "source_checks": ["open-matchday CSV"],
+                "verification_level": "open-matchday current-season result",
+            })
+            return row
+
+        statz_home = []
+        statz_away = []
+        public_rows = []
+        for index in range(10):
+            match_day = (today - timedelta(days=index + 1)).isoformat()
+            home_row = fixture(
+                day=match_day,
+                home="Barcelona",
+                away=f"Rival Barcelona {index}",
+                gh=2,
+                ga=1,
+                source="Statz",
+            )
+            away_row = fixture(
+                day=match_day,
+                home=f"Rival City {index}",
+                away="Manchester City",
+                gh=0,
+                ga=2,
+                source="Statz",
+            )
+            statz_home.append(home_row)
+            statz_away.append(away_row)
+            public_rows.extend([
+                with_stats(dict(home_row), index % 2),
+                with_stats(dict(away_row), index % 2),
+            ])
+
+        h2h = fixture(
+            day="2024-07-31",
+            home="Barcelona",
+            away="Manchester City",
+            gh=2,
+            ga=2,
+            source="Football Charts",
+        )
+        old_h2h = fixture(
+            day=(today - timedelta(days=365 * 3 + 1)).isoformat(),
+            home="Barcelona",
+            away="Manchester City",
+            gh=1,
+            ga=0,
+            source="Football Charts",
+        )
+        future_h2h = fixture(
+            day=(today + timedelta(days=1)).isoformat(),
+            home="Barcelona",
+            away="Manchester City",
+            gh=0,
+            ga=0,
+            source="Football Charts",
+        )
+        public_rows.extend([
+            with_stats(dict(h2h), 2),
+            with_stats(dict(old_h2h), 2),
+            with_stats(dict(future_h2h), 2),
+        ])
+        history_rows = [h2h, old_h2h, future_h2h]
+
+        async def fake_statz(team):
+            if team == "Barcelona":
+                return statz_home, [], {}
+            return statz_away, [], {}
+
+        with (
+            patch("football_edge_api.load_football_charts", new=AsyncMock(return_value=history_rows)),
+            patch("football_edge_api.league_codes_for_team", side_effect=lambda rows, team: {"SP1", "E0"}),
+            patch("football_edge_api.load_football_data", new=AsyncMock(return_value=[])),
+            patch("football_edge_api.load_statz_team", new=AsyncMock(side_effect=fake_statz)),
+            patch(
+                "football_edge_api.load_open_matchday_current_season",
+                new=AsyncMock(return_value=(public_rows, [], {
+                    "season": "2627", "files_requested": 2, "files_loaded": 2, "rows": len(public_rows)
+                })),
+            ),
+            patch(
+                "football_edge_api.enrich_public_match_stats",
+                new=AsyncMock(side_effect=lambda rows, max_fixtures=10: (rows, [])),
+            ),
+        ):
+            result = await analyze(AnalyzeRequest(home="Barcelona", away="Manchester City"))
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["home_last10"]), 10)
+        self.assertEqual(len(result["away_last10"]), 10)
+        self.assertEqual(len(result["h2h"]), 1)
+        self.assertEqual(result["h2h"][0]["date"], "2024-07-31")
+
+        expected = {
+            "shots": {"available": 1, "total": 1},
+            "shots_on_target": {"available": 1, "total": 1},
+            "corners": {"available": 1, "total": 1},
+            "yellow_cards": {"available": 1, "total": 1},
+            "red_cards": {"available": 1, "total": 1},
+        }
+        self.assertEqual(result["stats_coverage"]["h2h_home"], expected)
+        self.assertEqual(result["stats_coverage"]["h2h_away"], expected)
+        for key in expected:
+            self.assertEqual(result["stats_coverage"]["home_last10"][key], {
+                "available": 10, "total": 10
+            })
+            self.assertEqual(result["stats_coverage"]["away_last10"][key], {
+                "available": 10, "total": 10
+            })
+
+        home_h2h = result["h2h_home"][0]
+        away_h2h = result["h2h_away"][0]
+        self.assertEqual((home_h2h["team_shots"], away_h2h["team_shots"]), (12, 10))
+        self.assertEqual((home_h2h["team_sot"], away_h2h["team_sot"]), (6, 5))
+        self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (7, 6))
+        self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (2, 1))
+        self.assertEqual((home_h2h["team_red"], away_h2h["team_red"]), (0, 0))
 
 
 class CorsErrorVisibilityTests(unittest.IsolatedAsyncioTestCase):
