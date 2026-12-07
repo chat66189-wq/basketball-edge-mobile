@@ -1264,7 +1264,7 @@ def extract_labelled_stat_pair(
         after = re.compile(
             rf"(?:^|[^A-Za-z])(?:{label})"
             rf"(?:\s*[:\-]\s*|\s+)"
-            rf"(\d{{1,2}})\s*[-–:]\s*(\d{{1,2}})(?!\d)",
+            rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
             re.IGNORECASE,
         )
         found = after.search(raw)
