@@ -4,7 +4,21 @@ import httpx
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
 
-from datetime import date\n\nfrom football_edge_api import (\n    enrich_matches_from_pool,\n    find_public_match_stats,\n    load_open_matchday_current_season,\n    merge_matches,\n    open_matchday_folders_for_analysis,\n    open_matchday_season_code,\n    parse_public_match_stats_page,\n    stats_categories_coverage,\n    team_rows,\n    team_view,\n    same_team,\n)
+from datetime import date
+
+from football_edge_api import (
+    enrich_matches_from_pool,
+    find_public_match_stats,
+    load_open_matchday_current_season,
+    merge_matches,
+    open_matchday_folders_for_analysis,
+    open_matchday_season_code,
+    parse_public_match_stats_page,
+    same_team,
+    stats_categories_coverage,
+    team_rows,
+    team_view,
+)
 
 
 def fixture(day="2026-12-01", home="Barcelona", away="Real Madrid", gh=2, ga=1, source="Statz"):
