@@ -165,6 +165,17 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertEqual(result[0]["yellow_home"], 2)
         self.assertEqual(result[0]["red_away"], 1)
 
+    def test_enrich_matches_prefers_exact_date_over_nearby_timezone_copy(self):
+        target = fixture(day="2026-12-01")
+        exact = fixture(day="2026-12-01", source="Exact date")
+        drifted = fixture(day="2026-11-30", source="UTC date")
+        exact["shots_home"] = 10
+        drifted["shots_home"] = 99
+
+        result = enrich_matches_from_pool([target], [drifted, exact])
+
+        self.assertEqual(result[0]["shots_home"], 10)
+
     def test_enrich_matches_rejects_a_different_score(self):
         target = fixture(day="2026-12-01")
         wrong = fixture(day="2026-12-01", gh=1, ga=0)
