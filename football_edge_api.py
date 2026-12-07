@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 
@@ -969,6 +969,120 @@ BETEXPLORER_TEAM_URLS = {
 }
 
 
+PUBLIC_TEAM_PAGES = {
+    "molynes united": {
+        "oleball": "https://oleball.com/team/molynes-united",
+        "gsa": "https://globalsportsarchive.com/en/soccer/team/molynes-united-fc/10526/matches",
+    },
+    "humble lions": {
+        "oleball": "https://oleball.com/team/humble-lions",
+        "gsa": "https://globalsportsarchive.com/en/soccer/team/humble-lion-fc/15496/matches",
+    },
+}
+
+
+def clean_team_cell(value: Any) -> str:
+    text_value = re.sub(r"\s+", " ", str(value or "")).strip()
+    text_value = re.sub(r"^(?:image|img)\s+", "", text_value, flags=re.IGNORECASE)
+    return text_value.strip(" \t\r\n-|")
+
+
+def attach_public_source(row: dict[str, Any], source: str, url: str) -> dict[str, Any]:
+    row["source_urls"] = [url]
+    row["source_checks"] = [source]
+    row["verification_level"] = "single-public-source"
+    return row
+
+
+def parse_oleball_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Parses Oleball's public HTML results table."""
+    output = []
+    seen = set()
+    for table in extract_html_tables(page):
+        header_index = None
+        indexes = {}
+        for i, cells in enumerate(table[:5]):
+            heads = [norm(x) for x in cells]
+            if "date" in heads and "score" in heads:
+                header_index = i
+                indexes = {
+                    "date": heads.index("date"),
+                    "score": heads.index("score"),
+                    "home": next((j for j, h in enumerate(heads) if h in {"home", "home team"}), None),
+                    "away": next((j for j, h in enumerate(heads) if h in {"away", "away team"}), None),
+                }
+                break
+        if header_index is None:
+            continue
+        for cells in table[header_index + 1:]:
+            date_idx, score_idx = indexes["date"], indexes["score"]
+            if max(date_idx, score_idx) >= len(cells):
+                continue
+            home_idx = indexes["home"]
+            away_idx = indexes["away"]
+            if home_idx is None or away_idx is None:
+                home_idx, away_idx = score_idx - 1, score_idx + 1
+            if min(home_idx, away_idx) < 0 or max(home_idx, away_idx) >= len(cells):
+                continue
+            match_date = parse_date(cells[date_idx])
+            home = clean_team_cell(cells[home_idx])
+            away = clean_team_cell(cells[away_idx])
+            gh, ga = parse_score_pair(cells[score_idx])
+            if not match_date or match_date > date.today().isoformat():
+                continue
+            if not home or not away or gh is None or ga is None:
+                continue
+            if not (same_team(team, home) or same_team(team, away)):
+                continue
+            row = make_match(
+                date_value=match_date, home=home, away=away, gh=gh, ga=ga,
+                competition="Jamaica Premier League", source="Oleball resultados",
+            )
+            if row:
+                attach_public_source(row, "Oleball resultados", source_url)
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def parse_gsa_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Parses completed-match links from Global Sports Archive's public HTML."""
+    parser = MatchAnchorCollector()
+    parser.feed(page or "")
+    output = []
+    seen = set()
+    for link in parser.links:
+        label = re.sub(r"\s+", " ", link.get("text", "")).strip()
+        date_match = re.match(r"^(\d{2}\.\d{2}\.\d{4})\s+", label)
+        if not date_match:
+            continue
+        match_date = parse_date(date_match.group(1))
+        if not match_date or match_date > date.today().isoformat():
+            continue
+        body = re.sub(r"\s+[WDL]\s*$", "", label[date_match.end():].strip())
+        score_match = re.search(r"(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?!\d)", body)
+        if not score_match:
+            continue
+        home = clean_team_cell(body[:score_match.start()])
+        away = clean_team_cell(body[score_match.end():])
+        if not home or not away or not (same_team(team, home) or same_team(team, away)):
+            continue
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=score_match.group(1), ga=score_match.group(2),
+            competition="Jamaica Premier League", source="Global Sports Archive",
+        )
+        if row:
+            attach_public_source(row, "Global Sports Archive", source_url)
+            key = match_key(row)
+            if key not in seen:
+                seen.add(key)
+                output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
 def target_at_edge(text: str, team: str) -> tuple[str, str] | None:
     """Splits two visible team labels when the searched club is at either edge."""
     value = re.sub(r"\s+", " ", str(text or "")).strip(" \t\r\n-|")
@@ -1135,6 +1249,98 @@ async def resolve_betexplorer_team_url(team: str) -> str | None:
     return None
 
 
+async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Cross-checks public result pages; no sports API or API key."""
+    pages_for_team = PUBLIC_TEAM_PAGES.get(norm(team))
+    if not pages_for_team:
+        aliases = ALIAS_LOOKUP.get(norm(team), frozenset())
+        pages_for_team = next((value for key, value in PUBLIC_TEAM_PAGES.items() if key in aliases), None)
+    if not pages_for_team:
+        return [], [f"No hay rutas de páginas públicas configuradas para {team}."], {}
+
+    urls = dict(pages_for_team)
+    bet_url = BETEXPLORER_TEAM_URLS.get(norm(team))
+    if bet_url:
+        urls["betexplorer"] = bet_url
+
+    async def fetch(name: str, url: str):
+        try:
+            response = await HTTP.get(url, timeout=25.0)
+            response.raise_for_status()
+            return name, url, response.text, None, response.status_code
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            return name, url, None, f"{name}: {type(exc).__name__}: {str(exc)[:180]}", status
+
+    fetched = await asyncio.gather(*(fetch(name, url) for name, url in urls.items()))
+    errors = []
+    diagnostics = {}
+    pages = {}
+    for name, url, body, error, status in fetched:
+        diagnostics[name] = {"url": url, "status": status, "bytes": len(body or "")}
+        if error:
+            errors.append(error)
+        elif body:
+            pages[name] = (url, body)
+
+    parsed = {}
+    for name, (url, body) in pages.items():
+        if name == "oleball":
+            parsed[name] = parse_oleball_profile(team, body, url)
+        elif name == "gsa":
+            parsed[name] = parse_gsa_profile(team, body, url)
+        elif name == "betexplorer":
+            parsed[name] = parse_betexplorer_profile(team, body, url)
+        diagnostics[name]["parsed_matches"] = len(parsed[name])
+
+    source_names = {
+        "oleball": "Oleball resultados",
+        "gsa": "Global Sports Archive",
+        "betexplorer": "BetExplorer resultados",
+    }
+    for name in urls:
+        if name in pages and not parsed.get(name):
+            errors.append(f"{source_names[name]}: no se pudieron extraer resultados de {team}.")
+
+    providers = list(parsed.keys())
+    matched = {}
+    for i, provider_a in enumerate(providers):
+        for provider_b in providers[i + 1:]:
+            for a in parsed[provider_a]:
+                for b in parsed[provider_b]:
+                    if not (
+                        same_team(a["home"], b["home"])
+                        and same_team(a["away"], b["away"])
+                        and a["home_goals"] == b["home_goals"]
+                        and a["away_goals"] == b["away_goals"]
+                    ):
+                        continue
+                    try:
+                        delta = abs((date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days)
+                    except ValueError:
+                        continue
+                    if delta > 1:
+                        continue
+                    preferred = a if provider_a == "oleball" else b if provider_b == "oleball" else a
+                    key = (preferred["date"], canonical_team_key(preferred["home"]), canonical_team_key(preferred["away"]))
+                    row = matched.get(key)
+                    if row is None:
+                        row = preferred.copy()
+                        matched[key] = row
+                    row["sources"] = sorted(set(row.get("sources", []) + a.get("sources", []) + b.get("sources", [])))
+                    row["source_checks"] = sorted(set(row.get("source_checks", []) + [source_names[provider_a], source_names[provider_b]]))
+                    row["source_urls"] = sorted(set(row.get("source_urls", []) + a.get("source_urls", []) + b.get("source_urls", [])))
+                    row["verification_level"] = "two-public-source-consensus"
+
+    verified = sorted(matched.values(), key=lambda row: row["date"], reverse=True)
+    diagnostics["consensus_matches"] = len(verified)
+    diagnostics["provider_counts"] = {name: len(rows) for name, rows in parsed.items()}
+    diagnostics["consensus_dates"] = [row["date"] for row in verified[:12]]
+    if len(verified) < 10:
+        errors.append(f"Consenso insuficiente: {len(verified)}/10 partidos corroborados entre al menos dos fuentes públicas.")
+    return verified, errors, diagnostics
+
+
 async def load_public_team_history(team: str) -> tuple[list[dict[str, Any]], list[str]]:
     rows, errors, _ = await load_crosschecked_public_history(team)
     return rows, errors
@@ -1163,6 +1369,11 @@ async def source_check(team: str):
 @app.get("/api/health")
 async def health():
     return {"ok": True, "name": "Football Edge API", "version": APP_VERSION}
+
+class AnalyzeRequest(BaseModel):
+    home: str = Field(min_length=2, max_length=100)
+    away: str = Field(min_length=2, max_length=100)
+
 
 @app.post("/api/analyze")
 async def analyze(body: AnalyzeRequest):
