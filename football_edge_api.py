@@ -129,9 +129,8 @@ def parse_date(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
         return None
-    # Keep full human-readable dates such as "3 Dec 2026"; ISO timestamps
-    # are normalized to the date portion before strict parsing.
-    candidate = text[:10] if re.match(r"^\\d{4}-\\d{2}-\\d{2}", text) else text
+    # Keep complete human-readable dates; truncate only ISO timestamps.
+    candidate = text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else text
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y"):
         try:
             return datetime.strptime(candidate, fmt).date().isoformat()
@@ -408,7 +407,7 @@ class HTMLTableCollector(HTMLParser):
         if self.skip_depth:
             return
         if self.depth == 1 and tag in {"td", "th"} and self.cell is not None:
-            value = re.sub(r"\\s+", " ", "".join(self.cell)).strip()
+            value = re.sub(r"\s+", " ", "".join(self.cell)).strip()
             if self.row is not None:
                 self.row.append(value)
             self.cell = None
@@ -447,7 +446,7 @@ def find_game_table(tables: list[list[list[str]]]):
 
 
 def parse_score_pair(value: Any) -> tuple[int | None, int | None]:
-    match = re.search(r"(?<!\\d)(\\d+)\\s*[-–:]\\s*(\\d+)(?!\\d)", str(value or ""))
+    match = re.search(r"(?<!\d)(\d+)\s*[-–:]\s*(\d+)(?!\d)", str(value or ""))
     if not match:
         return None, None
     return int(match.group(1)), int(match.group(2))
@@ -470,11 +469,11 @@ def statz_slug(team: str) -> str:
 
 def statz_side_and_opponent(value: str) -> tuple[str | None, str]:
     raw = str(value or "").strip()
-    match = re.search(r"\\(([HA])\\)\\s*$", raw, re.IGNORECASE)
+    match = re.search(r"\(([HA])\)\s*$", raw, re.IGNORECASE)
     if not match:
         return None, raw
     side = match.group(1).upper()
-    opponent = re.sub(r"\\s*\\([HA]\\)\\s*$", "", raw, flags=re.IGNORECASE).strip()
+    opponent = re.sub(r"\s*\([HA]\)\s*$", "", raw, flags=re.IGNORECASE).strip()
     return side, opponent
 
 
