@@ -83,6 +83,8 @@ ALIASES = [
     {"athletic club", "athletic bilbao"},
     {"river plate", "river"},
     {"boca juniors", "boca"},
+    {"sevilla", "sevilla fc", "sevilla futbol club", "sevilla futbol club s a d"},
+    {"malaga", "malaga cf", "malaga club de futbol", "malaga club de futbol s a d"},
 ]
 
 def norm(value: Any) -> str:
@@ -462,11 +464,20 @@ async def analyze(body: AnalyzeRequest):
     if norm(body.home) == norm(body.away):
         return {"ok": False, "error": "Los dos equipos no pueden ser el mismo."}
     source_errors = []
-    try:
-        current_rows, history_rows = await asyncio.gather(load_open_matchday(), load_football_charts())
-    except Exception as exc:
-        current_rows, history_rows = [], []
-        source_errors.append(f"Fallo al cargar una fuente principal: {type(exc).__name__}")
+    # Load sources independently: one outage must not discard successful providers.
+    current_result, history_result = await asyncio.gather(
+        load_open_matchday(), load_football_charts(), return_exceptions=True
+    )
+    if isinstance(current_result, Exception):
+        current_rows = []
+        source_errors.append(f"Open-Matchday: {type(current_result).__name__}")
+    else:
+        current_rows = current_result
+    if isinstance(history_result, Exception):
+        history_rows = []
+        source_errors.append(f"Football Charts: {type(history_result).__name__}")
+    else:
+        history_rows = history_result
     seed_rows = current_rows + history_rows
     home_name, home_suggestions = best_team_name(body.home, seed_rows)
     away_name, away_suggestions = best_team_name(body.away, seed_rows)
