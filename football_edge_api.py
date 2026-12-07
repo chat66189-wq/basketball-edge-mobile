@@ -84,6 +84,7 @@ ALIASES = [
     {"borussia dortmund", "dortmund"},
     {"real sociedad", "sociedad"},
     {"athletic club", "athletic bilbao"},
+    {"barcelona", "fc barcelona", "barca", "barça", "fc barca", "barcelona fc"},
     {"river plate", "river"},
     {"boca juniors", "boca"},
     {"sevilla", "sevilla fc", "sevilla futbol club", "sevilla futbol club s a d"},
@@ -457,6 +458,9 @@ def statz_slug(team: str) -> str:
         "al taee": "al-taee",
         "al orobah": "al-orobah",
         "neom": "neom-sc",
+        "barcelona": "fc-barcelona",
+        "fc barcelona": "fc-barcelona",
+        "barca": "fc-barcelona",
     }
     normalized = norm(team)
     return overrides.get(normalized, normalized.replace(" ", "-"))
@@ -1008,6 +1012,10 @@ PUBLIC_TEAM_PAGES = {
         "besoccer": "https://www.besoccer.com/team/matches/humble-lions",
         "orcascore": "https://orcascore.com/en/team/humble-lions-fc?tab=results",
     },
+    "barcelona": {
+        "besoccer": "https://www.besoccer.com/team/matches/barcelona",
+        "orcascore": "https://orcascore.com/en/team/fc-barcelona?tab=results",
+    },
 }
 
 
@@ -1236,7 +1244,7 @@ def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[s
     seen = set()
     for link in parser.links:
         label = link["text"]
-        if not re.match(r"^(?:FT|AET|PEN)\s+", label, re.IGNORECASE):
+        if not re.match(r"^(?:FT|AET|PEN|FIN)\s+", label, re.IGNORECASE):
             continue
         date_match = re.search(r"(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})$", label)
         if not date_match:
@@ -1245,7 +1253,7 @@ def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[s
         if not match_date or match_date > date.today().isoformat():
             continue
         body = label[:date_match.start()].strip()
-        body = re.sub(r"^(?:FT|AET|PEN)\s+", "", body, flags=re.IGNORECASE)
+        body = re.sub(r"^(?:FT|AET|PEN|FIN)\s+", "", body, flags=re.IGNORECASE)
         round_match = re.search(
             r"\b(?:Round|Matchday|Week|Jornada|Fecha)\s+\d+\s+",
             body,
@@ -1253,7 +1261,11 @@ def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[s
         )
         if round_match:
             body = body[round_match.end():].strip()
-        body = re.sub(r"^(?:Premier League|Jamaica Premier League)\.?\s+", "", body, flags=re.IGNORECASE)
+        body = re.sub(
+            r"^(?:LaLiga|La Liga|UEFA Champions League|Champions League|Primera División|Primera Division|"
+            r"Premier League|Jamaica Premier League|Copa del Rey|FA Cup|Bundesliga|Serie A|Ligue 1)\.?\s+",
+            "", body, flags=re.IGNORECASE,
+        )
         score_match = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", body)
         if not score_match:
             continue
@@ -1278,7 +1290,7 @@ def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[s
 
 
 def parse_orcascore_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
-    """Parses completed Jamaica Premier League matches from OrcaScore's team history."""
+    """Parses completed football matches from OrcaScore's public team history."""
     plain = html_text(page or "")
     output = []
     seen = set()
@@ -1312,7 +1324,7 @@ def parse_orcascore_profile(team: str, page: str, source_url: str) -> list[dict[
         row = make_match(
             date_value=match_date, home=home, away=away,
             gh=score_match.group(2), ga=score_match.group(3),
-            competition="Jamaica Premier League", source="OrcaScore",
+            competition="Competición actual", source="OrcaScore",
         )
         if row:
             attach_public_source(row, "OrcaScore", source_url)
