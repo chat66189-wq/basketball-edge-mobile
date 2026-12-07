@@ -1,0 +1,49 @@
+name: Football stats and H2H validation
+
+on:
+  push:
+    branches: ["feature/football-stats-h2h"]
+  workflow_dispatch:
+
+jobs:
+  validate-stats-and-h2h:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and Ruff
+        run: python -m pip install -r requirements-football.txt ruff
+
+      - name: Compile backend
+        run: python -m compileall -q football_edge_api.py
+
+      - name: Detect undefined backend names
+        run: ruff check --select F821 football_edge_api.py tests/test_football_backend.py
+
+      - name: Run unit and public-source integration tests
+        run: python -m unittest discover -s tests -p "test_football_backend.py" -v
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check mobile JavaScript syntax
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("football-edge/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.S | re.I)
+          if not scripts:
+              raise SystemExit("No inline JavaScript found")
+          Path("/tmp/football-edge-inline.js").write_text("\n;\n".join(scripts), encoding="utf-8")
+          PY
+          node --check /tmp/football-edge-inline.js
