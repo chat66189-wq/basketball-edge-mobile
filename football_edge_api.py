@@ -1100,6 +1100,39 @@ class AnalyzeRequest(BaseModel):
 async def health():
     return {"ok": True, "name": "Football Edge API", "version": APP_VERSION}
 
+@app.get("/api/source-check")
+async def source_check(team: str):
+    slug = norm(team).replace(" ", "-")
+    gsa = {
+        "molynes united": "https://globalsportsarchive.com/en/soccer/team/molynes-united-fc/10526/matches",
+        "humble lions": "https://globalsportsarchive.com/en/soccer/team/humble-lion-fc/15496/matches",
+    }.get(norm(team))
+    urls = {
+        "statz": f"https://statz.ai/team/{statz_slug(team)}",
+        "besoccer": f"https://www.besoccer.com/team/matches/{slug}",
+        "kodata": f"https://bet.kodataltd.org/results/team/{slug}",
+    }
+    if gsa:
+        urls["global_sports_archive"] = gsa
+    async def check(name, url):
+        try:
+            response = await HTTP.get(url, timeout=18.0)
+            body = response.text
+            return {
+                "source": name, "status": response.status_code,
+                "url": str(response.url), "bytes": len(response.content),
+                "content_type": response.headers.get("content-type", ""),
+                "title": (re.search(r"<title[^>]*>(.*?)</title>", body, re.I|re.S).group(1).strip()
+                          if re.search(r"<title[^>]*>(.*?)</title>", body, re.I|re.S) else ""),
+                "tables": len(extract_html_tables(body)),
+                "text_preview": html_text(body)[:260],
+            }
+        except Exception as exc:
+            return {"source": name, "url": url, "error": type(exc).__name__ + ": " + str(exc)[:220]}
+    results = await asyncio.gather(*(check(name, url) for name, url in urls.items()))
+    return {"team": team, "checks": results}
+
+
 @app.post("/api/analyze")
 async def analyze(body: AnalyzeRequest):
     if norm(body.home) == norm(body.away):
