@@ -1274,6 +1274,11 @@ def extract_labelled_stat_pair(
     return None
 
 
+def team_mentioned_in_text(team: str, text_value: str) -> bool:
+    pattern = flexible_team_pattern(team)
+    return bool(pattern and re.search(pattern, text_value or "", re.IGNORECASE))
+
+
 def parse_public_match_stats_page(
     fixture: dict[str, Any],
     page: str,
@@ -2298,10 +2303,23 @@ async def analyze(body: AnalyzeRequest):
             },
         }
 
-    home_last = statz_home_rows[:10]
-    away_last = statz_away_rows[:10]
-    statz_rows = statz_home_rows + statz_away_rows
-    all_rows = merge_matches([history_rows, football_data_rows, statz_rows])
+    try:
+        open_matchday_rows, open_matchday_errors, open_matchday_meta = await load_open_matchday_current_season(
+            codes, statz_home_rows + statz_away_rows
+        )
+    except Exception as exc:
+        open_matchday_rows, open_matchday_errors, open_matchday_meta = [], [
+            f"open-matchday: {type(exc).__name__}"
+        ], {}
+    source_errors.extend(open_matchday_errors)
+
+    # The current verified result lists provide the fixture spine; public CSV
+    # history fills statistics only when teams and final score agree.
+    stats_pool = merge_matches([football_data_rows, open_matchday_rows])
+    home_last = enrich_matches_from_pool(statz_home_rows[:10], stats_pool)
+    away_last = enrich_matches_from_pool(statz_away_rows[:10], stats_pool)
+    statz_rows = home_last + away_last
+    all_rows = merge_matches([history_rows, football_data_rows, open_matchday_rows, statz_rows])
     today = date.today()
     try:
         cutoff_date = today.replace(year=today.year - 3)
@@ -2315,7 +2333,32 @@ async def analyze(body: AnalyzeRequest):
         and ((same_team(r["home"], home_name) and same_team(r["away"], away_name))
              or (same_team(r["home"], away_name) and same_team(r["away"], home_name)))
     ]
-    unique_sources = sorted({s for row in all_rows for s in row.get("sources", [])})
+    h2h = enrich_matches_from_pool(h2h, stats_pool)
+
+    # Public HTML match reports complete the categories not found in CSV feeds.
+    # H2H games are prioritised, then the recent matches with least data.
+    public_stats_targets = []
+    public_stats_seen = set()
+    for row in h2h + home_last + away_last:
+        if public_match_stats_needed(row):
+            key = match_key(row)
+            if key not in public_stats_seen:
+                public_stats_seen.add(key)
+                public_stats_targets.append(row)
+    public_stats_rows, public_stats_errors = await enrich_public_match_stats(
+        public_stats_targets, max_fixtures=12
+    )
+    source_errors.extend(public_stats_errors)
+    if public_stats_rows:
+        home_last = enrich_matches_from_pool(home_last, public_stats_rows)
+        away_last = enrich_matches_from_pool(away_last, public_stats_rows)
+        h2h = enrich_matches_from_pool(h2h, public_stats_rows)
+
+    unique_sources = sorted({
+        source
+        for row in all_rows + home_last + away_last + h2h
+        for source in row.get("sources", [])
+    })
     return {
         "ok": True,
         "home_name": home_name,
@@ -2336,22 +2379,33 @@ async def analyze(body: AnalyzeRequest):
         "h2h": h2h,
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],
+        "stats_coverage": {
+            "home_last10": stats_categories_coverage([team_view(r, home_name) for r in home_last]),
+            "away_last10": stats_categories_coverage([team_view(r, away_name) for r in away_last]),
+            "h2h_home": stats_categories_coverage([team_view(r, home_name) for r in h2h]),
+            "h2h_away": stats_categories_coverage([team_view(r, away_name) for r in h2h]),
+        },
         "h2h_period": {"from": cutoff, "to": today.isoformat(), "years": 3},
         "data_totals": {
             "football_charts_rows": len(history_rows),
             "football_data_rows": len(football_data_rows),
+            "open_matchday_rows": len(open_matchday_rows),
             "statz_rows": len(statz_rows),
+            "public_match_stats_rows": len(public_stats_rows),
             "independent_public_result_rows": len(verified_new_rows),
             "merged_rows": len(all_rows),
+            "open_matchday": open_matchday_meta,
         },
         "sources": unique_sources,
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Sin APIs deportivas ni claves externas. Los historiales recientes se contrastan desde las páginas HTML públicas de Oleball "
-            "y Global Sports Archive. Un partido solo entra si ambas fuentes coinciden en local, visitante y marcador; se tolera un día "
-            "de diferencia por zona horaria. Los encuentros aplazados o no corroborados se excluyen. Las estadísticas no publicadas "
-            "permanecen vacías y no se rellenan con promedios."
+            "Sin APIs deportivas ni claves externas. Los últimos diez resultados se toman de las fichas públicas verificadas de cada equipo. "
+            "Las estadísticas se incorporan solo cuando un CSV público o un informe abierto coincide en local, visitante, fecha y marcador. "
+            "Los CSV de open-matchday cubren la temporada actual y las ligas disponibles; Football-data aporta temporadas históricas de ciertas "
+            "ligas; los informes públicos de partido pueden completar enfrentamientos directos. Los campos vacíos se mantienen como N/D, "
+            "nunca como cero ni como promedio inventado. La cobertura N/total se muestra por separado para tiros, tiros a puerta, córners "
+            "y tarjetas amarillas y rojas. El cara a cara se limita a los tres años indicados."
         ),
     }
 
