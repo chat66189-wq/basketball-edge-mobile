@@ -1648,6 +1648,175 @@ async def enrich_public_match_stats(
 
 
 
+TOTALCORNER_TEAM_SLUGS = {
+    "barcelona": ("barcelona",),
+    "fc barcelona": ("barcelona",),
+    "manchester city": ("man-city", "manchester-city"),
+    "man city": ("man-city", "manchester-city"),
+    "manchester united": ("man-utd", "manchester-united"),
+    "man utd": ("man-utd", "manchester-united"),
+    "real madrid": ("real-madrid",),
+    "atletico madrid": ("atletico-madrid",),
+    "paris saint germain": ("psg", "paris-saint-germain"),
+    "psg": ("psg", "paris-saint-germain"),
+    "bayern munich": ("bayern-munich",),
+    "bayern munchen": ("bayern-munich",),
+    "inter milan": ("inter-milan", "inter"),
+    "ac milan": ("ac-milan",),
+    "tottenham": ("tottenham", "tottenham-hotspur"),
+    "tottenham hotspur": ("tottenham", "tottenham-hotspur"),
+    "west ham": ("west-ham", "west-ham-united"),
+    "west ham united": ("west-ham", "west-ham-united"),
+}
+
+
+def totalcorner_team_slug_options(team: str) -> tuple[str, ...]:
+    normalized = norm(team)
+    known = TOTALCORNER_TEAM_SLUGS.get(normalized)
+    if known:
+        return known
+    tokens = [
+        token for token in normalized.split()
+        if token not in {"fc", "cf", "afc", "sc", "club", "the"}
+    ]
+    slug = "-".join(tokens)
+    return (slug,) if slug else ()
+
+
+def parse_numeric_pair(value: Any) -> tuple[int, int] | None:
+    text_value = str(value or "").strip()
+    match = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", text_value)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def parse_totalcorner_h2h_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Reads completed H2H rows after validating teams, date and final score."""
+    output = []
+    seen = set()
+    for table in extract_html_tables(page or ""):
+        header_index = None
+        indexes = {}
+        for index, row in enumerate(table[:10]):
+            heads = [norm(value) for value in row]
+            date_index = next((i for i, value in enumerate(heads) if value in {"date", "time", "match date"}), None)
+            home_index = next((i for i, value in enumerate(heads) if value in {"home", "home team"}), None)
+            away_index = next((i for i, value in enumerate(heads) if value in {"away", "away team"}), None)
+            score_index = next((i for i, value in enumerate(heads) if value in {"score", "ft score", "full time"}), None)
+            if None not in (date_index, home_index, away_index, score_index):
+                header_index = index
+                indexes = {
+                    "date": date_index,
+                    "home": home_index,
+                    "away": away_index,
+                    "score": score_index,
+                    "league": next((i for i, value in enumerate(heads) if value in {"league", "competition"}), None),
+                    "corners": next((i for i, value in enumerate(heads) if value in {"corners", "corner"}), None),
+                    "half": next((i for i, value in enumerate(heads) if value in {"half", "ht", "half time"}), None),
+                }
+                break
+        if header_index is None:
+            continue
+
+        for row in table[header_index + 1:]:
+            required_max = max(indexes[key] for key in ("date", "home", "away", "score"))
+            if len(row) <= required_max:
+                continue
+            match_date = parse_date(row[indexes["date"]])
+            if not match_date or not cutoff <= match_date <= end_date:
+                continue
+            home_name = re.sub(r"^\d+\s+", "", clean_team_cell(row[indexes["home"]])).strip()
+            away_name = re.sub(r"^\d+\s+", "", clean_team_cell(row[indexes["away"]])).strip()
+            if not (
+                same_team(home_name, home_team) and same_team(away_name, away_team)
+                or same_team(home_name, away_team) and same_team(away_name, home_team)
+            ):
+                continue
+            score = parse_numeric_pair(row[indexes["score"]])
+            if not score:
+                continue
+            corners = (
+                parse_numeric_pair(row[indexes["corners"]])
+                if indexes["corners"] is not None and indexes["corners"] < len(row)
+                else None
+            )
+            halftime = (
+                parse_numeric_pair(row[indexes["half"]])
+                if indexes["half"] is not None and indexes["half"] < len(row)
+                else None
+            )
+            competition = (
+                row[indexes["league"]]
+                if indexes["league"] is not None and indexes["league"] < len(row)
+                else "Enfrentamiento directo"
+            )
+            key = (match_date, canonical_team_key(home_name), canonical_team_key(away_name))
+            if key in seen:
+                continue
+            seen.add(key)
+            result = make_match(
+                date_value=match_date,
+                home=home_name,
+                away=away_name,
+                gh=score[0],
+                ga=score[1],
+                hth=halftime[0] if halftime else None,
+                hta=halftime[1] if halftime else None,
+                competition=competition,
+                source="TotalCorner · H2H público",
+                corners_h=corners[0] if corners else None,
+                corners_a=corners[1] if corners else None,
+            )
+            if not result:
+                continue
+            result["source_urls"] = [source_url]
+            result["source_checks"] = ["TotalCorner H2H · equipos, fecha y marcador"]
+            result["verification_level"] = "public H2H history table"
+            output.append(result)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def load_totalcorner_h2h(
+    home_team: str,
+    away_team: str,
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Loads a public TotalCorner H2H history table without using predictions or odds."""
+    home_slugs = totalcorner_team_slug_options(home_team)
+    away_slugs = totalcorner_team_slug_options(away_team)
+    urls = []
+    for home_slug in home_slugs:
+        for away_slug in away_slugs:
+            urls.append(f"https://www.totalcorner.com/h2h/{home_slug}-vs-{away_slug}")
+    for away_slug in away_slugs:
+        for home_slug in home_slugs:
+            urls.append(f"https://www.totalcorner.com/h2h/{away_slug}-vs-{home_slug}")
+    urls = list(dict.fromkeys(urls))[:6]
+    errors = []
+    for url in urls:
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"TotalCorner {url}: {type(exc).__name__}")
+            continue
+        rows = parse_totalcorner_h2h_page(home_team, away_team, page, url, cutoff, end_date)
+        if rows:
+            return rows, errors
+        errors.append(f"TotalCorner {url}: no se encontró una tabla H2H verificable para ambos equipos.")
+    return [], errors
+
+
+
+
 def fixture_is_finished(fixture: dict[str, Any]) -> bool:
     match_date = fixture.get("date")
     if not match_date:
@@ -2496,12 +2665,51 @@ async def analyze(body: AnalyzeRequest):
 
     # The current verified result lists provide the fixture spine; public CSV
     # history fills statistics only when teams and final score agree.
-    stats_pool = merge_matches([football_data_rows, open_matchday_rows])
+    today = date.today()
+    try:
+        cutoff_for_h2h = today.replace(year=today.year - 3)
+    except ValueError:
+        cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
+    try:
+        totalcorner_h2h_rows, totalcorner_h2h_errors = await load_totalcorner_h2h(
+            home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
+        )
+    except Exception as exc:
+        totalcorner_h2h_rows, totalcorner_h2h_errors = [], [
+            f"TotalCorner H2H: {type(exc).__name__}"
+        ]
+    source_errors.extend(totalcorner_h2h_errors)
+
+    # Align a public H2H result to an already-known date if another result feed
+    # reports the same fixture one day earlier/later because of time zones.
+    existing_results = history_rows + football_data_rows
+    aligned_h2h_rows = []
+    for h2h_row in totalcorner_h2h_rows:
+        matches = [
+            row for row in existing_results
+            if not row.get("data_conflict", False)
+            and same_fixture_result(h2h_row, row, max_days=1)
+        ]
+        if matches:
+            nearest = min(
+                matches,
+                key=lambda row: (
+                    match_day_distance(h2h_row.get("date"), row.get("date"))
+                    if match_day_distance(h2h_row.get("date"), row.get("date")) is not None
+                    else 999
+                ),
+            )
+            h2h_row = dict(h2h_row)
+            h2h_row["date"] = nearest["date"]
+        aligned_h2h_rows.append(h2h_row)
+
+    stats_pool = merge_matches([football_data_rows, open_matchday_rows, aligned_h2h_rows])
     home_last = enrich_matches_from_pool(statz_home_rows[:10], stats_pool)
     away_last = enrich_matches_from_pool(statz_away_rows[:10], stats_pool)
     statz_rows = home_last + away_last
-    all_rows = merge_matches([history_rows, football_data_rows, open_matchday_rows, statz_rows])
-    today = date.today()
+    all_rows = merge_matches([
+        history_rows, football_data_rows, open_matchday_rows, statz_rows, aligned_h2h_rows
+    ])
     try:
         cutoff_date = today.replace(year=today.year - 3)
     except ValueError:
@@ -2571,6 +2779,7 @@ async def analyze(body: AnalyzeRequest):
             "football_charts_rows": len(history_rows),
             "football_data_rows": len(football_data_rows),
             "open_matchday_rows": len(open_matchday_rows),
+            "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
             "independent_public_result_rows": len(verified_new_rows),
@@ -2584,9 +2793,9 @@ async def analyze(body: AnalyzeRequest):
             "Sin APIs deportivas ni claves externas. Los últimos diez resultados se toman de las fichas públicas verificadas de cada equipo. "
             "Las estadísticas se incorporan solo cuando un CSV público o un informe abierto coincide en local, visitante, fecha y marcador. "
             "Los CSV de open-matchday cubren la temporada actual y las ligas disponibles; Football-data aporta temporadas históricas de ciertas "
-            "ligas; los informes públicos de partido pueden completar enfrentamientos directos. Los campos vacíos se mantienen como N/D, "
-            "nunca como cero ni como promedio inventado. La cobertura N/total se muestra por separado para tiros, tiros a puerta, córners "
-            "y tarjetas amarillas y rojas. El cara a cara se limita a los tres años indicados."
+            "ligas; TotalCorner añade el listado público H2H y los córners por equipo; los informes públicos de partido completan otras categorías. "
+            "Los campos vacíos se mantienen como N/D, nunca como cero ni como promedio inventado. La cobertura N/total se muestra por separado "
+            "para tiros, tiros a puerta, córners y tarjetas amarillas y rojas. El cara a cara se limita a los tres años indicados."
         ),
     }
 
