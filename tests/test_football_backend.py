@@ -17,15 +17,18 @@ from football_edge_api import (
     get_text,
     html_text,
     load_open_matchday_current_season,
+    load_totalcorner_h2h,
     merge_matches,
     open_matchday_folders_for_analysis,
     open_matchday_season_code,
     parse_public_match_stats_page,
+    parse_totalcorner_h2h_page,
     public_match_page_text,
     same_team,
     stats_categories_coverage,
     team_rows,
     team_view,
+    totalcorner_team_slug_options,
     unwrap_search_url,
 )
 
@@ -153,6 +156,29 @@ class MergeMatchesTests(unittest.TestCase):
 
 
 class MatchStatisticsTests(unittest.TestCase):
+    def test_totalcorner_h2h_parser_keeps_only_matches_inside_three_year_window(self):
+        page = """
+        <table>
+          <tr><th>League</th><th>Date</th><th>Home</th><th>Score</th><th>Away</th><th>Half</th><th>Corners</th><th>Total Corners</th><th>Result</th></tr>
+          <tr><td>Elite Club Friendlies</td><td>31/07/2024</td><td>Barcelona</td><td>2 - 2</td><td>Man City</td><td>2 - 1</td><td>3 - 4</td><td>7</td><td>D</td></tr>
+          <tr><td>Elite Club Friendlies</td><td>24/08/2022</td><td>Barcelona</td><td>3 - 3</td><td>Man City</td><td>1 - 1</td><td>3 - 2</td><td>5</td><td>D</td></tr>
+        </table>
+        """
+        rows = parse_totalcorner_h2h_page(
+            "Barcelona", "Manchester City", page,
+            "https://www.totalcorner.com/h2h/barcelona-vs-man-city",
+            "2023-12-07", "2026-12-07",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertEqual((rows[0]["corners_home"], rows[0]["corners_away"]), (3, 4))
+        self.assertTrue(any("totalcorner.com" in url for url in rows[0]["source_urls"]))
+
+    def test_totalcorner_slug_maps_common_team_aliases(self):
+        self.assertIn("barcelona", totalcorner_team_slug_options("FC Barcelona"))
+        self.assertIn("man-city", totalcorner_team_slug_options("Manchester City"))
+
     def test_stat_pair_does_not_mix_shots_with_next_shots_on_target(self):
         text_value = "Total Shots 10 16 Shots on Target 3 6 Corners 3 4 Yellow Cards 1 2"
         shots = extract_labelled_stat_pair(text_value, (
@@ -389,6 +415,26 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         print("REDSCORES_PAGE_TEXT", public_match_page_text(page)[:7000])
         self.assertIn("2-2", public_match_page_text(page))
 
+    async def test_totalcorner_public_h2h_history_loads_real_recent_match(self):
+        url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            self.assertEqual(response.status_code, 200)
+            page = response.text
+
+        rows = parse_totalcorner_h2h_page(
+            "Barcelona", "Manchester City", page, url,
+            "2023-12-07", "2026-12-07",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertEqual((rows[0]["corners_home"], rows[0]["corners_away"]), (3, 4))
+
     async def test_sportinglife_public_stats_page_is_accessible_and_parseable(self):
         fixture_row = fixture(
             day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
@@ -509,6 +555,7 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             patch("football_edge_api.league_codes_for_team", side_effect=lambda rows, team: {"SP1", "E0"}),
             patch("football_edge_api.load_football_data", new=AsyncMock(return_value=[])),
             patch("football_edge_api.load_statz_team", new=AsyncMock(side_effect=fake_statz)),
+            patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
             patch(
                 "football_edge_api.load_open_matchday_current_season",
                 new=AsyncMock(return_value=(public_rows, [], {
