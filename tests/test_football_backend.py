@@ -301,6 +301,84 @@ class H2HAndBestPicksTests(unittest.TestCase):
         self.assertTrue(any(name.startswith("Defensa rival Manchester City") for name in component_names))
         self.assertTrue(any(name.startswith("H2H Barcelona") for name in component_names))
 
+    def test_team_card_picks_compare_own_rate_against_opponent_card_concessions(self):
+        team_one, team_two = [], []
+        for index in range(10):
+            attacking = fixture(
+                day=f"2026-11-{20-index:02d}", home="Equipo Uno", away=f"Rival U{index}",
+                gh=2, ga=0,
+            )
+            defending = fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival D{index}", away="Equipo Dos",
+                gh=0, ga=1,
+            )
+            attacking.update({
+                "yellow_home": 4, "yellow_away": 1,
+                "red_home": 0, "red_away": 0,
+            })
+            defending.update({
+                "yellow_home": 1, "yellow_away": 2,
+                "red_home": 0, "red_away": 0,
+            })
+            team_one.append(attacking)
+            team_two.append(defending)
+
+        h2h = fixture(
+            day="2025-04-01", home="Equipo Uno", away="Equipo Dos", gh=2, ga=1
+        )
+        h2h.update({
+            "yellow_home": 3, "yellow_away": 2,
+            "red_home": 0, "red_away": 0,
+        })
+        picks = build_best_picks("Equipo Uno", "Equipo Dos", team_one, team_two, [h2h], max_picks=20)
+
+        yellow = next(
+            (item for item in picks if item["family"] == "amarillas_equipo_equipo uno"),
+            None,
+        )
+        self.assertIsNotNone(yellow)
+        names = [item["name"] for item in yellow["components"]]
+        self.assertIn("Tarjetas de Equipo Uno · amarillas", names)
+        self.assertIn("Tarjetas que concede Equipo Dos · amarillas", names)
+        self.assertIn("H2H Equipo Uno · amarillas", names)
+        self.assertEqual(yellow["h2h_matches_used"], 1)
+
+        no_red = next(
+            (item for item in picks if item["family"] == "sin_roja_equipo_equipo uno"),
+            None,
+        )
+        self.assertIsNotNone(no_red)
+        self.assertTrue(any(name.startswith("Disciplina") or name == "Equipo Uno no recibe roja"
+                            for name in [part["name"] for part in no_red["components"]]))
+
+    def test_one_recent_h2h_match_is_used_as_low_weight_pick_evidence(self):
+        home_rows, away_rows = [], []
+        for index in range(10):
+            home_rows.append(fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=2, ga=1,
+            ))
+            away_rows.append(fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=1, ga=2,
+            ))
+        h2h = [fixture(
+            day="2025-04-01", home="Barcelona", away="Manchester City", gh=2, ga=1
+        )]
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, h2h, max_picks=20)
+        total_goals = next(
+            (item for item in picks if item["family"] == "goles_totales"),
+            None,
+        )
+        self.assertIsNotNone(total_goals)
+        h2h_component = next(
+            (item for item in total_goals["components"] if item["name"] == "H2H · goles totales"),
+            None,
+        )
+        self.assertIsNotNone(h2h_component)
+        self.assertEqual(h2h_component["sample_size"], 1)
+        self.assertEqual(total_goals["h2h_matches_used"], 1)
+
     def test_best_picks_does_not_treat_missing_corner_or_card_stats_as_zero(self):
         home_rows, away_rows = [], []
         for index in range(10):
