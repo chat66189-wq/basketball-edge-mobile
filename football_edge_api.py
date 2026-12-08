@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.10.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -123,7 +123,7 @@ OPEN_MATCHDAY_CODE_EXTRA_FOLDERS = {
 app = FastAPI(title="Football Edge API", version=APP_VERSION)
 
 HTTP = httpx.AsyncClient(
-    timeout=httpx.Timeout(40.0, connect=15.0),
+    timeout=httpx.Timeout(18.0, connect=8.0),
     follow_redirects=True,
     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/json,text/csv,*/*"},
@@ -2293,16 +2293,17 @@ async def find_public_match_stats(
     resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
     if resolved_rows:
         return merge_matches([resolved_rows]), resolved_errors
+    # Use a small set of high-recall searches. The previous 27-request fan-out
+    # per fixture could keep the Render Free instance busy for several minutes.
     query_templates = (
-        f'site:sportinglife.com/football/live {names} {d.year} statistics',
-        f'site:tribuna.com {names} {d.year} shots corners cards',
-        f'site:playmakerstats.com/match {names} {d.year} shots corners',
-        f'site:soccerzz.com/live {names} {d.year} shots on target corners',
-        f'site:orcascore.com/en/match {names} {d.isoformat()} statistics',
-        f'site:totalcorner.com/stats {names} {d.isoformat()}',
-        f'site:iddaakolik.com {names} {d.isoformat()} stats',
-        f'site:nb-bet.com {names} {d.isoformat()} shots corners cards',
-        f'{names} "{date_labels[0]}" "shots on target" corners cards',
+        (
+            f'{names} "{date_labels[0]}" (shots OR "shots on target" OR corners OR cards) '
+            f'(Sporting Life OR Tribuna OR Playmakerstats OR Soccerzz OR OrcaScore)'
+        ),
+        (
+            f'{names} "{date_labels[0]}" statistics shots on target corners yellow cards '
+            f'(tembakan OR "tembakan tepat sasaran" OR "sepakan penjuru" OR "kartu kuning")'
+        ),
     )
     search_urls = []
     for query in query_templates:
@@ -2310,10 +2311,9 @@ async def find_public_match_stats(
         search_urls.extend([
             "https://www.bing.com/search?q=" + encoded + "&count=10",
             "https://html.duckduckgo.com/html/?q=" + encoded,
-            "https://www.google.com/search?q=" + encoded + "&num=10",
         ])
 
-    semaphore = asyncio.Semaphore(3)
+    semaphore = asyncio.Semaphore(4)
 
     async def fetch_search(url: str):
         async with semaphore:
@@ -2361,7 +2361,7 @@ async def find_public_match_stats(
         0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
         1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
     ))
-    candidates = candidates[:18]
+    candidates = candidates[:4]
 
     async def fetch_candidate(item):
         try:
@@ -2403,7 +2403,7 @@ async def enrich_public_match_stats(
     if not targets:
         return matches or [], []
 
-    semaphore = asyncio.Semaphore(2)
+    semaphore = asyncio.Semaphore(3)
 
     async def bounded_lookup(row):
         async with semaphore:
@@ -4203,19 +4203,24 @@ async def analyze(body: AnalyzeRequest):
     ]
     h2h = enrich_matches_from_pool(h2h, stats_pool)
 
-    # Public HTML match reports complete the categories not found in CSV feeds.
-    # H2H games are prioritised, then the recent matches with least data.
+    # Public HTML reports supplement stats not found in the CSVs. Keep the
+    # complete H2H result list, but cap external report lookups to a predictable
+    # budget for Render Free: four newest H2H, two recent home-team matches,
+    # and two recent away-team matches. Missing values stay N/D.
     public_stats_targets = []
     public_stats_seen = set()
-    for row in h2h + home_last + away_last:
+    priority_rows = (
+        sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:4]
+        + home_last[:2]
+        + away_last[:2]
+    )
+    for row in priority_rows:
         if public_match_stats_needed(row):
             key = match_key(row)
             if key not in public_stats_seen:
                 public_stats_seen.add(key)
                 public_stats_targets.append(row)
-    # Search every available H2H match first, then use the remaining budget for
-    # missing recent-match metrics. Keep lookup concurrency low on Render Free.
-    public_stats_budget = max(len(h2h), min(30, len(h2h) + 12))
+    public_stats_budget = 8
     public_stats_rows, public_stats_errors = await enrich_public_match_stats(
         public_stats_targets, max_fixtures=public_stats_budget
     )
@@ -4280,6 +4285,8 @@ async def analyze(body: AnalyzeRequest):
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
+            "public_stats_lookup_budget": 8,
+            "public_stats_lookup_policy": "Hasta 4 H2H más recientes, 2 partidos recientes del local y 2 del visitante; el listado H2H completo se conserva.",
             "independent_public_result_rows": len(verified_new_rows),
             "merged_rows": len(all_rows),
             "open_matchday": open_matchday_meta,
