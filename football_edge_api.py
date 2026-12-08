@@ -1837,7 +1837,29 @@ def infer_public_team_label(team: str, rows: list[dict[str, Any]]) -> str:
 
 
 def futbol24_slug(team: str) -> str:
-    value = unicodedata.normalize("NFKD", str(team or ""))
+    aliases = {
+        "barcelona": "FC Barcelona",
+        "fc barcelona": "FC Barcelona",
+        "barca": "FC Barcelona",
+        "manchester city": "Manchester City",
+        "man city": "Manchester City",
+        "manchester united": "Manchester United",
+        "man utd": "Manchester United",
+        "real madrid": "Real Madrid",
+        "atletico madrid": "Atletico Madrid",
+        "paris saint germain": "Paris Saint-Germain",
+        "psg": "Paris Saint-Germain",
+        "bayern munich": "Bayern Munich",
+        "bayern munchen": "Bayern Munich",
+        "inter milan": "Inter Milan",
+        "ac milan": "AC Milan",
+        "tottenham": "Tottenham Hotspur",
+        "tottenham hotspur": "Tottenham Hotspur",
+        "west ham": "West Ham United",
+        "west ham united": "West Ham United",
+    }
+    display = aliases.get(norm(team), str(team or "").strip())
+    value = unicodedata.normalize("NFKD", display)
     value = "".join(ch for ch in value if not unicodedata.combining(ch))
     value = re.sub(r"[^A-Za-z0-9]+", "-", value).strip("-")
     return value
