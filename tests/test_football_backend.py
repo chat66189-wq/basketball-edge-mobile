@@ -21,6 +21,8 @@ from football_edge_api import (
     load_crosschecked_public_history,
     parse_fbref_profile,
     parse_soccerbase_profile,
+    parse_mufcinfo_profile,
+    parse_footballwebpages_profile,
     PUBLIC_TEAM_PAGES,
     load_totalcorner_h2h,
     merge_matches,
@@ -428,12 +430,13 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                          ("Freiburg", "RB Leipzig", 2, 2))
         self.assertTrue(all(row["source_urls"] for row in rows))
 
-    def test_soccerbase_parser_handles_compact_weekday_dates_and_completed_scores(self):
+    def test_soccerbase_parser_reads_unlabelled_score_cell_between_home_and_away(self):
         page = """
-        <table><thead><tr><th>Competition</th><th>Date</th><th>Home</th><th>Away</th><th>Results</th></tr></thead>
-        <tbody>
-        <tr><td>Premier League</td><td>Sa 05Dec 2026</td><td>Man Utd</td><td>Coventry</td><td>3 - 1</td></tr>
-        <tr><td>Premier League</td><td>Su 13Dec 2026</td><td>Crystal Palace</td><td>Man Utd</td><td>v</td></tr>
+        <table><thead><tr>
+        <th>Competition</th><th>Date</th><th></th><th>Home</th><th></th><th>Away</th><th>Results</th>
+        </tr></thead><tbody>
+        <tr><td>Premier League</td><td>Sa 05Dec 2026</td><td></td><td>Man Utd</td><td>3 - 1</td><td>Coventry</td><td>W</td></tr>
+        <tr><td>Premier League</td><td>Su 13Dec 2026</td><td></td><td>Crystal Palace</td><td>v</td><td>Man Utd</td><td></td></tr>
         </tbody></table>
         """
         rows = parse_soccerbase_profile(
@@ -445,12 +448,43 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (3, 1))
         self.assertTrue(rows[0]["source_urls"])
 
+    def test_mufcinfo_parser_uses_F_A_and_HAN_for_orientation(self):
+        page = """
+        <table><thead><tr><th>No</th><th>Date</th><th>Opponent</th><th>Comp</th><th>WDL</th><th>F-A</th><th>HAN</th></tr></thead>
+        <tbody><tr><td>20.</td><td>05-12-2026</td><td>Coventry City</td><td>PL</td><td>W</td><td>3-1</td><td>H</td></tr>
+        <tr><td>19.</td><td>02-12-2026</td><td>Newcastle United</td><td>PL</td><td>L</td><td>1-2</td><td>A</td></tr></tbody></table>
+        """
+        rows = parse_mufcinfo_profile(
+            "Manchester United", page, "https://www.mufcinfo.com/manupag/season/2026-2027"
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0]["home"], rows[0]["away"], rows[0]["home_goals"], rows[0]["away_goals"]),
+                         ("Manchester United", "Coventry City", 3, 1))
+        self.assertEqual((rows[1]["home"], rows[1]["away"], rows[1]["home_goals"], rows[1]["away_goals"]),
+                         ("Newcastle United", "Manchester United", 2, 1))
+
+    def test_footballwebpages_parser_keeps_team_perspective_without_guessing_venue(self):
+        page = """
+        <table><thead><tr><th>Date</th><th>Opponent</th><th></th></tr></thead><tbody>
+        <tr><td>29 Aug</td><td>Borussia Mönchengladbach</td><td>3 - 0</td></tr>
+        <tr><td>5 Sep</td><td>Werder Bremen</td><td>1 - 3</td></tr>
+        </tbody></table>
+        """
+        rows = parse_footballwebpages_profile(
+            "RB Leipzig", page, "https://www.footballwebpages.co.uk/rb-leipzig/fixtures-results"
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["date"], "2026-08-29")
+        self.assertTrue(rows[0]["perspective_only"])
+        self.assertNotIn("home", rows[0])
+        self.assertEqual((rows[1]["team_goals"], rows[1]["opponent_goals"]), (1, 3))
+
     def test_common_european_team_aliases_and_routes_exist(self):
         self.assertTrue(same_team("Manchester United", "Man Utd"))
         self.assertTrue(same_team("RB Leipzig", "Leipzig"))
-        self.assertIn("fbref", PUBLIC_TEAM_PAGES["manchester united"])
+        self.assertIn("mufcinfo", PUBLIC_TEAM_PAGES["manchester united"])
         self.assertIn("soccerbase", PUBLIC_TEAM_PAGES["manchester united"])
-        self.assertIn("fbref", PUBLIC_TEAM_PAGES["rb leipzig"])
+        self.assertIn("footballwebpages", PUBLIC_TEAM_PAGES["rb leipzig"])
         self.assertIn("soccerbase", PUBLIC_TEAM_PAGES["rb leipzig"])
 
     async def test_manchester_united_and_leipzig_have_ten_crosschecked_recent_matches(self):

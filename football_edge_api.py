@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.5"
+APP_VERSION = "1.8.6"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -254,11 +254,11 @@ def parse_date(value: Any) -> str | None:
     if not text:
         return None
     # Normalize weekday and compact Soccerbase dates such as "Sa 22Aug 2026".
-    text = re.sub(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\.?\\s+", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"(?<=\\d)(?=[A-Za-z])", " ", text)
+    text = re.sub(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?\s+", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<=\d)(?=[A-Za-z])", " ", text)
     # Keep complete human-readable dates; truncate only ISO timestamps.
-    candidate = text[:10] if re.match(r"^\\d{4}-\\d{2}-\\d{2}", text) else text
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%d %B %Y"):
+    candidate = text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else text
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%d %B %Y"):
         try:
             return datetime.strptime(candidate, fmt).date().isoformat()
         except ValueError:
@@ -2507,12 +2507,12 @@ PUBLIC_TEAM_PAGES = {
         "orcascore": "https://orcascore.com/en/team/fc-barcelona?tab=results",
     },
     "manchester united": {
-        "fbref": "https://fbref.com/en/squads/19538871/2026-2027/matchlogs/schedule/Manchester-United-Scores-and-Fixtures",
         "soccerbase": "https://www.soccerbase.com/teams/team.sd?teamTabs=results&team_id=1724",
+        "mufcinfo": "https://www.mufcinfo.com/manupag/season/2026-2027",
     },
     "rb leipzig": {
-        "fbref": "https://fbref.com/en/squads/acbb6a5b/2026-2027/matchlogs/all_comps/schedule/RB-Leipzig-Scores-and-Fixtures-All-Competitions",
         "soccerbase": "https://www.soccerbase.com/teams/team.sd?season_id=159&teamTabs=results&team_id=5709",
+        "footballwebpages": "https://www.footballwebpages.co.uk/rb-leipzig/fixtures-results",
     },
 }
 
@@ -2725,7 +2725,7 @@ def parse_fbref_profile(team: str, page: str, source_url: str) -> list[dict[str,
 
 
 def parse_soccerbase_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
-    """Reads completed Soccerbase rows (home, away and full-time score are separate)."""
+    """Parses Soccerbase rows where the score sits in an unlabelled cell between Home/Away."""
     output = []
     seen = set()
     for table in extract_html_tables(page):
@@ -2736,36 +2736,48 @@ def parse_soccerbase_profile(team: str, page: str, source_url: str) -> list[dict
             date_idx = next((j for j, h in enumerate(heads) if h in {"date", "match date"}), None)
             home_idx = next((j for j, h in enumerate(heads) if h in {"home", "home team"}), None)
             away_idx = next((j for j, h in enumerate(heads) if h in {"away", "away team"}), None)
-            score_idx = next((j for j, h in enumerate(heads) if h in {"results", "result", "score"}), None)
-            if None not in (date_idx, home_idx, away_idx, score_idx):
+            if None not in (date_idx, home_idx, away_idx):
                 header_index = i
                 indexes = {
-                    "date": date_idx, "home": home_idx, "away": away_idx, "score": score_idx,
-                    "competition": next((j for j, h in enumerate(heads) if h in {"competition", "comp", "league"}), -1),
+                    "date": date_idx, "home": home_idx, "away": away_idx,
+                    "competition": next((j for j, h in enumerate(heads) if h in {"competition", "comp", "league"}), 0),
                 }
                 break
         if header_index is None:
             continue
         for cells in table[header_index + 1:]:
-            required = [indexes[key] for key in ("date", "home", "away", "score")]
+            required = [indexes[key] for key in ("date", "home", "away")]
             if max(required) >= len(cells):
                 continue
             match_date = parse_date(cells[indexes["date"]])
             home = clean_team_cell(cells[indexes["home"]])
             away = clean_team_cell(cells[indexes["away"]])
-            gh, ga = parse_score_pair(cells[indexes["score"]])
+            # Soccerbase leaves the score column header blank. It appears after
+            # Home and before Away; do not mistake the later W/D/L cell for score.
+            score_candidates = list(range(indexes["home"] + 1, indexes["away"]))
+            score_pair = None
+            for score_idx in score_candidates:
+                if score_idx < len(cells):
+                    candidate = parse_score_pair(cells[score_idx])
+                    if candidate[0] is not None:
+                        score_pair = candidate
+                        break
+            if score_pair is None:
+                # Defensive fallback for alternative page layouts.
+                for score_idx, cell in enumerate(cells):
+                    candidate = parse_score_pair(cell)
+                    if candidate[0] is not None:
+                        score_pair = candidate
+                        break
             if not match_date or match_date > date.today().isoformat():
                 continue
+            gh, ga = score_pair if score_pair else (None, None)
             if not home or not away or gh is None or ga is None:
                 continue
             if not (same_team(team, home) or same_team(team, away)):
                 continue
             competition_idx = indexes["competition"]
-            competition = (
-                clean_team_cell(cells[competition_idx])
-                if competition_idx >= 0 and competition_idx < len(cells)
-                else "Competición actual"
-            )
+            competition = clean_team_cell(cells[competition_idx]) if 0 <= competition_idx < len(cells) else "Competición actual"
             row = make_match(
                 date_value=match_date, home=home, away=away, gh=gh, ga=ga,
                 competition=competition, source="Soccerbase resultados",
@@ -2776,6 +2788,117 @@ def parse_soccerbase_profile(team: str, page: str, source_url: str) -> list[dict
                 if key not in seen:
                     seen.add(key)
                     output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+
+def parse_mufcinfo_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads MUFCInfo's season ledger: opponent, competition, F-A and H/A."""
+    output = []
+    seen = set()
+    for table in extract_html_tables(page):
+        header_index = None
+        columns: dict[str, int] = {}
+        for i, cells in enumerate(table[:15]):
+            heads = [norm(value) for value in cells]
+            date_idx = next((j for j, h in enumerate(heads) if h in {"date", "match date"}), None)
+            opponent_idx = next((j for j, h in enumerate(heads) if h in {"opponent", "opponents"}), None)
+            score_idx = next((j for j, h in enumerate(heads) if h in {"f a", "fa", "for against", "score"}), None)
+            venue_idx = next((j for j, h in enumerate(heads) if h in {"han", "h a", "home away", "venue"}), None)
+            if None not in (date_idx, opponent_idx, score_idx, venue_idx):
+                header_index = i
+                columns = {
+                    "date": date_idx, "opponent": opponent_idx, "score": score_idx,
+                    "venue": venue_idx,
+                    "competition": next((j for j, h in enumerate(heads) if h in {"comp", "competition"}), -1),
+                }
+                break
+        if header_index is None:
+            continue
+        for cells in table[header_index + 1:]:
+            required = [columns[key] for key in ("date", "opponent", "score", "venue")]
+            if max(required) >= len(cells):
+                continue
+            match_date = parse_date(cells[columns["date"]])
+            opponent = clean_team_cell(cells[columns["opponent"]])
+            gf, ga = parse_score_pair(cells[columns["score"]])
+            venue = norm(cells[columns["venue"]])
+            if not match_date or match_date > date.today().isoformat():
+                continue
+            if not opponent or gf is None or ga is None:
+                continue
+            if venue in {"h", "home"}:
+                home, away, gh, gaway = team, opponent, gf, ga
+            elif venue in {"a", "away"}:
+                home, away, gh, gaway = opponent, team, ga, gf
+            else:
+                continue
+            comp_idx = columns["competition"]
+            competition = clean_team_cell(cells[comp_idx]) if 0 <= comp_idx < len(cells) else "Competición actual"
+            row = make_match(
+                date_value=match_date, home=home, away=away, gh=gh, ga=gaway,
+                competition=competition, source="MUFCInfo resultados",
+            )
+            if row:
+                attach_public_source(row, "MUFCInfo resultados", source_url)
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def parse_footballwebpages_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads team-perspective results from Football Web Pages, without guessing venue."""
+    output = []
+    seen = set()
+    today = date.today()
+    season_start_year = today.year if today.month >= 8 else today.year - 1
+    for table in extract_html_tables(page):
+        for cells in table:
+            if len(cells) < 3:
+                continue
+            day_text = clean_team_cell(cells[0])
+            opponent = clean_team_cell(cells[1])
+            score_idx = next(
+                (i for i in range(2, len(cells)) if parse_score_pair(cells[i])[0] is not None),
+                None,
+            )
+            if not opponent or score_idx is None:
+                continue
+            date_match = re.search(r"(\d{1,2})\s+([A-Za-z]{3,9})", day_text)
+            if not date_match:
+                continue
+            day_value, month_name = date_match.groups()
+            try:
+                month_value = datetime.strptime(month_name[:3].title(), "%b").month
+            except ValueError:
+                continue
+            year_value = season_start_year if month_value >= 8 else season_start_year + 1
+            match_date = parse_date(f"{int(day_value):02d} {month_name[:3].title()} {year_value}")
+            team_goals, opponent_goals = parse_score_pair(cells[score_idx])
+            if not match_date or match_date > today.isoformat():
+                continue
+            if team_goals is None or opponent_goals is None:
+                continue
+            if norm(opponent) in {"opponent", "postponed", "cancelled", "abandoned"}:
+                continue
+            record = {
+                "date": match_date,
+                "team": team,
+                "opponent": opponent,
+                "team_goals": team_goals,
+                "opponent_goals": opponent_goals,
+                "source_urls": [source_url],
+                "source_checks": ["Football Web Pages resultados"],
+                "sources": ["Football Web Pages resultados"],
+                "verification_level": "team-perspective-public-result",
+                "perspective_only": True,
+            }
+            key = (record["date"], canonical_team_key(record["team"]), canonical_team_key(record["opponent"]))
+            if key not in seen:
+                seen.add(key)
+                output.append(record)
     return sorted(output, key=lambda row: row["date"], reverse=True)
 
 
@@ -3114,6 +3237,10 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
             parsed[name] = parse_fbref_profile(team, body, url)
         elif name == "soccerbase":
             parsed[name] = parse_soccerbase_profile(team, body, url)
+        elif name == "mufcinfo":
+            parsed[name] = parse_mufcinfo_profile(team, body, url)
+        elif name == "footballwebpages":
+            parsed[name] = parse_footballwebpages_profile(team, body, url)
         diagnostics[name]["parsed_matches"] = len(parsed[name])
 
     source_names = {
@@ -3124,6 +3251,8 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
         "betexplorer": "BetExplorer resultados",
         "fbref": "FBref resultados",
         "soccerbase": "Soccerbase resultados",
+        "mufcinfo": "MUFCInfo resultados",
+        "footballwebpages": "Football Web Pages resultados",
     }
     for name in urls:
         if name in pages and not parsed.get(name):
@@ -3138,13 +3267,38 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
             # Join only identical completed results, allowing one day for timezone differences.
             for a in parsed[provider_a]:
                 for b in parsed[provider_b]:
-                    if not (
-                        same_team(a["home"], b["home"])
-                        and same_team(a["away"], b["away"])
-                        and a["home_goals"] == b["home_goals"]
-                        and a["away_goals"] == b["away_goals"]
-                    ):
-                        continue
+                    # Football Web Pages reports goals from the named club's
+                    # perspective and does not publish venue. It can corroborate a
+                    # Soccerbase fixture only when date, opponent and both goals agree.
+                    if a.get("perspective_only") != b.get("perspective_only"):
+                        perspective = a if a.get("perspective_only") else b
+                        normal = b if a.get("perspective_only") else a
+                        if not same_team(team, perspective.get("team")):
+                            continue
+                        if same_team(team, normal.get("home")):
+                            actual_team_goals, actual_opp_goals = normal["home_goals"], normal["away_goals"]
+                            actual_opponent = normal["away"]
+                        elif same_team(team, normal.get("away")):
+                            actual_team_goals, actual_opp_goals = normal["away_goals"], normal["home_goals"]
+                            actual_opponent = normal["home"]
+                        else:
+                            continue
+                        if (
+                            not same_team(perspective.get("opponent"), actual_opponent)
+                            or perspective.get("team_goals") != actual_team_goals
+                            or perspective.get("opponent_goals") != actual_opp_goals
+                        ):
+                            continue
+                    else:
+                        if a.get("perspective_only") and b.get("perspective_only"):
+                            continue
+                        if not (
+                            same_team(a["home"], b["home"])
+                            and same_team(a["away"], b["away"])
+                            and a["home_goals"] == b["home_goals"]
+                            and a["away_goals"] == b["away_goals"]
+                        ):
+                            continue
                     try:
                         delta = abs(
                             (date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days
@@ -3153,7 +3307,12 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
                         continue
                     if delta > 1:
                         continue
-                    preferred = a if provider_a == "oleball" else b if provider_b == "oleball" else a
+                    if a.get("perspective_only"):
+                        preferred = b
+                    elif b.get("perspective_only"):
+                        preferred = a
+                    else:
+                        preferred = a if provider_a == "oleball" else b if provider_b == "oleball" else a
                     key = (
                         preferred["date"],
                         canonical_team_key(preferred["home"]),
