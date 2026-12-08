@@ -2978,46 +2978,61 @@ async def analyze(body: AnalyzeRequest):
         [r for r in statz_away_rows if not r.get("data_conflict")],
         key=lambda r: r["date"], reverse=True
     )
-    open_matchday_rows = []
-    open_matchday_errors = []
-    open_matchday_meta = {}
-    broad_current_season_loaded = False
+    # Query the competitions already identified for these clubs first. This
+    # avoids fetching dozens of unrelated CSVs on the normal fallback path.
+    try:
+        open_matchday_rows, selected_errors, open_matchday_meta = await load_open_matchday_current_season(
+            codes, statz_home_rows + statz_away_rows
+        )
+    except Exception as exc:
+        open_matchday_rows, selected_errors, open_matchday_meta = [], [
+            f"open-matchday selected competitions: {type(exc).__name__}"
+        ], {}
+    source_errors.extend(selected_errors)
 
+    def apply_current_csv_fallback(rows: list[dict[str, Any]]) -> None:
+        nonlocal statz_home_rows, statz_away_rows
+        fallback_home = current_official_team_rows(rows, home_name, 10)
+        fallback_away = current_official_team_rows(rows, away_name, 10)
+        if len(statz_home_rows) < 10 and len(fallback_home) >= 10:
+            statz_home_rows = fallback_home
+            home_errors.append(
+                f"Los últimos 10 de {home_name} se obtuvieron del CSV público de temporada actual "
+                "porque el perfil de equipo no estaba disponible."
+            )
+        if len(statz_away_rows) < 10 and len(fallback_away) >= 10:
+            statz_away_rows = fallback_away
+            away_errors.append(
+                f"Los últimos 10 de {away_name} se obtuvieron del CSV público de temporada actual "
+                "porque el perfil de equipo no estaba disponible."
+            )
+
+    apply_current_csv_fallback(open_matchday_rows)
+
+    # Only fall back to all indexed competitions if the targeted leagues do
+    # not contain ten official results for each team.
     if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
-        # Profile pages can block cloud-hosted requests. Try the current-season
-        # registry for all 75 competitions before declaring the last-10 missing.
         try:
             broad_rows, broad_errors, broad_meta = await load_open_matchday_all_current_season()
-            open_matchday_errors.extend(broad_errors)
+            source_errors.extend(broad_errors)
             if broad_rows:
-                fallback_home = current_official_team_rows(broad_rows, home_name, 10)
-                fallback_away = current_official_team_rows(broad_rows, away_name, 10)
-                if len(statz_home_rows) < 10 and len(fallback_home) >= 10:
-                    statz_home_rows = fallback_home
-                    home_errors.append(
-                        f"Los últimos 10 de {home_name} se obtuvieron del CSV público de temporada actual "
-                        "porque el perfil de equipo no estaba disponible."
-                    )
-                if len(statz_away_rows) < 10 and len(fallback_away) >= 10:
-                    statz_away_rows = fallback_away
-                    away_errors.append(
-                        f"Los últimos 10 de {away_name} se obtuvieron del CSV público de temporada actual "
-                        "porque el perfil de equipo no estaba disponible."
-                    )
-                open_matchday_rows = broad_rows
-                open_matchday_meta = broad_meta
-                broad_current_season_loaded = True
+                open_matchday_rows = merge_matches([open_matchday_rows, broad_rows])
+                open_matchday_meta = {
+                    **(open_matchday_meta or {}),
+                    **broad_meta,
+                    "targeted_first": True,
+                }
+                apply_current_csv_fallback(open_matchday_rows)
         except Exception as exc:
-            open_matchday_errors.append(f"open-matchday all competitions: {type(exc).__name__}")
-        source_errors.extend(open_matchday_errors)
+            source_errors.append(f"open-matchday all competitions: {type(exc).__name__}")
 
     if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
         return {
             "ok": False,
             "error": (
                 "No se pudo verificar una muestra completa de diez partidos recientes para ambos equipos. "
-                "Se intentó el historial público y el registro CSV de temporada actual de 75 competiciones; "
-                "no se inventarán resultados ni se rellenará con promedios. "
+                "Se consultaron primero las ligas identificadas y luego el registro de 75 competiciones "
+                "de temporada actual; no se inventarán resultados ni se rellenará con promedios. "
                 f"{home_name}: {len(statz_home_rows)}/10 · {away_name}: {len(statz_away_rows)}/10."
             ),
             "source_errors": source_errors,
@@ -3025,17 +3040,6 @@ async def analyze(body: AnalyzeRequest):
                 "home": len(statz_home_rows), "away": len(statz_away_rows)
             },
         }
-
-    if not broad_current_season_loaded:
-        try:
-            open_matchday_rows, open_matchday_errors, open_matchday_meta = await load_open_matchday_current_season(
-                codes, statz_home_rows + statz_away_rows
-            )
-        except Exception as exc:
-            open_matchday_rows, open_matchday_errors, open_matchday_meta = [], [
-                f"open-matchday: {type(exc).__name__}"
-            ], {}
-        source_errors.extend(open_matchday_errors)
 
     # The current verified result lists provide the fixture spine; public CSV
     # history fills statistics only when teams and final score agree.
