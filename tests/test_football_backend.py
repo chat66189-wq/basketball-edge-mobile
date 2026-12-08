@@ -433,7 +433,15 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Barcelona", plain)
         self.assertIn("Manchester City", plain)
         self.assertIn("31.07.2024", plain)
-        self.assertIn("Head to head matches", plain)\n        rows = parse_futbol24_h2h_page(\n            "Barcelona", "Manchester City", page, url,\n            "2023-12-08", "2026-12-08",\n        )\n        self.assertEqual(len(rows), 1)\n        self.assertEqual(rows[0]["date"], "2024-07-31")\n        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))\n        self.assertIn("futbol24.com", rows[0]["source_urls"][0])
+        self.assertIn("Head to head matches", plain)
+        rows = parse_futbol24_h2h_page(
+            "Barcelona", "Manchester City", page, url,
+            "2023-12-08", "2026-12-08",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertIn("futbol24.com", rows[0]["source_urls"][0])
 
     async def test_totalcorner_public_h2h_page_is_accessible_and_has_results(self):
         url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
