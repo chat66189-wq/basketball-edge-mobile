@@ -278,7 +278,7 @@ class H2HAndBestPicksTests(unittest.TestCase):
                 gh=1, ga=2,
             )
             home.update({"shots_home": 15, "shots_away": 8, "sot_home": 6, "sot_away": 3})
-            away.update({"shots_home": 8, "shots_away": 15, "sot_home": 3, "sot_away": 6})
+            away.update({"shots_home": 12, "shots_away": 15, "sot_home": 5, "sot_away": 6})
             home_rows.append(home)
             away_rows.append(away)
         for index in range(6):
