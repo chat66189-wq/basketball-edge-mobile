@@ -415,6 +415,21 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "The Barcelona current-season CSV rows contain no corner data.",
         )
 
+    async def test_futbol24_h2h_loader_uses_current_league_rows_to_resolve_countries(self):
+        recent, errors, meta = await load_open_matchday_all_current_season()
+        self.assertGreater(meta["files_loaded"], 0, msg=repr(errors))
+        rows, h2h_errors = await load_futbol24_h2h(
+            "Barcelona",
+            "Manchester City",
+            recent,
+            "2023-12-08",
+            "2026-12-08",
+        )
+        self.assertTrue(rows, msg="Futbol24 loader did not resolve the H2H page: " + repr(h2h_errors))
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertTrue(any("futbol24.com" in url for url in rows[0]["source_urls"]))
+
     async def test_futbol24_public_h2h_history_is_accessible_and_parseable(self):
         url = "https://www.futbol24.com/team-compare/Spain/FC-Barcelona/vs/England/Manchester-City"
         async with httpx.AsyncClient(
