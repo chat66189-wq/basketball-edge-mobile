@@ -23,6 +23,8 @@ from football_edge_api import (
     open_matchday_folders_for_analysis,
     open_matchday_season_code,
     parse_public_match_stats_page,
+    load_futbol24_h2h,
+    parse_futbol24_h2h_page,
     parse_totalcorner_h2h_page,
     public_match_page_text,
     same_team,
@@ -351,6 +353,29 @@ class MatchStatisticsTests(unittest.TestCase):
         ))
 
 
+class Futbol24H2HParserTests(unittest.TestCase):
+    def test_futbol24_h2h_parser_extracts_score_and_filters_old_matches(self):
+        page = """
+        <html><body>
+          <h2>Head to head matches</h2>
+          <div>All All @FC Barcelona @Manchester City</div>
+          <p>07.2024 31.07.2024 INT CF FC Barcelona 2-2 p.4-1 Manchester City</p>
+          <p>08.2022 24.08.2022 INT CF FC Barcelona 3-3 Manchester City</p>
+          <h3>FC Barcelona results</h3>
+        </body></html>
+        """
+        rows = parse_futbol24_h2h_page(
+            "Barcelona", "Manchester City", page,
+            "https://www.futbol24.com/team-compare/Spain/FC-Barcelona/vs/England/Manchester-City",
+            "2023-12-08", "2026-12-08",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertEqual(rows[0]["competition"], "INT CF")
+        self.assertTrue(any("futbol24.com" in url for url in rows[0]["source_urls"]))
+
+
 class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_75_public_current_season_csvs_recover_barcelona_and_mancity_last10(self):
         rows, errors, details = await load_open_matchday_all_current_season()
@@ -389,6 +414,49 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             any(row.get("corners_home") is not None or row.get("corners_away") is not None for row in barcelona),
             "The Barcelona current-season CSV rows contain no corner data.",
         )
+
+    async def test_futbol24_h2h_loader_uses_current_league_rows_to_resolve_countries(self):
+        recent, errors, meta = await load_open_matchday_all_current_season()
+        self.assertGreater(meta["files_loaded"], 0, msg=repr(errors))
+        rows, h2h_errors = await load_futbol24_h2h(
+            "Barcelona",
+            "Manchester City",
+            recent,
+            "2023-12-08",
+            "2026-12-08",
+        )
+        self.assertTrue(rows, msg="Futbol24 loader did not resolve the H2H page: " + repr(h2h_errors))
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertTrue(any("futbol24.com" in url for url in rows[0]["source_urls"]))
+
+    async def test_futbol24_public_h2h_history_is_accessible_and_parseable(self):
+        url = "https://www.futbol24.com/team-compare/Spain/FC-Barcelona/vs/England/Manchester-City"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            print("FUTBOL24_STATUS", response.status_code, str(response.url))
+            page = response.text
+        plain = public_match_page_text(page)
+        tables = extract_html_tables(page)
+        print("FUTBOL24_TEXT", plain[:7000])
+        print("FUTBOL24_TABLES", [table[:12] for table in tables[:8]])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Barcelona", plain)
+        self.assertIn("Manchester City", plain)
+        self.assertIn("31.07.2024", plain)
+        self.assertIn("Head to head matches", plain)
+        rows = parse_futbol24_h2h_page(
+            "Barcelona", "Manchester City", page, url,
+            "2023-12-08", "2026-12-08",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertIn("futbol24.com", rows[0]["source_urls"][0])
 
     async def test_totalcorner_public_h2h_page_is_accessible_and_has_results(self):
         url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
@@ -571,6 +639,7 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             patch("football_edge_api.load_football_data", new=AsyncMock(return_value=[])),
             patch("football_edge_api.load_statz_team", new=AsyncMock(side_effect=fake_statz)),
             patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
+            patch("football_edge_api.load_futbol24_h2h", new=AsyncMock(return_value=([], []))),
             patch(
                 "football_edge_api.load_open_matchday_current_season",
                 new=AsyncMock(return_value=(public_rows, [], {
