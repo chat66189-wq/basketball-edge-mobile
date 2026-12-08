@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.9"
+APP_VERSION = "1.8.10"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -2800,13 +2800,6 @@ def parse_soccerbase_profile(team: str, page: str, source_url: str) -> list[dict
                     if candidate[0] is not None:
                         score_pair = candidate
                         break
-            if score_pair is None:
-                # Defensive fallback for alternative page layouts.
-                for score_idx, cell in enumerate(cells):
-                    candidate = parse_score_pair(cell)
-                    if candidate[0] is not None:
-                        score_pair = candidate
-                        break
             if not match_date or match_date > date.today().isoformat():
                 continue
             gh, ga = score_pair if score_pair else (None, None)
@@ -2897,9 +2890,17 @@ def parse_footballwebpages_profile(team: str, page: str, source_url: str) -> lis
             if len(cells) < 3:
                 continue
             day_text = clean_team_cell(cells[0])
-            opponent = clean_team_cell(cells[1])
+            # Football Web Pages includes a hidden H/A venue cell before the opponent.
+            # The page also has a compact layout without that extra cell.
+            venue_marker = norm(cells[1])
+            if venue_marker in {"h", "a", "home", "away"} and len(cells) >= 4:
+                opponent = clean_team_cell(cells[2])
+                score_start = 3
+            else:
+                opponent = clean_team_cell(cells[1])
+                score_start = 2
             score_idx = next(
-                (i for i in range(2, len(cells)) if parse_score_pair(cells[i])[0] is not None),
+                (i for i in range(score_start, len(cells)) if parse_score_pair(cells[i])[0] is not None),
                 None,
             )
             if not opponent or score_idx is None:

@@ -472,8 +472,8 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def test_footballwebpages_parser_keeps_team_perspective_without_guessing_venue(self):
         page = """
         <table><thead><tr><th>Date</th><th>Opponent</th><th></th></tr></thead><tbody>
-        <tr><td>29 Aug</td><td>Borussia Mönchengladbach</td><td>3 - 0</td></tr>
-        <tr><td>5 Sep</td><td>Werder Bremen</td><td>1 - 3</td></tr>
+        <tr><td>29 Aug</td><td>H</td><td>Borussia Mönchengladbach</td><td>3 - 0</td></tr>
+        <tr><td>5 Sep</td><td>A</td><td>Werder Bremen</td><td>1 - 3</td></tr>
         </tbody></table>
         """
         rows = parse_footballwebpages_profile(
