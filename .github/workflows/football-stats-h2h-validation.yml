@@ -81,12 +81,12 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.11.0" and health.get("ok") is True:
+                      if health.get("version") == "1.11.1" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
               else:
-                  raise SystemExit("Feature API did not start with expected version 1.11.0.")
+                  raise SystemExit("Feature API did not start with expected version 1.11.1.")
 
               origin = "https://football-edge-mobile.onrender.com"
               with request("/api/health", headers={"Origin": origin}) as response:
@@ -124,9 +124,8 @@ jobs:
 
               categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
               coverage = result.get("stats_coverage") or {}
-              # All recent-form categories must have real coverage. H2H providers
-              # do not publish every stat for every historic match, so require at
-              # least one verified H2H stat per side and keep other fields N/D.
+              # Every recent-form category must have real coverage. H2H
+              # providers may not publish every statistic for every old match.
               required_sections = ("home_last10", "away_last10")
               missing = []
               for section in required_sections:
@@ -163,7 +162,7 @@ jobs:
                   if not cutoff <= match_date <= current:
                       raise SystemExit("H2H match outside three-year window: " + match["date"])
 
-              print("Feature API 1.11.0: healthy; CORS and preflight: OK.")
+              print("Feature API 1.11.1: healthy; CORS and preflight: OK.")
               print(f"Recent matches: Barcelona {len(home)}/10; Manchester City {len(away)}/10.")
               print(f"Verified H2H matches in three years: {len(h2h)}.")
               print("Real stats coverage:")
