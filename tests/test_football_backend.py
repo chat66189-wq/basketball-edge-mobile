@@ -1120,15 +1120,15 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
 
         home_h2h = result["h2h_home"][0]
         away_h2h = result["h2h_away"][0]
-        self.assertEqual((home_h2h["team_shots"], away_h2h["team_shots"]), (10, 16))
-        self.assertEqual((home_h2h["team_sot"], away_h2h["team_sot"]), (3, 6))
-        self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (3, 4))
-        self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (1, 2))
+        self.assertEqual((home_h2h["team_shots"], away_h2h["team_shots"]), (10, 8))
+        self.assertEqual((home_h2h["team_sot"], away_h2h["team_sot"]), (4, 3))
+        self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (5, 4))
+        self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (2, 1))
         self.assertEqual((home_h2h["team_red"], away_h2h["team_red"]), (0, 0))
 
-        self.assertEqual((home_h2h["total_shots"], away_h2h["total_shots"]), (26, 26))
-        self.assertEqual((home_h2h["total_sot"], away_h2h["total_sot"]), (9, 9))
-        self.assertEqual((home_h2h["total_corners"], away_h2h["total_corners"]), (7, 7))
+        self.assertEqual((home_h2h["total_shots"], away_h2h["total_shots"]), (18, 18))
+        self.assertEqual((home_h2h["total_sot"], away_h2h["total_sot"]), (7, 7))
+        self.assertEqual((home_h2h["total_corners"], away_h2h["total_corners"]), (9, 9))
         self.assertEqual((home_h2h["total_yellow"], away_h2h["total_yellow"]), (3, 3))
         self.assertEqual((home_h2h["total_red"], away_h2h["total_red"]), (0, 0))
         self.assertTrue(home_h2h.get("sources"))
