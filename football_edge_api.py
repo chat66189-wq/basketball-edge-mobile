@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -866,77 +866,90 @@ def build_best_picks(
         match_observations(lambda row: row["home_goals"] == 0 or row["away_goals"] == 0),
     )
 
-    def team_goal_observations(team_name, own_rows, opponent_rows, threshold):
+    def team_goal_observations(team_name, own_rows, threshold):
+        # Keep the denominator tied to this team's matches plus direct H2H only.
+        # Goals conceded by the opponent against third clubs are not this team's goals.
         observations = {}
         for row in h2h_rows or []:
-            observations[match_key(row)] = (team_view(row, team_name)["team_goals"] > threshold, "h2h")
+            observations[match_key(row)] = (
+                team_view(row, team_name)["team_goals"] > threshold, "h2h"
+            )
         for row in own_rows or []:
             key = match_key(row)
             if key not in observations:
-                observations[key] = (team_view(row, team_name)["team_goals"] > threshold, "recent")
-        opponent_name = away_name if same_team(team_name, home_name) else home_name
-        for row in opponent_rows or []:
-            key = match_key(row)
-            if key not in observations:
-                observations[key] = (team_view(row, opponent_name)["opponent_goals"] > threshold, "recent")
+                observations[key] = (
+                    team_view(row, team_name)["team_goals"] > threshold, "recent"
+                )
         return observations
 
     for threshold in (0.5, 1.5):
         add_observations(
             f"goles_{norm(home_name)}",
             f"{home_name} marca más de {str(threshold).replace('.', ',')} goles",
-            team_goal_observations(home_name, home_last, away_last, threshold),
+            team_goal_observations(home_name, home_last, threshold),
         )
         add_observations(
             f"goles_{norm(away_name)}",
             f"{away_name} marca más de {str(threshold).replace('.', ',')} goles",
-            team_goal_observations(away_name, away_last, home_last, threshold),
+            team_goal_observations(away_name, away_last, threshold),
         )
 
-    def double_chance_observations(for_home: bool):
+    def double_chance_observations(team_name, own_rows):
+        # Form-rate proxy based only on this team's own fixtures plus H2H.
         observations = {}
         for row in h2h_rows or []:
             key = match_key(row)
-            view = team_view(row, home_name if for_home else away_name)
-            observations[key] = (view["result"] != "D", "h2h")
-        for row in home_last or []:
-            key = match_key(row)
-            if key not in observations:
-                result = team_view(row, home_name)["result"]
-                observations[key] = ((result != "D") if for_home else (result != "V"), "recent")
-        for row in away_last or []:
-            key = match_key(row)
-            if key not in observations:
-                result = team_view(row, away_name)["result"]
-                observations[key] = ((result != "V") if for_home else (result != "D"), "recent")
-        return observations
-
-    add_observations("doble_chance", f"1X · {home_name} o empate", double_chance_observations(True))
-    add_observations("doble_chance", f"X2 · {away_name} o empate", double_chance_observations(False))
-
-    def team_first_observations(team_name, own_rows, opponent_rows):
-        observations = {}
-        for row in h2h_rows or []:
-            if not row.get("first_goal_known") or row.get("first_goal_side") not in {"home", "away"}:
-                continue
-            if row.get("home_goals", 0) + row.get("away_goals", 0) == 0:
-                continue
-            observations[match_key(row)] = (bool(team_view(row, team_name)["team_first_to_score"]), "h2h")
+            result = team_view(row, team_name)["result"]
+            observations[key] = (result != "D", "h2h")
         for row in own_rows or []:
-            view = team_view(row, team_name)
-            if view.get("team_first_to_score") is not None:
-                observations.setdefault(match_key(row), (bool(view["team_first_to_score"]), "recent"))
-        opponent_name = away_name if same_team(team_name, home_name) else home_name
-        for row in opponent_rows or []:
-            view = team_view(row, opponent_name)
-            if view.get("team_first_to_concede") is not None:
-                observations.setdefault(match_key(row), (bool(view["team_first_to_concede"]), "recent"))
+            key = match_key(row)
+            if key not in observations:
+                observations[key] = (team_view(row, team_name)["result"] != "D", "recent")
         return observations
 
-    add_observations("primer_gol", f"{home_name} marca primero",
-        team_first_observations(home_name, home_last, away_last))
-    add_observations("primer_gol", f"{away_name} marca primero",
-        team_first_observations(away_name, away_last, home_last))
+    add_observations(
+        "doble_chance", f"1X · {home_name} o empate",
+        double_chance_observations(home_name, home_last),
+    )
+    add_observations(
+        "doble_chance", f"X2 · {away_name} o empate",
+        double_chance_observations(away_name, away_last),
+    )
+
+    def team_first_observations(team_name, own_rows):
+        observations = {}
+        for row in h2h_rows or []:
+            if (
+                not row.get("first_goal_known")
+                or row.get("first_goal_side") not in {"home", "away"}
+                or row.get("home_goals", 0) + row.get("away_goals", 0) == 0
+            ):
+                continue
+            observations[match_key(row)] = (
+                bool(team_view(row, team_name)["team_first_to_score"]), "h2h"
+            )
+        for row in own_rows or []:
+            # A 0-0 or unknown first-goal event is not a miss for "marks first".
+            if (
+                not row.get("first_goal_known")
+                or row.get("first_goal_side") not in {"home", "away"}
+                or row.get("home_goals", 0) + row.get("away_goals", 0) == 0
+            ):
+                continue
+            observations.setdefault(
+                match_key(row),
+                (bool(team_view(row, team_name)["team_first_to_score"]), "recent"),
+            )
+        return observations
+
+    add_observations(
+        "primer_gol", f"{home_name} marca primero",
+        team_first_observations(home_name, home_last),
+    )
+    add_observations(
+        "primer_gol", f"{away_name} marca primero",
+        team_first_observations(away_name, away_last),
+    )
 
     stat_markets = [
         ("córners", "Más de 7,5 córners totales", "corners", lambda value: value > 7.5),

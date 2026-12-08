@@ -157,6 +157,41 @@ class H2HAndBestPicksTests(unittest.TestCase):
             self.assertTrue(item["market"])
             self.assertIn("confirmar", item["availability_note"].lower())
 
+    def test_team_goal_pick_uses_only_that_teams_recent_matches_and_h2h(self):
+        home_rows, away_rows = [], []
+        for index in range(10):
+            home_rows.append(fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=2, ga=1,
+            ))
+            away_rows.append(fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=1, ga=2,
+            ))
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, [])
+        home_goal_picks = [pick for pick in picks if pick["family"] == "goles_barcelona"]
+        self.assertTrue(home_goal_picks)
+        self.assertTrue(all(pick["sample_size"] == 10 for pick in home_goal_picks))
+
+    def test_first_scorer_picks_ignore_0_0_and_unknown_first_goal_rows(self):
+        home_rows, away_rows = [], []
+        for index in range(10):
+            home = fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=0, ga=0,
+            )
+            away = fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=0, ga=0,
+            )
+            for row in (home, away):
+                row["first_goal_known"] = True
+                row["first_goal_side"] = None
+            home_rows.append(home)
+            away_rows.append(away)
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, [])
+        self.assertFalse(any(pick["family"] == "primer_gol" for pick in picks))
+
     def test_best_picks_does_not_treat_missing_corner_or_card_stats_as_zero(self):
         home_rows, away_rows = [], []
         for index in range(10):
