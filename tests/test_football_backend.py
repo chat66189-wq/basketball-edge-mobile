@@ -385,7 +385,9 @@ class Futbol24H2HParserTests(unittest.TestCase):
 
 class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_all_75_public_current_season_csvs_recover_barcelona_and_mancity_last10(self):
-        rows, errors, details = await load_open_matchday_all_current_season()
+        rows, errors, details = await load_open_matchday_all_current_season(
+            teams=("Barcelona", "Manchester City")
+        )
         self.assertGreater(details["files_loaded"], 0, msg=repr(errors))
         self.assertGreater(details["files_requested"], 50)
         barcelona = current_official_team_rows(rows, "Barcelona", 10)
@@ -396,6 +398,12 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(man_city, sorted(man_city, key=lambda row: row["date"], reverse=True))
         self.assertTrue(all(row.get("source_urls") for row in barcelona + man_city))
         self.assertTrue(all("friendly" not in (row.get("competition") or "").lower() for row in barcelona + man_city))
+        self.assertTrue(all(
+            same_team(row["home"], "Barcelona") or same_team(row["away"], "Barcelona")
+            or same_team(row["home"], "Manchester City") or same_team(row["away"], "Manchester City")
+            for row in rows
+        ), "The targeted all-competition fallback retained unrelated matches.")
+        self.assertEqual(details["scope"], "requested teams only")
 
     async def test_open_matchday_current_season_csv_has_recent_club_stats(self):
         rows, errors, details = await load_open_matchday_current_season(

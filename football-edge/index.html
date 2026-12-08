@@ -62,9 +62,9 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 <div class="sectionhead"><div><h3>Resumen de los equipos</h3><p id="reportMeta">—</p></div><button class="secondary" id="printBtn" type="button">Imprimir informe</button></div>
 <div id="teamCards" class="grid2"></div>
 <div class="sectionhead"><div><h3>Coincidencias entre los dos equipos</h3><p>El sistema evalúa automáticamente los mercados y muestra las tendencias que se repiten en ambos equipos. Cada resultado indica aciertos y partidos con dato disponible.</p></div></div><div id="shared" class="shared"></div>
-<div class="sectionhead"><div><h3>Últimos 10 partidos · comparación estadística</h3><p>Cada frecuencia se puede comprobar partido por partido. Si no hay diez partidos verificados de ambos equipos, no se publican coincidencias como si la muestra estuviera completa.</p></div></div>
+<div class="sectionhead"><div><h3>Últimos 10 partidos · tiros, tiros a puerta, córners y tarjetas</h3><p>Comparación de promedios del equipo, del rival y totales, más frecuencias por línea. Cada promedio indica cuántos partidos tienen dato publicado; lo que falta se muestra como N/D, nunca como cero.</p></div></div>
 <div class="tablewrap"><table><thead><tr><th>Indicador</th><th id="team1Head">Equipo 1</th><th id="team2Head">Equipo 2</th></tr></thead><tbody id="teamMetrics"></tbody></table></div>
-<div class="sectionhead"><div><h3>Cara a cara · últimos tres años</h3><p>Promedios y frecuencias del historial directo. Cada partido muestra también los valores de ambos equipos y su fuente; los datos no publicados se mantienen como N/D.</p><p id="h2hMeta">—</p></div></div><div id="h2hMetrics" class="tablewrap"></div>
+<div class="sectionhead"><div><h3>Cara a cara · últimos tres años</h3><p>Promedios y frecuencias de tiros, tiros a puerta, córners y tarjetas en los enfrentamientos directos recuperados. Se lista cada partido encontrado, con los valores de ambos equipos y su fuente; los datos no publicados se mantienen como N/D.</p><p id="h2hMeta">—</p></div></div><div id="h2hMetrics" class="tablewrap"></div>
 <div class="sectionhead"><div><h3>Partidos directos encontrados</h3><p>Se muestran todos los enfrentamientos recuperados dentro del período.</p></div></div><div id="h2hMatches" class="panel matches" style="padding:0"></div>
 <div class="sectionhead"><div><h3>Últimos partidos de cada equipo</h3><p>Marcador, rival y métricas publicadas para cada encuentro.</p></div></div>
 <div class="grid2"><div><h4 id="homeMatchesTitle"></h4><div id="homeMatches" class="panel matches" style="padding:0"></div></div><div><h4 id="awayMatchesTitle"></h4><div id="awayMatches" class="panel matches" style="padding:0"></div></div></div>
@@ -80,7 +80,7 @@ async function requestAnalysis(home,away){
   let lastError=null;
   for(let attempt=0;attempt<3;attempt++){
     const controller=new AbortController();
-    const timeout=setTimeout(()=>controller.abort(),90000);
+    const timeout=setTimeout(()=>controller.abort(),180000);
     try{
       const response=await fetch(API_BASE+"/api/analyze",{
         method:"POST",

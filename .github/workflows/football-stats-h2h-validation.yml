@@ -81,12 +81,12 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.8.2" and health.get("ok") is True:
+                      if health.get("version") == "1.8.3" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
               else:
-                  raise SystemExit("Feature API did not start with expected version 1.8.0.")
+                  raise SystemExit("Feature API did not start with expected version 1.8.3.")
 
               origin = "https://football-edge-mobile.onrender.com"
               with request("/api/health", headers={"Origin": origin}) as response:

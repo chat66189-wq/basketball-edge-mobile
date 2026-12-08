@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.3"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -128,8 +128,11 @@ HTTP = httpx.AsyncClient(
     headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/json,text/csv,*/*"},
 )
-CACHE: dict[str, tuple[datetime, Any]] = {}
+CACHE: dict[str, tuple[datetime, str]] = {}
 CACHE_LOCK = asyncio.Lock()
+CACHE_MAX_BYTES = 6 * 1024 * 1024
+CACHE_MAX_ENTRY_BYTES = 512 * 1024
+CACHE_BYTES = 0
 
 SEASONS_FD = ["2122", "2223", "2324", "2425", "2526", "2627"]
 FD_MAP = {
@@ -262,14 +265,37 @@ def parse_date(value: Any) -> str | None:
         return None
 
 async def get_text(url: str, ttl_hours: int = 12) -> str:
+    """Fetch public pages with a bounded LRU-style cache; large CSVs are not cached."""
+    global CACHE_BYTES
     now = datetime.now(timezone.utc)
-    cached = CACHE.get(url)
-    if cached and cached[0] > now:
-        return cached[1]
+    async with CACHE_LOCK:
+        cached = CACHE.pop(url, None)
+        if cached and cached[0] > now:
+            CACHE[url] = cached
+            return cached[1]
+        if cached:
+            CACHE_BYTES = max(0, CACHE_BYTES - len(cached[1].encode("utf-8")))
+
     response = await HTTP.get(url)
     response.raise_for_status()
     body = response.text
-    CACHE[url] = (now + timedelta(hours=ttl_hours), body)
+    body_size = len(response.content)
+    if ttl_hours > 0 and body_size <= CACHE_MAX_ENTRY_BYTES:
+        async with CACHE_LOCK:
+            expired = [key for key, (expires, _) in CACHE.items() if expires <= now]
+            for key in expired:
+                old = CACHE.pop(key, None)
+                if old:
+                    CACHE_BYTES = max(0, CACHE_BYTES - len(old[1].encode("utf-8")))
+            previous = CACHE.pop(url, None)
+            if previous:
+                CACHE_BYTES = max(0, CACHE_BYTES - len(previous[1].encode("utf-8")))
+            while CACHE and CACHE_BYTES + body_size > CACHE_MAX_BYTES:
+                oldest = CACHE.pop(next(iter(CACHE)))
+                CACHE_BYTES = max(0, CACHE_BYTES - len(oldest[1].encode("utf-8")))
+            if body_size <= CACHE_MAX_BYTES:
+                CACHE[url] = (now + timedelta(hours=ttl_hours), body)
+                CACHE_BYTES += body_size
     return body
 
 async def bounded_fetch(url: str, semaphore: asyncio.Semaphore) -> tuple[str, str | None]:
@@ -279,13 +305,29 @@ async def bounded_fetch(url: str, semaphore: asyncio.Semaphore) -> tuple[str, st
         except Exception:
             return url, None
 
-def csv_rows(text: str) -> list[dict[str, str]]:
+def iter_csv_rows(text: str):
+    """Yield CSV records one at a time instead of materializing an extra list."""
     if not text:
-        return []
+        return
     try:
-        return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
+        for row in csv.DictReader(io.StringIO(text.lstrip("\ufeff"))):
+            yield row
     except Exception:
-        return []
+        return
+
+
+def csv_rows(text: str) -> list[dict[str, str]]:
+    return list(iter_csv_rows(text))
+
+
+def fixture_in_requested_teams(row: dict[str, Any], teams: tuple[str, ...] | list[str] | None) -> bool:
+    """Keep only fixtures involving requested clubs, when a filter is supplied."""
+    if not teams:
+        return True
+    return any(
+        same_team(team, row.get("home")) or same_team(team, row.get("away"))
+        for team in teams
+    )
 
 def canonical_team_key(value: Any) -> str:
     normalized = norm(value)
@@ -643,10 +685,17 @@ def first_goal_map(goal_rows: list[dict[str, str]]) -> dict[tuple[str, str, str]
                 out[key] = None
     return out
 
-async def load_football_charts() -> list[dict[str, Any]]:
+async def load_football_charts(
+    teams: tuple[str, ...] | list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Load historical fixtures, retaining only clubs needed for this report."""
     text = await get_text(FOOTBALL_CHARTS_CSV, ttl_hours=24)
     output = []
-    for row in csv_rows(text):
+    for row in iter_csv_rows(text):
+        if not fixture_in_requested_teams(
+            {"home": row.get("home_team"), "away": row.get("away_team")}, teams
+        ):
+            continue
         result = row.get("ft_result") or ""
         if ":" in result:
             try:
@@ -686,19 +735,40 @@ def league_codes_for_team(history_rows: list[dict[str, Any]], team: str) -> set[
         codes.add("SP2")
     return codes
 
-async def load_football_data(codes: set[str]) -> list[dict[str, Any]]:
+async def load_football_data(
+    codes: set[str],
+    teams: tuple[str, ...] | list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Read public league CSVs concurrently but retain only requested clubs."""
     if not codes:
         return []
     urls = [
         (code, season, FOOTBALL_DATA_BASE.format(season=season, league=code))
         for code in sorted(codes) for season in SEASONS_FD
     ]
-    sem = asyncio.Semaphore(10)
-    fetched = await asyncio.gather(*(bounded_fetch(url, sem) for _, _, url in urls))
-    by_url = {url: text for url, text in fetched if text}
+    sem = asyncio.Semaphore(4)
+
+    async def fetch_one(code: str, season: str, url: str):
+        async with sem:
+            try:
+                return code, season, url, await get_text(url, ttl_hours=24), None
+            except Exception as exc:
+                return code, season, url, None, type(exc).__name__
+
+    tasks = [
+        asyncio.create_task(fetch_one(code, season, url))
+        for code, season, url in urls
+    ]
     output = []
-    for code, season, url in urls:
-        for row in csv_rows(by_url.get(url, "")):
+    for task in asyncio.as_completed(tasks):
+        code, season, url, body, error = await task
+        if not body:
+            continue
+        for row in iter_csv_rows(body):
+            if not fixture_in_requested_teams(
+                {"home": row.get("HomeTeam"), "away": row.get("AwayTeam")}, teams
+            ):
+                continue
             ht = parse_int(row.get("HTHG"))
             at = parse_int(row.get("HTAG"))
             gh = parse_int(row.get("FTHG"))
@@ -724,8 +794,8 @@ async def load_football_data(codes: set[str]) -> list[dict[str, Any]]:
             )
             if match:
                 output.append(match)
+        del body
     return output
-
 
 def open_matchday_season_code(today: date | None = None) -> str:
     current = today or date.today()
@@ -756,34 +826,40 @@ def open_matchday_folders_for_analysis(
 async def load_open_matchday_current_season(
     league_codes: set[str],
     team_matches: list[dict[str, Any]],
+    teams: tuple[str, ...] | list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
-    """Loads only the relevant current-season public CSV files; no API key or sports API."""
+    """Load relevant current-season CSVs and discard unrelated clubs immediately."""
     season = open_matchday_season_code()
     folders = open_matchday_folders_for_analysis(league_codes, team_matches)
     if not folders:
         return [], [], {"season": season, "files_requested": 0, "files_loaded": 0, "rows": 0}
-
-    semaphore = asyncio.Semaphore(8)
+    semaphore = asyncio.Semaphore(4)
 
     async def fetch(folder: str):
         url = f"{OPEN_MATCHDAY_RAW_BASE}/{folder}/results_{season}.csv"
         async with semaphore:
             try:
-                body = await get_text(url, ttl_hours=12)
-                return folder, url, body, None
+                return folder, url, await get_text(url, ttl_hours=12), None
             except Exception as exc:
-                return folder, url, None, f"{type(exc).__name__}"
+                return folder, url, None, type(exc).__name__
 
-    fetched = await asyncio.gather(*(fetch(folder) for folder in folders))
+    tasks = [asyncio.create_task(fetch(folder)) for folder in folders]
     output: list[dict[str, Any]] = []
     errors: list[str] = []
     loaded = 0
-    for folder, url, body, error in fetched:
+    for task in asyncio.as_completed(tasks):
+        folder, url, body, error = await task
         if not body:
             errors.append(f"open-matchday {folder}: {error or 'sin datos'}")
             continue
         loaded += 1
-        for source_row in csv_rows(body):
+        source_url = (
+            url.replace("raw.githubusercontent.com", "github.com")
+            .replace("/master/", "/blob/master/")
+        )
+        for source_row in iter_csv_rows(body):
+            if not fixture_in_requested_teams(source_row, teams):
+                continue
             match = make_match(
                 date_value=source_row.get("date"),
                 home=source_row.get("home"),
@@ -807,25 +883,29 @@ async def load_open_matchday_current_season(
             )
             if not match:
                 continue
-            match["source_urls"] = [
-                url.replace("raw.githubusercontent.com", "github.com").replace("/master/", "/blob/master/")
-            ]
+            match["source_urls"] = [source_url]
             match["source_checks"] = ["open-matchday CSV · temporada actual"]
             match["verification_level"] = "open-matchday current-season result"
+            match["stats_provider"] = source_row.get("source") or "open-matchday"
             output.append(match)
+        del body
 
     details = {
         "season": season,
         "folders": folders,
         "files_requested": len(folders),
         "files_loaded": loaded,
+        "files_failed": len(errors),
         "rows": len(output),
+        "scope": "requested teams only" if teams else "selected current-season competitions",
     }
     return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
 
 
-async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
-    """Loads the public current-season results CSVs for all indexed competitions."""
+async def load_open_matchday_all_current_season(
+    teams: tuple[str, ...] | list[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Stream the public season index; retain only requested clubs, not 75 full leagues."""
     season = open_matchday_season_code()
     errors: list[str] = []
     try:
@@ -834,9 +914,8 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
         return [], [f"open-matchday index: {type(exc).__name__}"], {
             "season": season, "files_requested": 0, "files_loaded": 0, "rows": 0,
         }
-
     folders = sorted(set(re.findall(
-        r"(?m)^\|\s*\x60([^\x60]+)\x60\s*\|",
+        r"(?m)^\|\s*\x60([^\x60]+)\x60\s*\|\s*",
         index_text or "",
     )))
     if not folders:
@@ -845,7 +924,7 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
             "season": season, "files_requested": 0, "files_loaded": 0, "rows": 0,
         }
 
-    semaphore = asyncio.Semaphore(12)
+    semaphore = asyncio.Semaphore(4)
 
     async def fetch(folder: str):
         url = f"{OPEN_MATCHDAY_RAW_BASE}/data/{folder}/results_{season}.csv"
@@ -855,11 +934,12 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
             except Exception as exc:
                 return folder, url, None, type(exc).__name__
 
-    fetched = await asyncio.gather(*(fetch(folder) for folder in folders))
+    tasks = [asyncio.create_task(fetch(folder)) for folder in folders]
     output: list[dict[str, Any]] = []
     loaded = 0
     failed = []
-    for folder, url, body, error in fetched:
+    for task in asyncio.as_completed(tasks):
+        folder, url, body, error = await task
         if not body:
             failed.append(f"{folder}: {error or 'sin respuesta'}")
             continue
@@ -868,7 +948,9 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
             url.replace("raw.githubusercontent.com", "github.com")
             .replace("/master/", "/blob/master/")
         )
-        for source_row in csv_rows(body):
+        for source_row in iter_csv_rows(body):
+            if not fixture_in_requested_teams(source_row, teams):
+                continue
             match = make_match(
                 date_value=source_row.get("date"),
                 home=source_row.get("home"),
@@ -897,6 +979,7 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
             match["verification_level"] = "public current-season results CSV"
             match["stats_provider"] = source_row.get("source") or "open-matchday"
             output.append(match)
+        del body
 
     if failed:
         errors.append(
@@ -909,10 +992,9 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
         "files_loaded": loaded,
         "files_failed": len(failed),
         "rows": len(output),
-        "scope": "all indexed current-season competitions",
+        "scope": "requested teams only" if teams else "all indexed current-season competitions",
     }
-    return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
-
+    return sorted(output, key=lambda row: row["date"] or "", reverse=True), errors, details
 
 def current_official_team_rows(
     rows: list[dict[str, Any]],
@@ -1719,7 +1801,7 @@ async def find_public_match_stats(
             "https://www.google.com/search?q=" + encoded + "&num=10",
         ])
 
-    semaphore = asyncio.Semaphore(8)
+    semaphore = asyncio.Semaphore(3)
 
     async def fetch_search(url: str):
         async with semaphore:
@@ -1809,7 +1891,7 @@ async def enrich_public_match_stats(
     if not targets:
         return matches or [], []
 
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(2)
 
     async def bounded_lookup(row):
         async with semaphore:
@@ -2920,7 +3002,10 @@ async def analyze(body: AnalyzeRequest):
     away_name = " ".join(body.away.split())
     source_errors = []
 
-    history_result = await asyncio.gather(load_football_charts(), return_exceptions=True)
+    history_result = await asyncio.gather(
+        load_football_charts(teams=(home_name, away_name)),
+        return_exceptions=True,
+    )
     if isinstance(history_result[0], Exception):
         history_rows = []
         source_errors.append(f"Football Charts: {type(history_result[0]).__name__}")
@@ -2929,7 +3014,9 @@ async def analyze(body: AnalyzeRequest):
 
     codes = league_codes_for_team(history_rows, home_name) | league_codes_for_team(history_rows, away_name)
     try:
-        football_data_rows = await load_football_data(codes) if codes else []
+        football_data_rows = await load_football_data(
+            codes, teams=(home_name, away_name)
+        ) if codes else []
     except Exception as exc:
         football_data_rows = []
         source_errors.append(f"Football-data.co.uk: {type(exc).__name__}")
@@ -3044,7 +3131,8 @@ async def analyze(body: AnalyzeRequest):
     # avoids fetching dozens of unrelated CSVs on the normal fallback path.
     try:
         open_matchday_rows, selected_errors, open_matchday_meta = await load_open_matchday_current_season(
-            codes, statz_home_rows + statz_away_rows
+            codes, statz_home_rows + statz_away_rows,
+            teams=(home_name, away_name),
         )
     except Exception as exc:
         open_matchday_rows, selected_errors, open_matchday_meta = [], [
@@ -3075,7 +3163,9 @@ async def analyze(body: AnalyzeRequest):
     # not contain ten official results for each team.
     if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
         try:
-            broad_rows, broad_errors, broad_meta = await load_open_matchday_all_current_season()
+            broad_rows, broad_errors, broad_meta = await load_open_matchday_all_current_season(
+                teams=(home_name, away_name)
+            )
             source_errors.extend(broad_errors)
             if broad_rows:
                 open_matchday_rows = merge_matches([open_matchday_rows, broad_rows])
@@ -3192,8 +3282,11 @@ async def analyze(body: AnalyzeRequest):
             if key not in public_stats_seen:
                 public_stats_seen.add(key)
                 public_stats_targets.append(row)
+    # Search every available H2H match first, then use the remaining budget for
+    # missing recent-match metrics. Keep lookup concurrency low on Render Free.
+    public_stats_budget = max(len(h2h), min(30, len(h2h) + 12))
     public_stats_rows, public_stats_errors = await enrich_public_match_stats(
-        public_stats_targets, max_fixtures=12
+        public_stats_targets, max_fixtures=public_stats_budget
     )
     source_errors.extend(public_stats_errors)
     if public_stats_rows:
