@@ -125,6 +125,9 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 .source-pill{border:1px solid #344a61;background:#142338;border-radius:12px;padding:10px 12px}
 .tag{border-color:#405b72;background:#172a40}
 @media(max-width:600px){.wrap{padding:15px 12px 48px}.hero{padding:23px 19px;border-radius:19px}.panel{padding:15px;border-radius:16px}.sectionhead{margin-top:25px}.pick-card{padding:15px}.pick-score-row strong{font-size:32px}}
+
+.h2h-averages{border-color:rgba(182,243,107,.35);background:linear-gradient(145deg,rgba(32,53,71,.98),rgba(17,31,48,.98))}
+.h2h-averages .trend-value{color:var(--accent);font-variant-numeric:tabular-nums}
 </style></head>
 <body><div class="wrap">
 <header><div class="brand"><div class="logo">FE</div><div><h1>FÚTBOL EDGE</h1><p>Analizador estadístico de partidos</p></div></div><div class="status">CONTROL DE DATOS</div></header>
@@ -257,6 +260,16 @@ function renderH2HTrends(d){
     if(!grouped.has(item.group))grouped.set(item.group,[]);
     grouped.get(item.group).push(item);
   }
+  const averages=d.h2h_trends?.averages||[];
+  const averageHtml=averages.length
+    ? '<article class="h2h-trend-card h2h-averages"><h4>Promedios de los enfrentamientos</h4>'+
+      averages.map(item=>{
+        const value=item.average===null||item.average===undefined?'Sin dato publicado':Number(item.average).toLocaleString('es-AR',{maximumFractionDigits:2});
+        return '<div class="h2h-trend-row"><span class="trend-label">'+esc(item.label)+
+          '<span class="trend-detail">Cobertura '+item.available+'/'+item.total+' partidos</span></span>'+
+          '<b class="trend-value">'+esc(value)+'</b></div>';
+      }).join('')+'</article>'
+    : '';
   $("h2hTrends").innerHTML=sourceSummary+[...grouped.entries()].map(([group,items])=>
     '<article class="h2h-trend-card"><h4>'+esc(group)+'</h4>'+
     items.map(item=>{
@@ -270,7 +283,7 @@ function renderH2HTrends(d){
         '<span class="mini-meter"><i style="width:'+width+'%"></i></span></span>'+
         '<b class="trend-value">'+ratio+'</b></div>';
     }).join('')+'</article>'
-  ).join('');
+  ).join('')+averageHtml;
 }
 function renderBestPicks(d){
   const picks=Array.isArray(d.best_picks)?d.best_picks:[];
