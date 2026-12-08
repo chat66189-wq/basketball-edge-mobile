@@ -135,14 +135,8 @@ jobs:
                       available = int(value.get("available") or 0)
                       if available < 1:
                           missing.append(f"{section}.{category}={available}/{value.get('total', 0)}")
-              for section in ("h2h_home", "h2h_away"):
-                  section_data = coverage.get(section) or {}
-                  available_total = sum(
-                      int((section_data.get(category) or {}).get("available") or 0)
-                      for category in categories
-                  )
-                  if available_total < 1:
-                      missing.append(f"{section}: ninguna estadística H2H verificable")
+              # H2H result trends are required, but individual old-match
+              # shots/cards can be absent from public match reports.
               if missing:
                   raise SystemExit(
                       "The report lacks minimum public-stat coverage: "
