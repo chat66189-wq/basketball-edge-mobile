@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.11.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -2133,22 +2133,22 @@ def parse_public_match_stats_page(
         "shots": extract_labelled_stat_pair(plain, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
-            r"tembakan(?!\s+tepat)", r"total\s+attempts?",
+            r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
         )),
         "sot": extract_labelled_stat_pair(plain, (
-            r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"on\s+target",
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"shots?\s+on\s+target", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
             r"tembakan\s+tepat\s+sasaran",
         )),
         "corners": extract_labelled_stat_pair(plain, (
-            r"corners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina",
+            r"corners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
         "yellow": extract_labelled_stat_pair(plain, (
-            r"yellow\s+cards?", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
+            r"yellow\s+cards?", r"yellow\s+card", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
         )),
         "red": extract_labelled_stat_pair(plain, (
-            r"red\s+cards?", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
+            r"red\s+cards?", r"red\s+card", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
         )),
     }
     if not any(value is not None for value in pairs.values()):
@@ -2417,7 +2417,7 @@ async def find_public_match_stats(
         0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
         1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
     ))
-    candidates = candidates[:4]
+    candidates = candidates[:8]
 
     async def fetch_candidate(item):
         try:
