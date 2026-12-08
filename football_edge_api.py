@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -163,7 +163,8 @@ FD_MAP = {
     ("greece", "super league"): "G1",
 }
 ALIASES = [
-    {"manchester united", "man utd", "man united"},
+    {"manchester united", "manchester united fc", "manchester utd", "manchester utd fc", "man utd", "man united", "man u"},
+    {"rb leipzig", "leipzig", "rasenballsport leipzig", "rasenballsport leipzig e v", "red bull leipzig"},
     {"manchester city", "man city"},
     {"tottenham hotspur", "tottenham", "spurs"},
     {"newcastle united", "newcastle"},
@@ -2502,6 +2503,14 @@ PUBLIC_TEAM_PAGES = {
         "besoccer": "https://www.besoccer.com/team/matches/barcelona",
         "orcascore": "https://orcascore.com/en/team/fc-barcelona?tab=results",
     },
+    "manchester united": {
+        "besoccer": "https://www.besoccer.com/team/matches/manchester-united-fc",
+        "orcascore": "https://orcascore.com/en/team/manchester-united?tab=results",
+    },
+    "rb leipzig": {
+        "besoccer": "https://www.besoccer.com/team/matches/rb-leipzig",
+        "orcascore": "https://orcascore.com/en/team/rb-leipzig?tab=results",
+    },
 }
 
 
@@ -2849,19 +2858,103 @@ async def resolve_betexplorer_team_url(team: str) -> str | None:
     return None
 
 
+async def discover_public_team_pages(team: str) -> tuple[dict[str, str], list[str]]:
+    """Discover supported public team-result pages when a club is not preconfigured."""
+    aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
+    aliases.add(norm(team))
+    queries = [
+        ("besoccer", f'site:besoccer.com/team/matches "{team}" football results'),
+        ("orcascore", f'site:orcascore.com/en/team "{team}" football results'),
+        ("gsa", f'site:globalsportsarchive.com/en/soccer/team "{team}" matches'),
+    ]
+    search_urls = []
+    for _, query in queries:
+        encoded = quote_plus(query)
+        search_urls.extend([
+            "https://www.bing.com/search?q=" + encoded + "&count=8",
+            "https://html.duckduckgo.com/html/?q=" + encoded,
+        ])
+
+    semaphore = asyncio.Semaphore(3)
+
+    async def fetch_search(url: str):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=3), None
+            except Exception as exc:
+                return url, None, f"{type(exc).__name__}"
+
+    results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
+    discovered: dict[str, str] = {}
+    errors = []
+    for search_url, page, error in results:
+        if not page:
+            errors.append(
+                f"búsqueda pública {urlparse(search_url).hostname}: {error or 'sin respuesta'}"
+            )
+            continue
+        for entry in parse_search_results(page):
+            target_url = unwrap_search_url(entry.get("url", ""))
+            parsed_url = urlparse(target_url)
+            host = (parsed_url.hostname or "").lower()
+            title_text = norm((entry.get("title") or "") + " " + (entry.get("snippet") or ""))
+            path = parsed_url.path.rstrip("/")
+            if not target_url.startswith("https://"):
+                continue
+            if not any(alias and alias in title_text for alias in aliases):
+                continue
+            if host.endswith("besoccer.com") and path.startswith("/team/matches/"):
+                discovered.setdefault("besoccer", target_url)
+            elif host.endswith("orcascore.com") and path.startswith("/en/team/"):
+                discovered.setdefault(
+                    "orcascore", target_url.split("?", 1)[0] + "?tab=results"
+                )
+            elif host.endswith("globalsportsarchive.com") and path.startswith("/en/soccer/team/"):
+                discovered.setdefault(
+                    "gsa",
+                    "https://www.globalsportsarchive.com" + (
+                        path if path.endswith("/matches") else path + "/matches"
+                    ),
+                )
+        if len(discovered) >= 2:
+            break
+
+    if "betexplorer" not in discovered and len(discovered) < 2:
+        try:
+            bet_url = await resolve_betexplorer_team_url(team)
+        except Exception:
+            bet_url = None
+        if bet_url:
+            discovered["betexplorer"] = bet_url
+
+    if not discovered:
+        errors.append(
+            f"No se encontraron páginas de resultados de proveedores públicos compatibles para {team}."
+        )
+    return discovered, errors
+
+
 async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
-    """Cross-checks public result pages; no sports API or API key."""
+    """Cross-check public results from two independent pages; no sports API or key."""
     pages_for_team = PUBLIC_TEAM_PAGES.get(norm(team))
     if not pages_for_team:
         aliases = ALIAS_LOOKUP.get(norm(team), frozenset())
-        pages_for_team = next((value for key, value in PUBLIC_TEAM_PAGES.items() if key in aliases), None)
-    if not pages_for_team:
-        return [], [f"No hay rutas de páginas públicas configuradas para {team}."], {}
+        pages_for_team = next(
+            (value for key, value in PUBLIC_TEAM_PAGES.items() if key in aliases),
+            None,
+        )
 
-    urls = dict(pages_for_team)
+    route_errors = []
+    if pages_for_team:
+        urls = dict(pages_for_team)
+    else:
+        urls, route_errors = await discover_public_team_pages(team)
+
     bet_url = BETEXPLORER_TEAM_URLS.get(norm(team))
     if bet_url:
         urls["betexplorer"] = bet_url
+    if not urls:
+        return [], route_errors, {"route_discovery": {"providers_found": 0}}
 
     async def fetch(name: str, url: str):
         try:
@@ -2873,8 +2966,10 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
             return name, url, None, f"{name}: {type(exc).__name__}: {str(exc)[:180]}", status
 
     fetched = await asyncio.gather(*(fetch(name, url) for name, url in urls.items()))
-    errors = []
-    diagnostics = {}
+    errors = list(route_errors)
+    diagnostics: dict[str, Any] = {
+        "route_discovery": {"providers_found": len(urls), "dynamic": not bool(pages_for_team)}
+    }
     pages = {}
     for name, url, body, error, status in fetched:
         diagnostics[name] = {"url": url, "status": status, "bytes": len(body or "")}
@@ -2906,12 +3001,15 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
     }
     for name in urls:
         if name in pages and not parsed.get(name):
-            errors.append(f"{source_names[name]}: no se pudieron extraer resultados de {team}.")
+            errors.append(
+                f"{source_names[name]}: no se pudieron extraer resultados de {team}."
+            )
 
     providers = list(parsed.keys())
     matched = {}
     for i, provider_a in enumerate(providers):
         for provider_b in providers[i + 1:]:
+            # Join only identical completed results, allowing one day for timezone differences.
             for a in parsed[provider_a]:
                 for b in parsed[provider_b]:
                     if not (
@@ -2922,20 +3020,34 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
                     ):
                         continue
                     try:
-                        delta = abs((date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days)
+                        delta = abs(
+                            (date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days
+                        )
                     except ValueError:
                         continue
                     if delta > 1:
                         continue
                     preferred = a if provider_a == "oleball" else b if provider_b == "oleball" else a
-                    key = (preferred["date"], canonical_team_key(preferred["home"]), canonical_team_key(preferred["away"]))
+                    key = (
+                        preferred["date"],
+                        canonical_team_key(preferred["home"]),
+                        canonical_team_key(preferred["away"]),
+                    )
                     row = matched.get(key)
                     if row is None:
                         row = preferred.copy()
                         matched[key] = row
-                    row["sources"] = sorted(set(row.get("sources", []) + a.get("sources", []) + b.get("sources", [])))
-                    row["source_checks"] = sorted(set(row.get("source_checks", []) + [source_names[provider_a], source_names[provider_b]]))
-                    row["source_urls"] = sorted(set(row.get("source_urls", []) + a.get("source_urls", []) + b.get("source_urls", [])))
+                    row["sources"] = sorted(set(
+                        row.get("sources", []) + a.get("sources", []) + b.get("sources", [])
+                    ))
+                    row["source_checks"] = sorted(set(
+                        row.get("source_checks", [])
+                        + [source_names[provider_a], source_names[provider_b]]
+                    ))
+                    row["source_urls"] = sorted(set(
+                        row.get("source_urls", [])
+                        + a.get("source_urls", []) + b.get("source_urls", [])
+                    ))
                     row["verification_level"] = "two-public-source-consensus"
 
     verified = sorted(matched.values(), key=lambda row: row["date"], reverse=True)
@@ -2943,7 +3055,9 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
     diagnostics["provider_counts"] = {name: len(rows) for name, rows in parsed.items()}
     diagnostics["consensus_dates"] = [row["date"] for row in verified[:12]]
     if len(verified) < 10:
-        errors.append(f"Consenso insuficiente: {len(verified)}/10 partidos corroborados entre al menos dos fuentes públicas.")
+        errors.append(
+            f"Consenso insuficiente: {len(verified)}/10 partidos corroborados entre al menos dos fuentes públicas."
+        )
     return verified, errors, diagnostics
 
 

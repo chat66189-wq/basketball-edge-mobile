@@ -18,6 +18,8 @@ from football_edge_api import (
     html_text,
     load_open_matchday_current_season,
     load_open_matchday_all_current_season,
+    load_crosschecked_public_history,
+    PUBLIC_TEAM_PAGES,
     load_totalcorner_h2h,
     merge_matches,
     open_matchday_folders_for_analysis,
@@ -404,6 +406,38 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             for row in rows
         ), "The targeted all-competition fallback retained unrelated matches.")
         self.assertEqual(details["scope"], "requested teams only")
+
+    def test_common_european_team_aliases_and_routes_exist(self):
+        self.assertTrue(same_team("Manchester United", "Man Utd"))
+        self.assertTrue(same_team("RB Leipzig", "Leipzig"))
+        self.assertIn("besoccer", PUBLIC_TEAM_PAGES["manchester united"])
+        self.assertIn("orcascore", PUBLIC_TEAM_PAGES["manchester united"])
+        self.assertIn("besoccer", PUBLIC_TEAM_PAGES["rb leipzig"])
+        self.assertIn("orcascore", PUBLIC_TEAM_PAGES["rb leipzig"])
+
+    async def test_manchester_united_and_leipzig_have_ten_crosschecked_recent_matches(self):
+        for team in ("Manchester United", "Leipzig"):
+            with self.subTest(team=team):
+                rows, errors, diagnostics = await load_crosschecked_public_history(team)
+                self.assertGreaterEqual(
+                    len(rows), 10,
+                    msg=f"{team}: only {len(rows)}/10 independently cross-checked. "
+                    f"diagnostics={diagnostics!r}; errors={errors!r}",
+                )
+                self.assertEqual(rows, sorted(rows, key=lambda row: row["date"], reverse=True))
+                self.assertTrue(all(
+                    same_team(team, row["home"]) or same_team(team, row["away"])
+                    for row in rows[:10]
+                ))
+                self.assertTrue(all(
+                    len(set(row.get("source_checks") or [])) >= 2
+                    and len(set(row.get("source_urls") or [])) >= 2
+                    for row in rows[:10]
+                ), "Every recent match must be corroborated by two independent public pages.")
+                self.assertTrue(all(
+                    date.fromisoformat(row["date"]) <= date.today()
+                    for row in rows[:10]
+                ), "Upcoming fixtures must never enter recent results.")
 
     async def test_open_matchday_current_season_csv_has_recent_club_stats(self):
         rows, errors, details = await load_open_matchday_current_season(
