@@ -172,7 +172,7 @@ class H2HAndBestPicksTests(unittest.TestCase):
                 gh=1, ga=2,
             ))
         picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, [], max_picks=20)
-        home_goal_picks = [pick for pick in picks if pick["family"] == "goles_barcelona"]
+        home_goal_picks = [pick for pick in picks if pick["family"] == "goles_equipo_barcelona"]
         self.assertTrue(home_goal_picks)
         self.assertTrue(all(pick["sample_size"] == 10 for pick in home_goal_picks))
 
