@@ -2,9 +2,9 @@ name: Football stats and H2H validation
 
 on:
   push:
-    branches: ["feature/football-stats-h2h", "football-edge-v1"]
+    branches: ["feature/football-stats-h2h", "football-edge-v1", "feature/football-edge-v181-render"]
   pull_request:
-    branches: [main, football-edge-v1]
+    branches: [main, football-edge-v1, feature/football-edge-v181-render]
   workflow_dispatch:
 
 jobs:
