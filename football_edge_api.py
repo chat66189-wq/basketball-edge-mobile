@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.10.1"
+APP_VERSION = "1.11.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -1076,6 +1076,55 @@ def build_best_picks(
                 components, (local_key, visitor_key),
                 f"Se comparan los registros publicados de ambos equipos y se añade el H2H cuando la fuente dispone de la estadística completa.",
             )
+
+    # Team-specific shots/corners markets must pass BOTH the team's attacking
+    # frequency and the opponent's defensive concession frequency. A 9/10
+    # attack trend is rejected when the opponent rarely allows that threshold.
+    team_stat_markets = (
+        ("córners", "team_corners", "opponent_corners", (2.5, 3.5, 4.5, 5.5)),
+        ("tiros", "team_shots", "opponent_shots", (7.5, 9.5, 11.5, 13.5)),
+        ("tiros a puerta", "team_sot", "opponent_sot", (1.5, 2.5, 3.5, 4.5)),
+    )
+    for team_name, opponent_name, own_rows, opponent_rows, own_h2h, own_venue, opp_venue in (
+        (home_name, away_name, home_views, away_views, h2h_home, "home", "away"),
+        (away_name, home_name, away_views, home_views, h2h_away, "away", "home"),
+    ):
+        own_selected, own_scope = selected_venue(own_rows, own_venue)
+        opponent_selected, opponent_scope = selected_venue(opponent_rows, opp_venue)
+        for label, attack_field, conceded_field, thresholds in team_stat_markets:
+            attack_key = f"Ataque {team_name} · {label}"
+            defence_key = f"Defensa rival {opponent_name} · {label} concedidos"
+            h2h_key = f"H2H {team_name} · {label}"
+            for threshold in thresholds:
+                components = [
+                    component(
+                        attack_key, own_selected,
+                        lambda row, key=attack_field: row.get(key),
+                        lambda value, line=threshold: value > line,
+                        .42, own_scope,
+                    ),
+                    component(
+                        defence_key, opponent_selected,
+                        lambda row, key=conceded_field: row.get(key),
+                        lambda value, line=threshold: value > line,
+                        .38, opponent_scope,
+                    ),
+                    component(
+                        h2h_key, own_h2h,
+                        lambda row, key=attack_field: row.get(key),
+                        lambda value, line=threshold: value > line,
+                        .20, "H2H de los últimos tres años",
+                    ),
+                ]
+                make_candidate(
+                    f"{label}_equipo_{norm(team_name)}",
+                    f"{team_name} más de {str(threshold).replace('.', ',')} {label}",
+                    components,
+                    (attack_key, defence_key),
+                    f"Se exige que {team_name} supere esta línea con frecuencia y que {opponent_name} también la conceda. "
+                    "El H2H aporta un tercer contraste cuando hay datos publicados.",
+                    (defence_key, 35.0),
+                )
 
     red_components = [
         component("Sin roja en partidos del local", home_views, lambda row: row.get("total_red"), lambda value: value == 0, .40, "últimos partidos del local"),
