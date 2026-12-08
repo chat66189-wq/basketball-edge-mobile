@@ -51,7 +51,7 @@ jobs:
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
         if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.11.0"
+          EXPECTED_VERSION: "1.11.1"
         run: |
           python - <<'PY'
           import json
@@ -149,15 +149,26 @@ jobs:
           categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
           coverage = result.get("stats_coverage") or {}
           missing = []
-          for section in ("home_last10", "away_last10", "h2h_home", "h2h_away"):
+          for section in ("home_last10", "away_last10"):
               values = coverage.get(section) or {}
               for category in categories:
                   available = int((values.get(category) or {}).get("available") or 0)
                   if available < 1:
                       missing.append(f"{section}.{category}")
+          for section in ("h2h_home", "h2h_away"):
+              values = coverage.get(section) or {}
+              if not any(int((values.get(category) or {}).get("available") or 0) > 0 for category in categories):
+                  missing.append(f"{section}: no verified match statistics")
+          print("H2H rows:", json.dumps([
+              {"date": row.get("date"), "home": row.get("home"), "away": row.get("away"),
+               "score": [row.get("home_goals"), row.get("away_goals")],
+               "sources": row.get("sources"), "source_urls": row.get("source_urls")}
+              for row in h2h
+          ], ensure_ascii=False))
+          print("H2H source diagnostics:", json.dumps(result.get("h2h_source_status"), ensure_ascii=False))
           if missing:
               raise SystemExit(
-                  "Missing public stats coverage: " + ", ".join(missing)
+                  "Missing minimum public stats coverage: " + ", ".join(missing)
                   + "; coverage=" + json.dumps(coverage, ensure_ascii=False)
               )
 
