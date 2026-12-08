@@ -265,6 +265,9 @@ class H2HAndBestPicksTests(unittest.TestCase):
         self.assertFalse(any(
             item["market"] == "Equipo Uno más de 3,5 córners" for item in picks
         ), "A 9/10 attacking corner trend must be rejected when the opponent rarely concedes corners.")
+        self.assertFalse(any(
+            item["market"] == "Más de 8,5 córners totales" for item in picks
+        ), "The aggregate corners market must also fail when the opposing defences do not concede enough.")
 
     def test_team_shots_and_sot_picks_show_attack_defence_and_h2h_components(self):
         home_rows, away_rows, h2h_rows = [], [], []
