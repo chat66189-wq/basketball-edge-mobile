@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -1764,6 +1764,229 @@ async def enrich_public_match_stats(
 
 
 
+FUTBOL24_COUNTRY_PREFIXES = {
+    "eng": "England",
+    "esp": "Spain",
+    "ita": "Italy",
+    "ger": "Germany",
+    "fra": "France",
+    "ned": "Netherlands",
+    "bel": "Belgium",
+    "por": "Portugal",
+    "sco": "Scotland",
+    "tur": "Türkiye",
+    "gre": "Greece",
+    "aut": "Austria",
+    "sui": "Switzerland",
+    "den": "Denmark",
+    "swe": "Sweden",
+    "nor": "Norway",
+    "pol": "Poland",
+    "cze": "Czech Republic",
+    "cro": "Croatia",
+    "ser": "Serbia",
+    "ukr": "Ukraine",
+    "rou": "Romania",
+    "hun": "Hungary",
+    "usa": "USA",
+    "mex": "Mexico",
+    "bra": "Brazil",
+    "arg": "Argentina",
+    "chi": "Chile",
+    "col": "Colombia",
+    "jpn": "Japan",
+    "kor": "South Korea",
+    "aus": "Australia",
+}
+
+
+def infer_futbol24_country(team: str, rows: list[dict[str, Any]]) -> str | None:
+    """Infer a club's country from its current-season domestic competition rows."""
+    counts: dict[str, int] = {}
+    for row in rows or []:
+        if not (same_team(row.get("home"), team) or same_team(row.get("away"), team)):
+            continue
+        competition = norm(row.get("competition"))
+        if any(token in competition for token in (
+            "uefa", "champions league", "europa league", "conference league",
+            "world cup", "international", "friendly", "amistoso", "copa libertadores",
+        )):
+            continue
+        raw = str(row.get("competition") or "").strip()
+        prefix = norm(raw).split(" ", 1)[0]
+        country = FUTBOL24_COUNTRY_PREFIXES.get(prefix)
+        if not country:
+            for candidate in set(FUTBOL24_COUNTRY_PREFIXES.values()):
+                if norm(candidate) in competition:
+                    country = candidate
+                    break
+        if country:
+            counts[country] = counts.get(country, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
+def infer_public_team_label(team: str, rows: list[dict[str, Any]]) -> str:
+    """Use the team's most frequent public display name when building a source URL."""
+    counts: dict[str, int] = {}
+    for row in rows or []:
+        for field in ("home", "away"):
+            value = str(row.get(field) or "").strip()
+            if value and same_team(value, team):
+                counts[value] = counts.get(value, 0) + 1
+    return max(counts, key=counts.get) if counts else team.strip()
+
+
+def futbol24_slug(team: str) -> str:
+    aliases = {
+        "barcelona": "FC Barcelona",
+        "fc barcelona": "FC Barcelona",
+        "barca": "FC Barcelona",
+        "manchester city": "Manchester City",
+        "man city": "Manchester City",
+        "manchester united": "Manchester United",
+        "man utd": "Manchester United",
+        "real madrid": "Real Madrid",
+        "atletico madrid": "Atletico Madrid",
+        "paris saint germain": "Paris Saint-Germain",
+        "psg": "Paris Saint-Germain",
+        "bayern munich": "Bayern Munich",
+        "bayern munchen": "Bayern Munich",
+        "inter milan": "Inter Milan",
+        "ac milan": "AC Milan",
+        "tottenham": "Tottenham Hotspur",
+        "tottenham hotspur": "Tottenham Hotspur",
+        "west ham": "West Ham United",
+        "west ham united": "West Ham United",
+    }
+    display = aliases.get(norm(team), str(team or "").strip())
+    value = unicodedata.normalize("NFKD", display)
+    value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    value = re.sub(r"[^A-Za-z0-9]+", "-", value).strip("-")
+    return value
+
+
+def parse_futbol24_h2h_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Extract completed H2H result rows from Futbol24's non-tabular text layout."""
+    plain = public_match_page_text(page or "")
+    start_match = re.search(r"head\s+to\s+head\s+matches", plain, re.IGNORECASE)
+    if not start_match:
+        return []
+    section = plain[start_match.end():]
+
+    stop_positions = []
+    for team in (home_team, away_team):
+        pattern = flexible_team_pattern(team) + r"\s+results\b"
+        found = re.search(pattern, section, re.IGNORECASE)
+        if found:
+            stop_positions.append(found.start())
+    if stop_positions:
+        section = section[:min(stop_positions)]
+
+    date_matches = list(re.finditer(r"(?<!\d)(\d{2}\.\d{2}\.\d{4})(?!\d)", section))
+    home_pattern = re.compile(flexible_team_pattern(home_team), re.IGNORECASE)
+    away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
+    output = []
+    seen = set()
+
+    for index, date_match in enumerate(date_matches):
+        match_date = parse_date(date_match.group(1))
+        if not match_date or not cutoff <= match_date <= end_date:
+            continue
+        record_end = date_matches[index + 1].start() if index + 1 < len(date_matches) else len(section)
+        record = section[date_match.end():record_end]
+
+        home_found = home_pattern.search(record)
+        away_found = away_pattern.search(record)
+        if not home_found or not away_found:
+            continue
+        if home_found.start() < away_found.start():
+            score_text = record[home_found.end():away_found.start()]
+            score_home, score_away = parse_numeric_pair(score_text) or (None, None)
+        else:
+            score_text = record[away_found.end():home_found.start()]
+            away_goals, home_goals = parse_numeric_pair(score_text) or (None, None)
+            score_home, score_away = home_goals, away_goals
+
+        if score_home is None or score_away is None:
+            continue
+
+        prefix = record[:min(home_found.start(), away_found.start())]
+        competition = re.sub(r"\s+", " ", prefix).strip(" -|·") or "Enfrentamiento directo"
+        # Strip month headings if the page repeated one immediately before the date.
+        competition = re.sub(r"^\d{2}\.\d{4}\s*", "", competition)
+
+        key = (match_date, canonical_team_key(home_team), canonical_team_key(away_team), score_home, score_away)
+        if key in seen:
+            continue
+        seen.add(key)
+        result = make_match(
+            date_value=match_date,
+            home=home_team,
+            away=away_team,
+            gh=score_home,
+            ga=score_away,
+            competition=competition,
+            source="Futbol24 · historial H2H público",
+        )
+        if not result:
+            continue
+        result["source_urls"] = [source_url]
+        result["source_checks"] = ["Futbol24 H2H · equipos, fecha y marcador"]
+        result["verification_level"] = "public H2H comparison page"
+        output.append(result)
+
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def load_futbol24_h2h(
+    home_team: str,
+    away_team: str,
+    recent_rows: list[dict[str, Any]],
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Use Futbol24's public H2H comparison page when another source blocks server IPs."""
+    home_label = infer_public_team_label(home_team, recent_rows)
+    away_label = infer_public_team_label(away_team, recent_rows)
+    home_country = infer_futbol24_country(home_team, recent_rows)
+    away_country = infer_futbol24_country(away_team, recent_rows)
+    if not home_country or not away_country:
+        return [], [
+            f"Futbol24 H2H: no se pudo inferir el país de {home_team} o {away_team} "
+            "desde los registros actuales."
+        ]
+
+    urls = [
+        "https://www.futbol24.com/team-compare/"
+        f"{quote_plus(home_country).replace('+', '-')}/{futbol24_slug(home_label)}"
+        f"/vs/{quote_plus(away_country).replace('+', '-')}/{futbol24_slug(away_label)}",
+        "https://www.futbol24.com/team-compare/"
+        f"{quote_plus(away_country).replace('+', '-')}/{futbol24_slug(away_label)}"
+        f"/vs/{quote_plus(home_country).replace('+', '-')}/{futbol24_slug(home_label)}",
+    ]
+    errors = []
+    for url in dict.fromkeys(urls):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"Futbol24 {url}: {type(exc).__name__}")
+            continue
+        rows = parse_futbol24_h2h_page(home_team, away_team, page, url, cutoff, end_date)
+        if rows:
+            return rows, errors
+        errors.append(f"Futbol24 {url}: página recibida sin resultados H2H que coincidan.")
+    return [], errors
+
+
+
+
 TOTALCORNER_TEAM_SLUGS = {
     "barcelona": ("barcelona",),
     "fc barcelona": ("barcelona",),
@@ -2829,13 +3052,31 @@ async def analyze(body: AnalyzeRequest):
         totalcorner_h2h_rows, totalcorner_h2h_errors = [], [
             f"TotalCorner H2H: {type(exc).__name__}"
         ]
-    source_errors.extend(totalcorner_h2h_errors)
+
+    # TotalCorner can block some cloud-hosted addresses. Futbol24 publishes
+    # the same H2H list in a simple public comparison page, so use it as fallback.
+    futbol24_h2h_rows = []
+    futbol24_h2h_errors = []
+    if not totalcorner_h2h_rows:
+        try:
+            futbol24_h2h_rows, futbol24_h2h_errors = await load_futbol24_h2h(
+                home_name, away_name, statz_home_rows + statz_away_rows + open_matchday_rows,
+                cutoff_for_h2h.isoformat(), today.isoformat()
+            )
+        except Exception as exc:
+            futbol24_h2h_rows, futbol24_h2h_errors = [], [
+                f"Futbol24 H2H: {type(exc).__name__}"
+            ]
+    source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors)
+
+    # Prefer the table source with actual fixtures; keep both in metadata for auditing.
+    public_h2h_rows = totalcorner_h2h_rows or futbol24_h2h_rows
 
     # Align a public H2H result to an already-known date if another result feed
     # reports the same fixture one day earlier/later because of time zones.
     existing_results = history_rows + football_data_rows
     aligned_h2h_rows = []
-    for h2h_row in totalcorner_h2h_rows:
+    for h2h_row in public_h2h_rows:
         matches = [
             row for row in existing_results
             if not row.get("data_conflict", False)
@@ -2931,6 +3172,7 @@ async def analyze(body: AnalyzeRequest):
             "football_data_rows": len(football_data_rows),
             "open_matchday_rows": len(open_matchday_rows),
             "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
+            "futbol24_h2h_rows": len(futbol24_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
             "independent_public_result_rows": len(verified_new_rows),
