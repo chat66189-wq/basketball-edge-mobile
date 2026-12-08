@@ -2186,6 +2186,8 @@ MATCH_STATS_DOMAINS = {
     "sportinglife.com", "espn.com", "skysports.com", "tribuna.com",
     "playmakerstats.com", "soccerzz.com", "orcascore.com",
     "totalcorner.com", "iddaakolik.com", "nb-bet.com",
+    "soccerway.com", "worldfootball.net", "flashscore.com", "sofascore.com",
+    "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
 }
 
 
@@ -2344,14 +2346,19 @@ async def find_public_match_stats(
         return merge_matches([resolved_rows]), resolved_errors
     # Use a small set of high-recall searches. The previous 27-request fan-out
     # per fixture could keep the Render Free instance busy for several minutes.
+    score_label = f'{fixture["home_goals"]}-{fixture["away_goals"]}'
     query_templates = (
         (
-            f'{names} "{date_labels[0]}" (shots OR "shots on target" OR corners OR cards) '
-            f'(Sporting Life OR Tribuna OR Playmakerstats OR Soccerzz OR OrcaScore)'
+            f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
+            f'(match statistics OR shots OR "shots on target" OR corners OR "yellow cards")'
         ),
         (
             f'{names} "{date_labels[0]}" statistics shots on target corners yellow cards '
             f'(tembakan OR "tembakan tepat sasaran" OR "sepakan penjuru" OR "kartu kuning")'
+        ),
+        (
+            f'{names} "{date_labels[0]}" ("match report" OR "match stats" OR "game statistics") '
+            f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer)'
         ),
     )
     search_urls = []
