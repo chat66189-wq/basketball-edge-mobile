@@ -774,7 +774,7 @@ async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]],
         }
 
     folders = sorted(set(re.findall(
-        r"(?m)^\\|\\s*\\x60([^\\x60]+)\\x60\\s*\\|",
+        r"(?m)^\|\s*\x60([^\x60]+)\x60\s*\|",
         index_text or "",
     )))
     if not folders:
