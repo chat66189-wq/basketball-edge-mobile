@@ -4132,8 +4132,7 @@ async def analyze(body: AnalyzeRequest):
         cutoff_for_h2h = today.replace(year=today.year - 3)
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
-    try:
-        totalcorner_result, futbol24_result = await asyncio.gather(
+    totalcorner_result, futbol24_result = await asyncio.gather(
         load_totalcorner_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
