@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.12.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -4447,9 +4447,9 @@ async def analyze(body: AnalyzeRequest):
     public_stats_targets = []
     public_stats_seen = set()
     priority_rows = (
-        sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:4]
-        + home_last[:2]
-        + away_last[:2]
+        sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:6]
+        + home_last[:10]
+        + away_last[:10]
     )
     for row in priority_rows:
         if public_match_stats_needed(row):
@@ -4457,7 +4457,7 @@ async def analyze(body: AnalyzeRequest):
             if key not in public_stats_seen:
                 public_stats_seen.add(key)
                 public_stats_targets.append(row)
-    public_stats_budget = 8
+    public_stats_budget = 24
     public_stats_rows, public_stats_errors = await enrich_public_match_stats(
         public_stats_targets, max_fixtures=public_stats_budget
     )
@@ -4522,8 +4522,8 @@ async def analyze(body: AnalyzeRequest):
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
-            "public_stats_lookup_budget": 8,
-            "public_stats_lookup_policy": "Hasta 4 H2H más recientes, 2 partidos recientes del local y 2 del visitante; el listado H2H completo se conserva.",
+            "public_stats_lookup_budget": 24,
+            "public_stats_lookup_policy": "Hasta 6 H2H más recientes y los 10 partidos recientes de cada equipo, con un máximo de 24 informes; el listado H2H completo se conserva.",
             "independent_public_result_rows": len(verified_new_rows),
             "merged_rows": len(all_rows),
             "open_matchday": open_matchday_meta,
