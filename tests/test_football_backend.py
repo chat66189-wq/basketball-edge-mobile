@@ -240,6 +240,66 @@ class H2HAndBestPicksTests(unittest.TestCase):
         self.assertTrue(team_goal["supporting_evidence"])
         self.assertIn("H2H", team_goal["explanation"])
 
+    def test_team_corner_pick_is_blocked_by_opponent_defensive_concession_record(self):
+        team_one, team_two = [], []
+        for index in range(10):
+            attacking = fixture(
+                day=f"2026-11-{20-index:02d}", home="Equipo Uno", away=f"Rival U{index}",
+                gh=2, ga=0,
+            )
+            defending = fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival D{index}", away="Equipo Dos",
+                gh=0, ga=1,
+            )
+            # Equipo Uno exceeds 3.5 corners in 9/10 matches.
+            attacking.update({"corners_home": 5 if index < 9 else 2, "corners_away": 2})
+            # Equipo Dos only concedes 3.5+ corners in 1/10 matches.
+            defending.update({
+                "corners_home": 1 if index < 9 else 5,
+                "corners_away": 2,
+            })
+            team_one.append(attacking)
+            team_two.append(defending)
+
+        picks = build_best_picks("Equipo Uno", "Equipo Dos", team_one, team_two, [], max_picks=20)
+        self.assertFalse(any(
+            item["market"] == "Equipo Uno más de 3,5 córners" for item in picks
+        ), "A 9/10 attacking corner trend must be rejected when the opponent rarely concedes corners.")
+
+    def test_team_shots_and_sot_picks_show_attack_defence_and_h2h_components(self):
+        home_rows, away_rows, h2h_rows = [], [], []
+        for index in range(10):
+            home = fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=2, ga=1,
+            )
+            away = fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=1, ga=2,
+            )
+            home.update({"shots_home": 15, "shots_away": 8, "sot_home": 6, "sot_away": 3})
+            away.update({"shots_home": 8, "shots_away": 15, "sot_home": 3, "sot_away": 6})
+            home_rows.append(home)
+            away_rows.append(away)
+        for index in range(6):
+            h2h = fixture(
+                day=f"2025-0{index+1}-15", home="Barcelona", away="Manchester City",
+                gh=2, ga=1,
+            )
+            h2h.update({"shots_home": 14, "shots_away": 11, "sot_home": 5, "sot_away": 4})
+            h2h_rows.append(h2h)
+
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, h2h_rows, max_picks=20)
+        shots_pick = next(
+            (item for item in picks if item["market"] == "Barcelona más de 9,5 tiros"),
+            None,
+        )
+        self.assertIsNotNone(shots_pick)
+        component_names = [item["name"] for item in shots_pick["components"]]
+        self.assertTrue(any(name.startswith("Ataque Barcelona") for name in component_names))
+        self.assertTrue(any(name.startswith("Defensa rival Manchester City") for name in component_names))
+        self.assertTrue(any(name.startswith("H2H Barcelona") for name in component_names))
+
     def test_best_picks_does_not_treat_missing_corner_or_card_stats_as_zero(self):
         home_rows, away_rows = [], []
         for index in range(10):
