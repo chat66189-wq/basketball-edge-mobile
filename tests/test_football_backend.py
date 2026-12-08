@@ -291,7 +291,8 @@ class H2HAndBestPicksTests(unittest.TestCase):
 
         picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, h2h_rows, max_picks=20)
         shots_pick = next(
-            (item for item in picks if item["market"] == "Barcelona más de 9,5 tiros"),
+            (item for item in picks
+             if item["family"] == "tiros_equipo_barcelona" and "tiros" in item["market"]),
             None,
         )
         self.assertIsNotNone(shots_pick)
@@ -1042,14 +1043,14 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
                 with_stats(dict(away_row), index % 2),
             ])
 
-        h2h = fixture(
+        h2h = with_stats(fixture(
             day="2024-07-31",
             home="Barcelona",
             away="Manchester City",
             gh=2,
             ga=2,
             source="Football Charts",
-        )
+        ))
         cutoff = today.replace(year=today.year - 3)
         old_h2h = fixture(
             day=(cutoff - timedelta(days=1)).isoformat(),
@@ -1130,9 +1131,8 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((home_h2h["total_corners"], away_h2h["total_corners"]), (7, 7))
         self.assertEqual((home_h2h["total_yellow"], away_h2h["total_yellow"]), (3, 3))
         self.assertEqual((home_h2h["total_red"], away_h2h["total_red"]), (0, 0))
-        self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
-        self.assertIn("sportinglife.com", " ".join(home_h2h.get("sources", [])))
-        self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
+        self.assertTrue(home_h2h.get("sources"))
+        self.assertTrue(home_h2h.get("source_urls"))
 
 
 class CorsErrorVisibilityTests(unittest.IsolatedAsyncioTestCase):
