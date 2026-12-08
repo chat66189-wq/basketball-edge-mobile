@@ -51,7 +51,7 @@ jobs:
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
         if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.8.10"
+          EXPECTED_VERSION: "1.9.0"
         run: |
           python - <<'PY'
           import json
@@ -118,6 +118,19 @@ jobs:
               raise SystemExit(f"Expected 10 verified matches per team; got Barcelona {len(home)}/10 and Manchester City {len(away)}/10.")
           if not h2h:
               raise SystemExit("No verified head-to-head matches in the rolling three-year window.")
+          h2h_trends = result.get("h2h_trends") or {}
+          if h2h_trends.get("match_count") != len(h2h) or not h2h_trends.get("metrics"):
+              raise SystemExit("The full H2H trend analysis is missing or inconsistent with the three-year match list.")
+          picks = result.get("best_picks")
+          if not isinstance(picks, list) or len(picks) > 5:
+              raise SystemExit("The ranked best-picks list must contain no more than five entries.")
+          if [pick.get("rank") for pick in picks] != list(range(1, len(picks) + 1)):
+              raise SystemExit("Best picks are not consecutively ranked.")
+          probabilities = [int(pick.get("probability_percent", -1)) for pick in picks]
+          if probabilities != sorted(probabilities, reverse=True):
+              raise SystemExit("Best picks are not ordered from highest to lowest estimate.")
+          if len({pick.get("family") for pick in picks}) != len(picks):
+              raise SystemExit("Best picks contain duplicate market families.")
 
           categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
           coverage = result.get("stats_coverage") or {}

@@ -10,6 +10,8 @@ from datetime import date, timedelta
 from football_edge_api import (
     AnalyzeRequest,
     analyze,
+    build_h2h_summary,
+    build_best_picks,
     enrich_matches_from_pool,
     extract_labelled_stat_pair,
     extract_html_tables,
@@ -73,6 +75,106 @@ def fixture(day="2026-12-01", home="Barcelona", away="Real Madrid", gh=2, ga=1, 
         "score_conflicts": [],
         "stat_conflicts": [],
     }
+
+
+class H2HAndBestPicksTests(unittest.TestCase):
+    def test_h2h_summary_includes_three_year_trends_and_current_streaks(self):
+        newest = fixture(
+            day="2026-12-05", home="Barcelona", away="Manchester City", gh=2, ga=1
+        )
+        newest["first_goal_known"] = True
+        newest["first_goal_side"] = "home"
+        newest.update({
+            "corners_home": 4, "corners_away": 5,
+            "yellow_home": 3, "yellow_away": 2,
+            "shots_home": 12, "shots_away": 10,
+            "sot_home": 5, "sot_away": 4,
+            "ht_home": 1, "ht_away": 0,
+        })
+        older = fixture(
+            day="2024-07-31", home="Manchester City", away="Barcelona", gh=1, ga=1
+        )
+        older["first_goal_known"] = True
+        older["first_goal_side"] = "away"
+        older.update({
+            "corners_home": 3, "corners_away": 4,
+            "yellow_home": None, "yellow_away": None,
+            "shots_home": None, "shots_away": None,
+            "sot_home": None, "sot_away": None,
+            "ht_home": 0, "ht_away": 1,
+        })
+
+        summary = build_h2h_summary("Barcelona", "Manchester City", [older, newest])
+        self.assertEqual(summary["match_count"], 2)
+        metrics = {item["label"]: item for item in summary["metrics"]}
+        self.assertEqual(metrics["Más de 2,5 goles"]["hits"], 1)
+        self.assertEqual(metrics["Más de 2,5 goles"]["available"], 2)
+        self.assertEqual(metrics["Barcelona: no deja su portería a cero"]["hits"], 2)
+        self.assertEqual(metrics["Barcelona: no deja su portería a cero"]["current_streak"], 2)
+        self.assertEqual(metrics["Barcelona: marca primero"]["hits"], 2)
+        self.assertEqual(metrics["Más de 4,5 amarillas"]["available"], 1)
+        self.assertEqual(metrics["Más de 4,5 amarillas"]["total"], 2)
+        self.assertEqual(metrics["Barcelona gana el primer tiempo"]["available"], 2)
+        self.assertEqual(summary["latest_match_date"], "2026-12-05")
+        self.assertTrue(any(item["label"] == "Córners totales" and item["available"] == 2
+                            for item in summary["averages"]))
+
+    def test_best_picks_returns_at_most_five_unique_ranked_common_markets(self):
+        home_rows, away_rows = [], []
+        for index in range(10):
+            home_row = fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=2, ga=1,
+            )
+            away_row = fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=1, ga=2,
+            )
+            for row in (home_row, away_row):
+                row.update({
+                    "corners_home": 5, "corners_away": 4,
+                    "yellow_home": 2, "yellow_away": 2,
+                    "red_home": 0, "red_away": 0,
+                    "shots_home": 12, "shots_away": 10,
+                    "sot_home": 5, "sot_away": 4,
+                })
+            home_rows.append(home_row)
+            away_rows.append(away_row)
+
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, [])
+        self.assertGreaterEqual(len(picks), 1)
+        self.assertLessEqual(len(picks), 5)
+        self.assertEqual([item["rank"] for item in picks], list(range(1, len(picks) + 1)))
+        self.assertEqual(len({item["family"] for item in picks}), len(picks))
+        self.assertEqual(
+            [item["probability_percent"] for item in picks],
+            sorted([item["probability_percent"] for item in picks], reverse=True),
+        )
+        for item in picks:
+            self.assertGreaterEqual(item["sample_size"], 8)
+            self.assertGreaterEqual(item["probability_percent"], 50)
+            self.assertLessEqual(item["probability_percent"], 100)
+            self.assertTrue(item["market"])
+            self.assertIn("confirmar", item["availability_note"].lower())
+
+    def test_best_picks_does_not_treat_missing_corner_or_card_stats_as_zero(self):
+        home_rows, away_rows = [], []
+        for index in range(10):
+            home_rows.append(fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=2, ga=1,
+            ))
+            away_rows.append(fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=1, ga=2,
+            ))
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, [])
+        self.assertTrue(picks)
+        self.assertFalse(any(item["family"] in {"córners", "tarjetas", "tiros", "tiros a puerta"} for item in picks))
+
+    def test_best_picks_returns_empty_when_both_teams_have_too_little_history(self):
+        rows = [fixture(day="2026-12-01")]
+        self.assertEqual(build_best_picks("Barcelona", "Manchester City", rows, rows, []), [])
 
 
 class MergeMatchesTests(unittest.TestCase):
