@@ -431,6 +431,11 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                          ("Freiburg", "RB Leipzig", 2, 2))
         self.assertTrue(all(row["source_urls"] for row in rows))
 
+    def test_parse_date_handles_compact_soccerbase_date_and_embedded_iso_time(self):
+        self.assertEqual(parse_date("Sa 22Aug 2026"), "2026-08-22")
+        self.assertEqual(parse_date("Sa 22Aug 20262026-08-22 17:00"), "2026-08-22")
+        self.assertEqual(parse_date("05-12-2026"), "2026-12-05")
+
     def test_soccerbase_parser_reads_unlabelled_score_cell_between_home_and_away(self):
         page = """
         <table><thead><tr>
@@ -478,7 +483,8 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[-1]["date"], "2026-08-29")
         self.assertTrue(rows[0]["perspective_only"])
         self.assertNotIn("home", rows[0])
-        self.assertEqual((rows[1]["team_goals"], rows[1]["opponent_goals"]), (1, 3))
+        self.assertEqual((rows[0]["team_goals"], rows[0]["opponent_goals"]), (1, 3))
+        self.assertEqual((rows[1]["team_goals"], rows[1]["opponent_goals"]), (3, 0))
 
     def test_common_european_team_aliases_and_routes_exist(self):
         self.assertTrue(same_team("Manchester United", "Man Utd"))
@@ -542,24 +548,6 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             any(row.get("corners_home") is not None or row.get("corners_away") is not None for row in barcelona),
             "The Barcelona current-season CSV rows contain no corner data.",
         )
-
-    async def test_soccerbase_live_html_table_shape_debug(self):
-        url = "https://www.soccerbase.com/teams/team.sd?season_id=159&teamTabs=results&team_id=5709"
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0, connect=15.0),
-            follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
-        ) as client:
-            response = await client.get(url)
-            page = response.text
-        tables = extract_html_tables(page)
-        print("SOCCERBASE_LIVE_STATUS", response.status_code, len(page))
-        print("SOCCERBASE_LIVE_TABLES", [table[:5] for table in tables[:10]])
-        print("SOCCERBASE_DATE_PARSE", parse_date("Sa 22Aug 2026"), parse_date("Sa 05Dec 2026"))
-        parsed = parse_soccerbase_profile("Leipzig", page, url)
-        print("SOCCERBASE_LEIPZIG_PARSED", len(parsed), parsed[:3])
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(tables)
 
     async def test_futbol24_h2h_loader_uses_current_league_rows_to_resolve_countries(self):
         recent, errors, meta = await load_open_matchday_all_current_season()

@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.6"
+APP_VERSION = "1.8.7"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -166,6 +166,16 @@ ALIASES = [
     {"manchester united", "manchester united fc", "manchester utd", "manchester utd fc", "man utd", "man united", "man u"},
     {"rb leipzig", "leipzig", "rasenballsport leipzig", "rasenballsport leipzig e v", "red bull leipzig"},
     {"manchester city", "man city"},
+    {"sc freiburg", "freiburg"},
+    {"bayer leverkusen", "b leverkusen", "leverkusen"},
+    {"fc augsburg", "augsburg"},
+    {"fc schalke 04", "schalke"},
+    {"sv elversberg", "elversberg"},
+    {"mainz 05", "mainz"},
+    {"sporting club lisbon", "sporting", "sporting cp"},
+    {"coventry city", "coventry"},
+    {"werder bremen", "w bremen", "bremen"},
+    {"borussia monchengladbach", "b mgladbach", "monchengladbach"},
     {"tottenham hotspur", "tottenham", "spurs"},
     {"newcastle united", "newcastle"},
     {"wolverhampton wanderers", "wolves"},
@@ -253,6 +263,13 @@ def parse_date(value: Any) -> str | None:
     text = str(value or "").strip()
     if not text:
         return None
+    # Soccerbase repeats a sortable ISO timestamp inside its visible date cell.
+    embedded_iso = re.search(r"\\b(\\d{4}-\\d{2}-\\d{2})\\b", text)
+    if embedded_iso:
+        try:
+            return date.fromisoformat(embedded_iso.group(1)).isoformat()
+        except ValueError:
+            pass
     # Normalize weekday and compact Soccerbase dates such as "Sa 22Aug 2026".
     text = re.sub(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?\s+", "", text, flags=re.IGNORECASE)
     text = re.sub(r"(?<=\d)(?=[A-Za-z])", " ", text)
@@ -2750,8 +2767,18 @@ def parse_soccerbase_profile(team: str, page: str, source_url: str) -> list[dict
             if max(required) >= len(cells):
                 continue
             match_date = parse_date(cells[indexes["date"]])
-            home = clean_team_cell(cells[indexes["home"]])
-            away = clean_team_cell(cells[indexes["away"]])
+            def soccerbase_team(value: Any) -> str:
+                cleaned = clean_team_cell(value)
+                # The page appends hidden shirt-number and kickoff metadata to
+                # anchor text; remove that suffix while preserving the club label.
+                cleaned = re.sub(
+                    r"\\s+\\d+\\s+\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}.*$",
+                    "",
+                    cleaned,
+                )
+                return cleaned.strip()
+            home = soccerbase_team(cells[indexes["home"]])
+            away = soccerbase_team(cells[indexes["away"]])
             # Soccerbase leaves the score column header blank. It appears after
             # Home and before Away; do not mistake the later W/D/L cell for score.
             score_candidates = list(range(indexes["home"] + 1, indexes["away"]))
