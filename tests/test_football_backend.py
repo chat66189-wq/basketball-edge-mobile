@@ -687,15 +687,21 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_futbol24_h2h_loader_uses_current_league_rows_to_resolve_countries(self):
-        recent, errors, meta = await load_open_matchday_all_current_season()
-        self.assertGreater(meta["files_loaded"], 0, msg=repr(errors))
-        rows, h2h_errors = await load_futbol24_h2h(
-            "Barcelona",
-            "Manchester City",
-            recent,
-            "2023-12-08",
-            "2026-12-08",
-        )
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            with patch("football_edge_api.HTTP", client):
+                recent, errors, meta = await load_open_matchday_all_current_season()
+                self.assertGreater(meta["files_loaded"], 0, msg=repr(errors))
+                rows, h2h_errors = await load_futbol24_h2h(
+                    "Barcelona",
+                    "Manchester City",
+                    recent,
+                    "2023-12-08",
+                    "2026-12-08",
+                )
         self.assertTrue(rows, msg="Futbol24 loader did not resolve the H2H page: " + repr(h2h_errors))
         self.assertEqual(rows[0]["date"], "2024-07-31")
         self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
