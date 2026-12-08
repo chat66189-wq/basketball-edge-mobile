@@ -21,6 +21,7 @@ from football_edge_api import (
     load_crosschecked_public_history,
     parse_fbref_profile,
     parse_soccerbase_profile,
+    parse_date,
     parse_mufcinfo_profile,
     parse_footballwebpages_profile,
     PUBLIC_TEAM_PAGES,
@@ -474,7 +475,7 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "RB Leipzig", page, "https://www.footballwebpages.co.uk/rb-leipzig/fixtures-results"
         )
         self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["date"], "2026-08-29")
+        self.assertEqual(rows[-1]["date"], "2026-08-29")
         self.assertTrue(rows[0]["perspective_only"])
         self.assertNotIn("home", rows[0])
         self.assertEqual((rows[1]["team_goals"], rows[1]["opponent_goals"]), (1, 3))
@@ -541,6 +542,24 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             any(row.get("corners_home") is not None or row.get("corners_away") is not None for row in barcelona),
             "The Barcelona current-season CSV rows contain no corner data.",
         )
+
+    async def test_soccerbase_live_html_table_shape_debug(self):
+        url = "https://www.soccerbase.com/teams/team.sd?season_id=159&teamTabs=results&team_id=5709"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            page = response.text
+        tables = extract_html_tables(page)
+        print("SOCCERBASE_LIVE_STATUS", response.status_code, len(page))
+        print("SOCCERBASE_LIVE_TABLES", [table[:5] for table in tables[:10]])
+        print("SOCCERBASE_DATE_PARSE", parse_date("Sa 22Aug 2026"), parse_date("Sa 05Dec 2026"))
+        parsed = parse_soccerbase_profile("Leipzig", page, url)
+        print("SOCCERBASE_LEIPZIG_PARSED", len(parsed), parsed[:3])
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(tables)
 
     async def test_futbol24_h2h_loader_uses_current_league_rows_to_resolve_countries(self):
         recent, errors, meta = await load_open_matchday_all_current_season()
