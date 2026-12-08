@@ -1044,12 +1044,12 @@ def build_best_picks(
             "Solo se usan partidos con primer gol identificable; los 0-0 y los eventos sin registro se excluyen.",
         )
 
-    # Aggregate markets for cards, corners, shots and shots on target.
+    # Aggregate markets must also account for the opponent's resistance.
     stat_markets = (
-        ("córners", "Córners", "total_corners", (6.5, 7.5, 8.5, 9.5, 10.5)),
-        ("tarjetas", "Amarillas", "total_yellow", (1.5, 2.5, 3.5, 4.5, 5.5)),
-        ("tiros", "Tiros", "total_shots", (15.5, 17.5, 19.5, 21.5, 23.5)),
-        ("tiros a puerta", "Tiros a puerta", "total_sot", (3.5, 5.5, 7.5, 9.5)),
+        ("córners", "Córners", "total_corners", "team_corners", "opponent_corners", (6.5, 7.5, 8.5, 9.5, 10.5)),
+        ("tarjetas", "Amarillas", "total_yellow", "team_yellow", None, (1.5, 2.5, 3.5, 4.5, 5.5)),
+        ("tiros", "Tiros", "total_shots", "team_shots", "opponent_shots", (15.5, 17.5, 19.5, 21.5, 23.5)),
+        ("tiros a puerta", "Tiros a puerta", "total_sot", "team_sot", "opponent_sot", (3.5, 5.5, 7.5, 9.5)),
     )
     stat_raw_fields = {
         "total_corners": ("corners_home", "corners_away"),
@@ -1062,19 +1062,61 @@ def build_best_picks(
         first, second = row.get(home_field), row.get(away_field)
         return first + second if first is not None and second is not None else None
 
-    for family, label, field, thresholds in stat_markets:
+    for family, label, field, attack_field, conceded_field, thresholds in stat_markets:
         for threshold in thresholds:
-            local_key = f"{label} en partidos del local"
-            visitor_key = f"{label} en partidos del visitante"
-            components = [
-                component(local_key, home_views, lambda row, key=field: row.get(key), lambda value, line=threshold: value > line, .40, "últimos partidos del local"),
-                component(visitor_key, away_views, lambda row, key=field: row.get(key), lambda value, line=threshold: value > line, .40, "últimos partidos del visitante"),
-                component(f"H2H · {label}", h2h_rows, lambda row, key=field: raw_total(row, key), lambda value, line=threshold: value > line, .20, "H2H de los últimos tres años", minimum=1),
-            ]
+            h2h_component = component(
+                f"H2H · {label}", h2h_rows,
+                lambda row, key=field: raw_total(row, key),
+                lambda value, line=threshold: value > line,
+                .20, "H2H de los últimos tres años", minimum=1,
+            )
+            if conceded_field:
+                half_line = threshold / 2
+                attack_home = f"Ataque del local · {label}"
+                defence_away = f"Defensa visitante · {label} concedidos"
+                attack_away = f"Ataque del visitante · {label}"
+                defence_home = f"Defensa local · {label} concedidos"
+                components = [
+                    component(attack_home, home_views,
+                        lambda row, key=attack_field: row.get(key),
+                        lambda value, line=half_line: value > line,
+                        .20, "ataque reciente del local"),
+                    component(defence_away, away_views,
+                        lambda row, key=conceded_field: row.get(key),
+                        lambda value, line=half_line: value > line,
+                        .20, "lo que concede el visitante"),
+                    component(attack_away, away_views,
+                        lambda row, key=attack_field: row.get(key),
+                        lambda value, line=half_line: value > line,
+                        .20, "ataque reciente del visitante"),
+                    component(defence_home, home_views,
+                        lambda row, key=conceded_field: row.get(key),
+                        lambda value, line=half_line: value > line,
+                        .20, "lo que concede el local"),
+                    h2h_component,
+                ]
+                required = (attack_home, defence_away, attack_away, defence_home)
+            else:
+                home_key = f"Amarillas del local · {label}"
+                away_key = f"Amarillas del visitante · {label}"
+                half_line = threshold / 2
+                components = [
+                    component(home_key, home_views,
+                        lambda row, key=attack_field: row.get(key),
+                        lambda value, line=half_line: value > line,
+                        .40, "tendencia disciplinaria del local"),
+                    component(away_key, away_views,
+                        lambda row, key=attack_field: row.get(key),
+                        lambda value, line=half_line: value > line,
+                        .40, "tendencia disciplinaria del visitante"),
+                    h2h_component,
+                ]
+                required = (home_key, away_key)
             make_candidate(
                 family, f"Más de {str(threshold).replace('.', ',')} {label.lower()} totales",
-                components, (local_key, visitor_key),
-                f"Se comparan los registros publicados de ambos equipos y se añade el H2H cuando la fuente dispone de la estadística completa.",
+                components, required,
+                f"Se contrasta la producción de ambos equipos con lo que cada rival suele conceder. "
+                "El H2H se incorpora cuando existe una estadística publicada para el enfrentamiento.",
             )
 
     # Team-specific shots/corners markets must pass BOTH the team's attacking
