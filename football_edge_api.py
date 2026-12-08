@@ -920,7 +920,7 @@ def build_best_picks(
             "recent_matches_used": sum(recent_sizes),
             "h2h_matches_used": max(h2h_sizes, default=0),
             "method": "Índice de ajuste ponderado: rendimiento propio, resistencia del rival y H2H; los partidos más recientes pesan más.",
-            "availability_note": "Mercado habitual; verifica que la línea exacta esté disponible en tu casa de apuestas.",
+            "availability_note": "Mercado habitual; confirmar que la línea exacta esté disponible en tu casa de apuestas.",
         })
 
     # Team goals: the attack rate alone is insufficient. The rival must also
@@ -1113,7 +1113,7 @@ def build_best_picks(
             -(item["recent_matches_used"] + item["h2h_matches_used"]),
             item["market"],
         ),
-    )[:max(0, min(5, int(max_picks)))]
+    )[:max(0, min(20, int(max_picks)))]
     for index, pick in enumerate(ranked, start=1):
         pick["rank"] = index
     return ranked
