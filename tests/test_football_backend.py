@@ -291,6 +291,13 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertIn("data/ESP_1_la-liga", folders)
         self.assertIn("data/ENG_1_premier-league", folders)
         self.assertIn("data/UEFA_1_champions-league", folders)
+        self.assertIn("data/UEFA_1_europa-league", folders)
+        self.assertIn("data/UEFA_1_conference-league", folders)
+        self.assertIn("data/ENG_CUP_fa-cup", folders)
+        self.assertIn("data/ENG_CUP_efl-cup", folders)
+        self.assertIn("data/ESP_CUP_copa-del-rey", open_matchday_folders_for_analysis(
+            {"SP1"}, []
+        ))
 
     def test_season_code_uses_august_start(self):
         self.assertEqual(open_matchday_season_code(date(2026, 12, 7)), "2627")
