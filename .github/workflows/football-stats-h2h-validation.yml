@@ -124,7 +124,10 @@ jobs:
 
               categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
               coverage = result.get("stats_coverage") or {}
-              required_sections = ("home_last10", "away_last10", "h2h_home", "h2h_away")
+              # All recent-form categories must have real coverage. H2H providers
+              # do not publish every stat for every historic match, so require at
+              # least one verified H2H stat per side and keep other fields N/D.
+              required_sections = ("home_last10", "away_last10")
               missing = []
               for section in required_sections:
                   section_data = coverage.get(section) or {}
@@ -133,9 +136,17 @@ jobs:
                       available = int(value.get("available") or 0)
                       if available < 1:
                           missing.append(f"{section}.{category}={available}/{value.get('total', 0)}")
+              for section in ("h2h_home", "h2h_away"):
+                  section_data = coverage.get(section) or {}
+                  available_total = sum(
+                      int((section_data.get(category) or {}).get("available") or 0)
+                      for category in categories
+                  )
+                  if available_total < 1:
+                      missing.append(f"{section}: ninguna estadística H2H verificable")
               if missing:
                   raise SystemExit(
-                      "At least one requested metric has no real public coverage in this sample: "
+                      "The report lacks minimum public-stat coverage: "
                       + ", ".join(missing)
                       + "\nCoverage: " + json.dumps(coverage, ensure_ascii=False)
                   )
