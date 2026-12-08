@@ -762,6 +762,122 @@ async def load_open_matchday_current_season(
     return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
 
 
+async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Loads the public current-season results CSVs for all indexed competitions."""
+    season = open_matchday_season_code()
+    errors: list[str] = []
+    try:
+        index_text = await get_text(OPEN_MATCHDAY_INDEX_URL, ttl_hours=12)
+    except Exception as exc:
+        return [], [f"open-matchday index: {type(exc).__name__}"], {
+            "season": season, "files_requested": 0, "files_loaded": 0, "rows": 0,
+        }
+
+    folders = sorted(set(re.findall(
+        r"(?m)^\\|\\s*\\x60([^\\x60]+)\\x60\\s*\\|",
+        index_text or "",
+    )))
+    if not folders:
+        errors.append("open-matchday: no se pudieron leer las carpetas del índice de competiciones.")
+        return [], errors, {
+            "season": season, "files_requested": 0, "files_loaded": 0, "rows": 0,
+        }
+
+    semaphore = asyncio.Semaphore(12)
+
+    async def fetch(folder: str):
+        url = f"{OPEN_MATCHDAY_RAW_BASE}/data/{folder}/results_{season}.csv"
+        async with semaphore:
+            try:
+                return folder, url, await get_text(url, ttl_hours=12), None
+            except Exception as exc:
+                return folder, url, None, type(exc).__name__
+
+    fetched = await asyncio.gather(*(fetch(folder) for folder in folders))
+    output: list[dict[str, Any]] = []
+    loaded = 0
+    failed = []
+    for folder, url, body, error in fetched:
+        if not body:
+            failed.append(f"{folder}: {error or 'sin respuesta'}")
+            continue
+        loaded += 1
+        source_url = (
+            url.replace("raw.githubusercontent.com", "github.com")
+            .replace("/master/", "/blob/master/")
+        )
+        for source_row in csv_rows(body):
+            match = make_match(
+                date_value=source_row.get("date"),
+                home=source_row.get("home"),
+                away=source_row.get("away"),
+                gh=source_row.get("ft_home"),
+                ga=source_row.get("ft_away"),
+                hth=source_row.get("ht_home"),
+                hta=source_row.get("ht_away"),
+                competition=folder.replace("_", " "),
+                source=f'open-matchday ({source_row.get("source") or "public CSV"})',
+                shots_h=source_row.get("home_shots"),
+                shots_a=source_row.get("away_shots"),
+                sot_h=source_row.get("home_target"),
+                sot_a=source_row.get("away_target"),
+                corners_h=source_row.get("home_corners"),
+                corners_a=source_row.get("away_corners"),
+                yellow_h=source_row.get("home_yellow"),
+                yellow_a=source_row.get("away_yellow"),
+                red_h=source_row.get("home_red"),
+                red_a=source_row.get("away_red"),
+            )
+            if not match:
+                continue
+            match["source_urls"] = [source_url]
+            match["source_checks"] = ["open-matchday current-season registry CSV"]
+            match["verification_level"] = "public current-season results CSV"
+            match["stats_provider"] = source_row.get("source") or "open-matchday"
+            output.append(match)
+
+    if failed:
+        errors.append(
+            f"open-matchday: {len(failed)}/{len(folders)} archivos no disponibles; "
+            + "; ".join(failed[:8])
+        )
+    details = {
+        "season": season,
+        "files_requested": len(folders),
+        "files_loaded": loaded,
+        "files_failed": len(failed),
+        "rows": len(output),
+        "scope": "all indexed current-season competitions",
+    }
+    return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
+
+
+def current_official_team_rows(
+    rows: list[dict[str, Any]],
+    team: str,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Selects the newest verified current-season official match rows for a club."""
+    team_matches = []
+    for row in rows or []:
+        if row.get("data_conflict", False):
+            continue
+        if not (same_team(row.get("home"), team) or same_team(row.get("away"), team)):
+            continue
+        competition = norm(row.get("competition"))
+        if any(word in competition for word in ("friendly", "amistoso", "club friendly")):
+            continue
+        if not row.get("date") or not row.get("home") or not row.get("away"):
+            continue
+        if row.get("home_goals") is None or row.get("away_goals") is None:
+            continue
+        team_matches.append(row)
+    merged = merge_matches([team_matches])
+    return sorted(merged, key=lambda row: row.get("date") or "", reverse=True)[:limit]
+
+
+
+
 class HTMLTableCollector(HTMLParser):
     """Extracts simple HTML tables without adding a third-party dependency."""
     def __init__(self):
