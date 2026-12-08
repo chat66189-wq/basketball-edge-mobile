@@ -102,6 +102,29 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 @media(max-width:390px){.brand h1{font-size:14px}.brand p{font-size:11px}.status{max-width:112px;text-align:center;line-height:1.25}.formgrid{grid-template-columns:1fr}.streaks{gap:6px}.streak{padding:9px}.streak b{font-size:18px}.match{grid-template-columns:60px minmax(0,1fr) 48px;gap:7px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
 @media print{body{background:white;color:#111}.panel,.teamcard,.tablewrap,.shareditem{background:white;color:#111;box-shadow:none;border-color:#bbb}.sectionhead p,.muted,.teammeta,.sub{color:#555}button,#searchForm,footer{display:none!important}.wrap{max-width:none;padding:0}.audit-details{break-inside:avoid}}
+
+/* 1.11 visual polish: clearer hierarchy, evidence contrast and compact mobile cards */
+.hero{background:radial-gradient(circle at 88% 18%,rgba(182,243,107,.13),transparent 26%),linear-gradient(125deg,#182c43 0%,#101b2c 58%,#142b2b 100%);border-color:#405a70}
+.panel{border-color:#344a63;box-shadow:0 16px 42px rgba(0,0,0,.22)}
+.sectionhead{padding-bottom:9px;border-bottom:1px solid rgba(145,162,184,.18)}
+.sectionhead h3{font-size:19px;letter-spacing:-.035em}
+.h2h-trend-card,.pick-card{background:linear-gradient(150deg,rgba(28,45,67,.96),rgba(15,26,42,.98));border:1px solid #344c65;border-radius:17px;box-shadow:0 12px 30px rgba(0,0,0,.18)}
+.h2h-trend-card{padding:17px;margin:12px 0}
+.h2h-trend-card h4,.pick-card h4{letter-spacing:-.025em}
+.h2h-trend-row{padding:10px 0;border-bottom:1px solid rgba(145,162,184,.13)}
+.h2h-trend-row:last-child{border-bottom:0}
+.pick-card{padding:19px;margin:13px 0;position:relative;overflow:hidden}
+.pick-card:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(var(--accent),var(--accent2))}
+.pick-rank{background:rgba(182,243,107,.12);border:1px solid rgba(182,243,107,.32);color:var(--accent);border-radius:30px;padding:5px 10px;font-weight:900;letter-spacing:.09em}
+.pick-score-row strong{font-size:37px;letter-spacing:-.06em}
+.pick-component{border:1px solid #344a61;border-radius:12px;padding:11px;background:rgba(6,14,24,.35)}
+.pick-component.support{border-color:rgba(182,243,107,.42)}
+.pick-component.counter{border-color:rgba(255,143,143,.42)}
+.evidence-block{border-left:3px solid var(--accent);padding:7px 12px;margin-top:12px;background:rgba(182,243,107,.045);border-radius:0 10px 10px 0}
+.evidence-block.contra{border-left-color:var(--danger);background:rgba(255,143,143,.045)}
+.source-pill{border:1px solid #344a61;background:#142338;border-radius:12px;padding:10px 12px}
+.tag{border-color:#405b72;background:#172a40}
+@media(max-width:600px){.wrap{padding:15px 12px 48px}.hero{padding:23px 19px;border-radius:19px}.panel{padding:15px;border-radius:16px}.sectionhead{margin-top:25px}.pick-card{padding:15px}.pick-score-row strong{font-size:32px}}
 </style></head>
 <body><div class="wrap">
 <header><div class="brand"><div class="logo">FE</div><div><h1>FÚTBOL EDGE</h1><p>Analizador estadístico de partidos</p></div></div><div class="status">CONTROL DE DATOS</div></header>
