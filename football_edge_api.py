@@ -61,6 +61,65 @@ OPEN_MATCHDAY_EXTRA_FOLDERS = {
     "dfb pokal": "data/GER_CUP_dfb-pokal",
 }
 
+OPEN_MATCHDAY_CODE_EXTRA_FOLDERS = {
+    "E0": {
+        "data/ENG_CUP_fa-cup",
+        "data/ENG_CUP_efl-cup",
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "E1": {"data/ENG_CUP_fa-cup", "data/ENG_CUP_efl-cup"},
+    "E2": {"data/ENG_CUP_fa-cup", "data/ENG_CUP_efl-cup"},
+    "E3": {"data/ENG_CUP_fa-cup", "data/ENG_CUP_efl-cup"},
+    "SP1": {
+        "data/ESP_CUP_copa-del-rey",
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "SP2": {"data/ESP_CUP_copa-del-rey"},
+    "I1": {
+        "data/ITA_CUP_coppa-italia",
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "I2": {"data/ITA_CUP_coppa-italia"},
+    "D1": {
+        "data/GER_CUP_dfb-pokal",
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "D2": {"data/GER_CUP_dfb-pokal"},
+    "P1": {
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "N1": {
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "B1": {
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "T1": {
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+    "G1": {
+        "data/UEFA_1_champions-league",
+        "data/UEFA_1_europa-league",
+        "data/UEFA_1_conference-league",
+    },
+}
+
 app = FastAPI(title="Football Edge API", version=APP_VERSION)
 
 HTTP = httpx.AsyncClient(
@@ -678,11 +737,14 @@ def open_matchday_folders_for_analysis(
     league_codes: set[str],
     team_matches: list[dict[str, Any]],
 ) -> list[str]:
+    selected_codes = set(league_codes or set())
     folders = {
         OPEN_MATCHDAY_CODE_FOLDERS[code]
-        for code in league_codes or set()
+        for code in selected_codes
         if code in OPEN_MATCHDAY_CODE_FOLDERS
     }
+    for code in selected_codes:
+        folders.update(OPEN_MATCHDAY_CODE_EXTRA_FOLDERS.get(code, set()))
     for row in team_matches or []:
         competition = norm(row.get("competition"))
         for name, folder in OPEN_MATCHDAY_EXTRA_FOLDERS.items():
