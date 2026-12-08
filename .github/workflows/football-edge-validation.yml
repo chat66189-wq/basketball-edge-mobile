@@ -151,4 +151,41 @@ jobs:
               f"H2H in three years {len(h2h)}; stats coverage verified."
           )
           print(json.dumps(coverage, ensure_ascii=False, indent=2))
+
+          # Regression for the reported failure: Statz may return 403, but the
+          # two independent public match-history pages must still supply 10/10.
+          fallback_payload = json.dumps({
+              "home": "Manchester United",
+              "away": "Leipzig",
+          }).encode("utf-8")
+          try:
+              with request(
+                  base + "/api/analyze",
+                  method="POST",
+                  headers=headers,
+                  data=fallback_payload,
+                  timeout=240,
+              ) as response:
+                  fallback_result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              detail = exc.read().decode("utf-8", "replace")[:2000]
+              raise SystemExit(f"Manchester United/Leipzig analysis returned HTTP {exc.code}: {detail}")
+
+          if fallback_result.get("ok") is not True:
+              raise SystemExit(
+                  "Manchester United/Leipzig report failed despite public fallback: "
+                  + json.dumps(fallback_result, ensure_ascii=False)[:3500]
+              )
+          fallback_home = fallback_result.get("home_last10") or []
+          fallback_away = fallback_result.get("away_last10") or []
+          if len(fallback_home) != 10 or len(fallback_away) != 10:
+              raise SystemExit(
+                  "Reported fallback bug persists: Manchester United "
+                  f"{len(fallback_home)}/10; Leipzig {len(fallback_away)}/10. "
+                  + json.dumps(fallback_result.get("source_errors", []), ensure_ascii=False)[:1800]
+              )
+          print(
+              "Fallback regression PASS: Manchester United "
+              f"{len(fallback_home)}/10; Leipzig {len(fallback_away)}/10."
+          )
           PY
