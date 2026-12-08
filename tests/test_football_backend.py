@@ -41,6 +41,7 @@ from football_edge_api import (
     team_rows,
     team_view,
     totalcorner_team_slug_options,
+    infer_futbol24_country,
     current_official_team_rows,
     unwrap_search_url,
 )
@@ -147,14 +148,16 @@ class H2HAndBestPicksTests(unittest.TestCase):
         self.assertEqual([item["rank"] for item in picks], list(range(1, len(picks) + 1)))
         self.assertEqual(len({item["family"] for item in picks}), len(picks))
         self.assertEqual(
-            [item["probability_percent"] for item in picks],
-            sorted([item["probability_percent"] for item in picks], reverse=True),
+            [item["fit_index_percent"] for item in picks],
+            sorted([item["fit_index_percent"] for item in picks], reverse=True),
         )
         for item in picks:
             self.assertGreaterEqual(item["sample_size"], 8)
-            self.assertGreaterEqual(item["probability_percent"], 50)
-            self.assertLessEqual(item["probability_percent"], 100)
+            self.assertGreaterEqual(item["fit_index_percent"], 60)
+            self.assertLessEqual(item["fit_index_percent"], 100)
             self.assertTrue(item["market"])
+            self.assertTrue(item["components"])
+            self.assertTrue(item["explanation"])
             self.assertIn("confirmar", item["availability_note"].lower())
 
     def test_team_goal_pick_uses_only_that_teams_recent_matches_and_h2h(self):
@@ -191,6 +194,51 @@ class H2HAndBestPicksTests(unittest.TestCase):
             away_rows.append(away)
         picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, [])
         self.assertFalse(any(pick["family"] == "primer_gol" for pick in picks))
+
+    def test_strong_opponent_clean_sheet_record_counters_team_over_1_5_goals(self):
+        team_one, team_two = [], []
+        for index in range(10):
+            team_one.append(fixture(
+                day=f"2026-11-{20-index:02d}", home="Equipo Uno", away=f"Rival U{index}",
+                gh=2 if index < 9 else 0, ga=0,
+            ))
+            team_two.append(fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival D{index}", away="Equipo Dos",
+                gh=0 if index < 8 else 1, ga=1,
+            ))
+        picks = build_best_picks("Equipo Uno", "Equipo Dos", team_one, team_two, [])
+        self.assertFalse(any(
+            item["market"] == "Equipo Uno más de 1,5 goles" for item in picks
+        ), "Strong rival clean-sheet form must counter the 9/10 scoring trend.")
+
+    def test_team_goal_picks_expose_attack_defence_and_h2h_evidence(self):
+        home_rows, away_rows, h2h_rows = [], [], []
+        for index in range(10):
+            home_rows.append(fixture(
+                day=f"2026-11-{20-index:02d}", home="Barcelona", away=f"Rival H{index}",
+                gh=2, ga=1,
+            ))
+            away_rows.append(fixture(
+                day=f"2026-10-{20-index:02d}", home=f"Rival A{index}", away="Manchester City",
+                gh=2, ga=2,
+            ))
+        for index in range(6):
+            h2h_rows.append(fixture(
+                day=f"2025-0{index+1}-15", home="Barcelona", away="Manchester City",
+                gh=2, ga=1,
+            ))
+        picks = build_best_picks("Barcelona", "Manchester City", home_rows, away_rows, h2h_rows)
+        team_goal = next(
+            (item for item in picks if item["family"] == "goles_equipo_barcelona"),
+            None,
+        )
+        self.assertIsNotNone(team_goal)
+        names = [item["name"] for item in team_goal["components"]]
+        self.assertTrue(any(name.startswith("Ataque Barcelona") for name in names))
+        self.assertTrue(any(name.startswith("Defensa rival Manchester City") for name in names))
+        self.assertTrue(any(name.startswith("H2H Barcelona") for name in names))
+        self.assertTrue(team_goal["supporting_evidence"])
+        self.assertIn("H2H", team_goal["explanation"])
 
     def test_best_picks_does_not_treat_missing_corner_or_card_stats_as_zero(self):
         home_rows, away_rows = [], []
@@ -447,6 +495,27 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertEqual(open_matchday_season_code(date(2026, 12, 7)), "2627")
         self.assertEqual(open_matchday_season_code(date(2026, 5, 1)), "2526")
 
+    def test_indonesian_public_match_labels_extract_all_supported_stats(self):
+        match = fixture(
+            day="2026-04-23", home="PSM Makassar", away="Persik Kediri", gh=2, ga=1,
+        )
+        page = """
+        <html><body><h1>PSM Makassar vs Persik Kediri</h1>
+        <p>23 April 2026 · Full Time 2-1</p>
+        <p>Tembakan 13-8</p><p>Tembakan tepat sasaran 5-3</p>
+        <p>Sepakan penjuru 6-4</p><p>Kartu kuning 2-3</p><p>Kartu merah 0-0</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match, page, "https://www.playmakerstats.com/match/indonesia-psm-persik"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (13, 8))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (5, 3))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (6, 4))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (2, 3))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+
     def test_public_match_report_parser_extracts_all_five_categories(self):
         fixture_row = fixture(
             day="2024-07-30",
@@ -525,6 +594,30 @@ class Futbol24H2HParserTests(unittest.TestCase):
         self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
         self.assertEqual(rows[0]["competition"], "INT CF")
         self.assertTrue(any("futbol24.com" in url for url in rows[0]["source_urls"]))
+
+    def test_futbol24_h2h_parser_preserves_actual_home_away_order(self):
+        page = """
+        <html><body>
+          <h2>Head to head matches</h2>
+          <p>02.2025 18.02.2025 Indonesia Liga 1 Persik Kediri 1-0 PSM Makassar</p>
+          <h3>PSM Makassar results</h3>
+        </body></html>
+        """
+        rows = parse_futbol24_h2h_page(
+            "PSM Makassar", "Persik Kediri", page,
+            "https://www.futbol24.com/team-compare/Indonesia/PSM-Makassar/vs/Indonesia/Persik-Kediri",
+            "2023-12-08", "2026-12-08",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["home"], rows[0]["away"]), ("Persik Kediri", "PSM Makassar"))
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (1, 0))
+
+    def test_futbol24_country_resolves_indonesian_competition_prefix(self):
+        recent = [fixture(
+            day="2026-12-01", home="PSM Makassar", away="Persik Kediri",
+        )]
+        recent[0]["competition"] = "IDN 1 Liga 1"
+        self.assertEqual(infer_futbol24_country("PSM Makassar", recent), "Indonesia")
 
 
 class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):

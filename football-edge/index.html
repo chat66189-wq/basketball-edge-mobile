@@ -43,22 +43,60 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 .audit-match small{display:block;color:#9db39b;font-size:10px;margin-top:2px}.audit-match b{align-self:center;font-size:9px;letter-spacing:.06em}.audit-match .hit{color:#c7f58b}.audit-match .miss{color:#ffb3a9}.audit-match .nodata{color:#aab6c4}
 .matches{display:grid;gap:0}.match{display:grid;grid-template-columns:88px minmax(0,1fr) 76px;gap:10px;align-items:center;padding:12px 14px;border-bottom:1px solid #26374b;font-size:13px}.match:last-child{border-bottom:0}.match .date{font-size:11px;color:var(--muted)}.match .score{text-align:right;font-weight:950;font-variant-numeric:tabular-nums;font-size:15px}.match .details{font-size:10px;color:var(--muted);margin-top:3px;line-height:1.4}
 
+.hero{background:radial-gradient(circle at 88% 15%,rgba(182,243,107,.13),transparent 27%),radial-gradient(circle at 10% 105%,rgba(97,190,232,.14),transparent 34%),linear-gradient(115deg,#192d43,#0d1a2b 65%,#142b30);border-color:#3c5870}
+.hero:before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.022) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.022) 1px,transparent 1px);background-size:28px 28px;mask-image:linear-gradient(90deg,black,transparent 80%);pointer-events:none}
 .h2h-trend-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.h2h-trend-card{border:1px solid #344b62;border-radius:15px;background:linear-gradient(145deg,#142338,#0e1a2a);padding:15px;min-width:0}
+.h2h-trend-card{border:1px solid #344b62;border-radius:16px;background:linear-gradient(145deg,#172b40,#0c1929);padding:15px;min-width:0;box-shadow:0 12px 25px rgba(0,0,0,.15)}
 .h2h-trend-card h4{margin:0 0 10px;font-size:13px;color:#dce9f6}
 .h2h-trend-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:9px 0;border-top:1px solid #263b50}
 .h2h-trend-row:first-of-type{border-top:0}
 .h2h-trend-row .trend-label{font-size:12px;color:#d4e0ed}
 .h2h-trend-row .trend-value{text-align:right;font-size:14px;font-weight:900;font-variant-numeric:tabular-nums}
 .h2h-trend-row .trend-detail{display:block;font-size:10px;font-weight:500;color:var(--muted);margin-top:2px}
-.best-picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.pick-card{position:relative;border:1px solid #425b71;border-radius:16px;padding:16px;background:linear-gradient(145deg,#172a3f,#101c2c);min-width:0}
-.pick-card .pick-rank{font-size:10px;letter-spacing:.12em;color:var(--accent);font-weight:900}
-.pick-card h4{font-size:15px;margin:7px 0 10px}
-.pick-prob{font-size:25px;line-height:1;font-weight:950;color:var(--accent);font-variant-numeric:tabular-nums}
-.pick-card .pick-meta{font-size:11px;color:#b3c4d7;margin-top:8px}
-.pick-card .pick-note{font-size:10px;color:var(--muted);margin-top:8px;line-height:1.45}
-@media(max-width:720px){.h2h-trend-grid,.best-picks{grid-template-columns:1fr}}
+.h2h-source-status{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.source-pill{display:flex;gap:10px;align-items:center;border:1px solid #304962;border-radius:999px;background:rgba(12,24,39,.72);padding:7px 12px;font-size:10px;color:#b9c9d9}
+.source-pill b{color:var(--accent);font-variant-numeric:tabular-nums}
+.source-errors{margin-top:9px;color:#e5b6ac;font-size:11px}
+.mini-meter,.component-meter,.fit-meter{display:block;height:5px;border-radius:99px;background:#273a4d;overflow:hidden}
+.mini-meter{margin-top:6px;max-width:180px}
+.mini-meter i,.component-meter i,.fit-meter i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#79c7ee,#b6f36b)}
+.best-picks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:stretch}
+.pick-card{position:relative;border:1px solid #38516a;border-radius:19px;padding:17px;background:radial-gradient(circle at 100% 0,rgba(182,243,107,.09),transparent 36%),linear-gradient(145deg,#172a3f,#101c2c);box-shadow:0 12px 30px rgba(0,0,0,.2);min-width:0;overflow:hidden}
+.pick-card:before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:linear-gradient(var(--accent),#57a8d5)}
+.pick-card-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.pick-card .pick-rank{font-size:10px;letter-spacing:.13em;color:var(--accent);font-weight:950}
+.pick-quality{font-size:9px;color:#b5c7d7;border:1px solid #344b61;padding:4px 8px;border-radius:99px;background:rgba(8,17,29,.48)}
+.pick-card h4{font-size:16px;margin:12px 0;line-height:1.35}
+.pick-score-row{display:flex;align-items:center;gap:12px;margin:2px 0 11px}
+.pick-score-row>strong{font-size:32px;line-height:1;color:var(--accent);font-variant-numeric:tabular-nums}
+.pick-score-row>strong small{font-size:12px;color:#8da3b8;margin-left:2px}
+.pick-score-row span b,.pick-score-row span small{display:block}
+.pick-score-row span b{font-size:11px;color:#e3efdb}
+.pick-score-row span small{font-size:9px;color:var(--muted);margin-top:2px}
+.fit-meter{height:7px;background:#283e51}
+.fit-meter i{background:linear-gradient(90deg,#69bfe7,#b6f36b)}
+.pick-explanation{font-size:12px;line-height:1.55;color:#d6e2ed;margin:12px 0}
+.pick-details{border-top:1px solid #2e4358;margin-top:12px;padding-top:10px}
+.pick-details summary{cursor:pointer;font-size:11px;color:var(--accent2);font-weight:850;list-style:none}
+.pick-details summary::-webkit-details-marker{display:none}
+.pick-details summary:after{content:"＋";float:right;color:var(--accent)}
+.pick-details[open] summary:after{content:"−"}
+.component-list{display:grid;gap:9px;margin-top:12px}
+.pick-component{padding:9px 10px;border:1px solid #2b4055;border-radius:11px;background:rgba(8,17,29,.34)}
+.pick-component.support{border-color:rgba(182,243,107,.34)}
+.pick-component.counter{border-color:rgba(255,143,143,.42)}
+.component-head{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:#d5e1ed}
+.component-head b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.component-meter{margin:7px 0 5px}
+.pick-component.counter .component-meter i{background:linear-gradient(90deg,#f08a88,#e4b86c)}
+.pick-component small{font-size:9px;color:var(--muted)}
+.evidence-block{margin-top:12px;padding:10px 11px;border-radius:11px;background:rgba(182,243,107,.06);border:1px solid rgba(182,243,107,.17)}
+.evidence-block b{font-size:10px;color:#c5ef9b}
+.evidence-block ul{padding-left:16px;margin:6px 0 0;color:#c7d7e5;font-size:10px;line-height:1.55}
+.evidence-block.contra{background:rgba(255,143,143,.06);border-color:rgba(255,143,143,.2)}
+.evidence-block.contra b{color:#ffaaa4}
+.pick-card .pick-note{font-size:10px;color:var(--muted);margin-top:10px;line-height:1.45}
+@media(max-width:720px){.h2h-trend-grid,.best-picks{grid-template-columns:1fr}.source-pill{font-size:9px;padding:6px 9px}}
 .sourcebox{font-size:12px;color:var(--muted);line-height:1.8}.sourcebox a{color:var(--accent2)}.hidden{display:none!important}footer{margin-top:30px;padding-top:17px;border-top:1px solid var(--line);font-size:11px;color:#788ba2}
 @media(max-width:720px){.wrap{padding:15px 12px 46px}header{margin-bottom:17px}.hero{padding:23px 20px;border-radius:19px}.hero:after{right:-145px}.formgrid{grid-template-columns:1fr 1fr}.formgrid button{grid-column:1/-1;width:100%}.grid2{grid-template-columns:1fr}.shared{grid-template-columns:1fr}.panel{padding:15px}.sectionhead{margin-top:25px}.sectionhead h3{font-size:17px}.status{font-size:9px;padding:6px 8px}.logo{width:42px;height:42px}.teamcard{padding:15px}.match{grid-template-columns:68px minmax(0,1fr) 52px;padding:10px}.audit-match{grid-template-columns:minmax(0,1fr) auto}}
 @media(max-width:390px){.brand h1{font-size:14px}.brand p{font-size:11px}.status{max-width:112px;text-align:center;line-height:1.25}.formgrid{grid-template-columns:1fr}.streaks{gap:6px}.streak{padding:9px}.streak b{font-size:18px}.match{grid-template-columns:60px minmax(0,1fr) 48px;gap:7px}}
@@ -67,12 +105,12 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 </style></head>
 <body><div class="wrap">
 <header><div class="brand"><div class="logo">FE</div><div><h1>FÚTBOL EDGE</h1><p>Analizador estadístico de partidos</p></div></div><div class="status">CONTROL DE DATOS</div></header>
-<section class="hero"><div class="eyebrow">INFORME COMPARATIVO</div><h2>Dos equipos. Sus datos. Los patrones que comparten.</h2><p>Ingresá los dos equipos. El informe contrasta sus últimos diez partidos encontrados, revisa cada tendencia con sus marcadores y compara los enfrentamientos directos de los últimos tres años.</p></section>
+<section class="hero"><div class="eyebrow">INFORME COMPARATIVO</div><h2>Dos equipos. Ataque, defensa y antecedentes, cruzados.</h2><p>Ingresá los dos equipos. El informe contrasta sus últimos diez partidos encontrados, revisa cada tendencia con sus marcadores y compara los enfrentamientos directos de los últimos tres años.</p></section>
 <section class="panel"><form id="searchForm"><div class="formgrid">
 <div class="field"><label for="home">EQUIPO 1 · LOCAL</label><input id="home" name="home" placeholder="Ej. River Plate" autocomplete="off" required minlength="2"></div>
 <div class="field"><label for="away">EQUIPO 2 · VISITANTE</label><input id="away" name="away" placeholder="Ej. Boca Juniors" autocomplete="off" required minlength="2"></div>
 <button id="analyzeBtn" type="submit">ANALIZAR PARTIDO</button></div>
-<p class="smallnote">No hace falta completar líneas ni cargar partidos manualmente. El sistema evalúa automáticamente goles, córners, tarjetas, tiros y tiros a puerta. Cada estadística usa solo los partidos en los que la fuente publicó ese dato.</p></form>
+<p class="smallnote">No hace falta cargar partidos ni cuotas. El análisis contrasta los patrones ofensivos con la defensa rival y los cara a cara. Lo que ninguna fuente permita verificar permanece como N/D.</p></form>
 <div id="loading" class="loading">Consultando resultados, estadísticas y enfrentamientos históricos…<div class="bar"><span></span></div></div></section>
 <section id="error" class="panel"></section>
 <div id="report" class="hidden">
@@ -81,14 +119,14 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 <div class="sectionhead"><div><h3>Coincidencias entre los dos equipos</h3><p>El sistema evalúa automáticamente los mercados y muestra las tendencias que se repiten en ambos equipos. Cada resultado indica aciertos y partidos con dato disponible.</p></div></div><div id="shared" class="shared"></div>
 <div class="sectionhead"><div><h3>Últimos 10 partidos · tiros, tiros a puerta, córners y tarjetas</h3><p>Comparación de promedios del equipo, del rival y totales, más frecuencias por línea. Cada promedio indica cuántos partidos tienen dato publicado; lo que falta se muestra como N/D, nunca como cero.</p></div></div>
 <div class="tablewrap"><table><thead><tr><th>Indicador</th><th id="team1Head">Equipo 1</th><th id="team2Head">Equipo 2</th></tr></thead><tbody id="teamMetrics"></tbody></table></div>
-<div class="sectionhead"><div><h3>Cara a cara · últimos tres años</h3><p>Se analizan exclusivamente los enfrentamientos directos disputados dentro de los tres años anteriores a la fecha de consulta. Se incluyen resultados, goles, ambos marcan, porterías a cero, primer gol, primer tiempo, tarjetas, córners, tiros y tiros a puerta. Cada porcentaje muestra su muestra disponible; los datos no publicados no se cuentan como fallos.</p><p id="h2hMeta">—</p></div></div>
+<div class="sectionhead"><div><h3>Cara a cara · últimos tres años</h3><p>Se consultan TotalCorner y Futbol24 en paralelo y se combinan los partidos verificados de los últimos tres años. Se comparan resultados, goles, primer gol, primer tiempo, tarjetas, córners, tiros y tiros a puerta. N/D significa que las fuentes no permitieron verificar ese dato para el encuentro.</p><p id="h2hMeta">—</p></div></div>
 <div class="sectionhead"><div><h3>Rachas y tendencias de cara a cara</h3><p>Frecuencias reales y racha consecutiva desde el enfrentamiento más reciente. La racha se interrumpe ante un fallo o un dato no publicado.</p></div></div><div id="h2hTrends" class="h2h-trend-grid"></div>
 <div id="h2hMetrics" class="tablewrap"></div>
 <div class="sectionhead"><div><h3>Partidos directos encontrados</h3><p>Se muestran todos los enfrentamientos recuperados dentro del período.</p></div></div><div id="h2hMatches" class="panel matches" style="padding:0"></div>
 <div class="sectionhead"><div><h3>Últimos partidos de cada equipo</h3><p>Marcador, rival y métricas publicadas para cada encuentro.</p></div></div>
 <div class="grid2"><div><h4 id="homeMatchesTitle"></h4><div id="homeMatches" class="panel matches" style="padding:0"></div></div><div><h4 id="awayMatchesTitle"></h4><div id="awayMatches" class="panel matches" style="padding:0"></div></div></div>
 <div class="sectionhead"><div><h3>Fuentes y cobertura</h3><p>Auditoría de dónde salen los datos utilizados en este informe.</p></div></div><div id="sources" class="panel sourcebox"></div>
-<div class="sectionhead"><div><h3>Los 5 mejores picks estadísticos</h3><p>Hasta cinco mercados habituales ordenados de mayor a menor estimación conservadora. No se completan cinco lugares a la fuerza: cada selección requiere muestra suficiente y un nivel mínimo de evidencia.</p></div></div><div id="bestPicks" class="best-picks"></div>
+<div class="sectionhead"><div><h3>Los 5 mejores picks estadísticos</h3><p>Hasta cinco mercados ordenados por un índice de ajuste que contrasta lo que produce cada equipo con lo que concede el rival y comprueba los enfrentamientos directos. Cada selección muestra evidencia a favor y en contra; no es una probabilidad.</p></div></div><div id="bestPicks" class="best-picks"></div>
 </div>
 <footer>Football Edge · Herramienta estadística descriptiva. Las frecuencias históricas no garantizan resultados futuros. Datos de terceros sujetos a su cobertura, actualización y condiciones de uso.</footer>
 </div>
@@ -177,9 +215,18 @@ function renderShared(d){const items=sharedPatterns(d.home_last10,d.away_last10)
 function matchInfo(m){const p=[];if(m.total_goals!==null&&m.total_goals!==undefined){p.push(m.total_goals+" goles totales");p.push(m.total_goals>0?"Más de 0,5 goles: CUMPLE":"Más de 0,5 goles: NO CUMPLE");}if(m.team_shots!==null&&m.team_shots!==undefined)p.push(m.team_shots+" tiros equipo");if(m.opponent_shots!==null&&m.opponent_shots!==undefined)p.push(m.opponent_shots+" tiros rival");if(m.total_shots!==null&&m.total_shots!==undefined)p.push(m.total_shots+" tiros totales");if(m.team_sot!==null&&m.team_sot!==undefined)p.push(m.team_sot+" tiros a puerta equipo");if(m.opponent_sot!==null&&m.opponent_sot!==undefined)p.push(m.opponent_sot+" tiros a puerta rival");if(m.total_sot!==null&&m.total_sot!==undefined)p.push(m.total_sot+" tiros a puerta totales");if(m.team_corners!==null&&m.team_corners!==undefined)p.push(m.team_corners+" córners equipo");if(m.opponent_corners!==null&&m.opponent_corners!==undefined)p.push(m.opponent_corners+" córners rival");if(m.total_corners!==null&&m.total_corners!==undefined)p.push(m.total_corners+" córners totales");if(m.team_yellow!==null&&m.team_yellow!==undefined)p.push(m.team_yellow+" amarillas equipo");if(m.opponent_yellow!==null&&m.opponent_yellow!==undefined)p.push(m.opponent_yellow+" amarillas rival");if(m.total_yellow!==null&&m.total_yellow!==undefined)p.push(m.total_yellow+" amarillas totales");if(m.team_red!==null&&m.team_red!==undefined)p.push(m.team_red+" rojas equipo");if(m.opponent_red!==null&&m.opponent_red!==undefined)p.push(m.opponent_red+" rojas rival");if(m.total_red!==null&&m.total_red!==undefined)p.push(m.total_red+" rojas totales");return p.join(" · ")||"Estadísticas no publicadas";}
 function renderMatchList(el,list){if(!list.length){el.innerHTML='<div class="empty">No se recuperaron partidos en las fuentes consultadas.</div>';return;}el.innerHTML=list.map(m=>{const nivel=m.verification_level==="two-source-consensus"?"CONSENSO · 2+ sitios":(m.source_checks||[]).length+" comprobaciones de página";const links=(m.source_urls||[]).map(u=>'<a href="'+esc(u)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");return '<div class="match"><div class="date">'+dateText(m.date)+'</div><div><div>'+esc(m.home)+' — '+esc(m.away)+'</div><div class="details">'+(m.team_side==="home"?"Local":"Visitante")+' · '+esc(m.competition||"")+' · '+esc(matchInfo(m))+' · '+esc(nivel)+' · '+esc((m.sources||[]).join(", ")||"no identificada")+(links?" · "+links:"")+'</div></div><div class="score">'+m.home_goals+'-'+m.away_goals+'</div></div>';}).join("");}
 function renderH2HTrends(d){
+  const status=d.h2h_source_status||{};
+  const pill=(label,entry)=>'<div class="source-pill"><span>'+esc(label)+'</span><b>'+esc(entry?.matches??0)+' partidos</b></div>';
+  const sourceSummary='<div class="h2h-source-status">'+pill("TotalCorner",status.totalcorner)+pill("Futbol24",status.futbol24)+
+    '<div class="source-pill"><span>H2H combinados</span><b>'+esc(status.final_h2h_matches??d.h2h?.length??0)+' partidos</b></div></div>';
   const metrics=d.h2h_trends?.metrics||[];
   if(!d.h2h?.length||!metrics.length){
-    $("h2hTrends").innerHTML='<div class="empty">No hay suficientes enfrentamientos directos en el período de tres años para calcular rachas.</div>';
+    const errors=[...(status.totalcorner?.errors||[]),...(status.futbol24?.errors||[])];
+    $("h2hTrends").innerHTML=sourceSummary+
+      '<div class="empty"><b>No se encontraron enfrentamientos directos verificables en estos tres años.</b>'+
+      '<p>Esto no significa que nunca hayan jugado. Significa que las fuentes consultadas no permitieron recuperar y validar esos resultados.</p>'+
+      (errors.length?'<details class="source-errors"><summary>Diagnóstico de las fuentes</summary>'+errors.slice(0,8).map(e=>'<p>'+esc(e)+'</p>').join('')+'</details>':'')+
+      '</div>';
     return;
   }
   const grouped=new Map();
@@ -187,15 +234,17 @@ function renderH2HTrends(d){
     if(!grouped.has(item.group))grouped.set(item.group,[]);
     grouped.get(item.group).push(item);
   }
-  $("h2hTrends").innerHTML=[...grouped.entries()].map(([group,items])=>
+  $("h2hTrends").innerHTML=sourceSummary+[...grouped.entries()].map(([group,items])=>
     '<article class="h2h-trend-card"><h4>'+esc(group)+'</h4>'+
     items.map(item=>{
       const ratio=item.available?item.hits+'/'+item.available:'N/D';
       const percentage=item.percentage===null||item.percentage===undefined?'N/D':item.percentage+'%';
       const streak=item.current_streak===null||item.current_streak===undefined?'N/D':item.current_streak+' partidos';
+      const width=Math.max(0,Math.min(100,Number(item.percentage||0)));
       return '<div class="h2h-trend-row"><span class="trend-label">'+esc(item.label)+
         '<span class="trend-detail">Aciertos: '+ratio+' ('+percentage+') · racha actual: '+streak+
-        ' · dato disponible en '+item.available+'/'+item.total+'</span></span>'+
+        ' · cobertura '+item.available+'/'+item.total+'</span>'+
+        '<span class="mini-meter"><i style="width:'+width+'%"></i></span></span>'+
         '<b class="trend-value">'+ratio+'</b></div>';
     }).join('')+'</article>'
   ).join('');
@@ -203,19 +252,65 @@ function renderH2HTrends(d){
 function renderBestPicks(d){
   const picks=Array.isArray(d.best_picks)?d.best_picks:[];
   if(!picks.length){
-    $("bestPicks").innerHTML='<div class="empty">No se encontró ningún mercado que supere los mínimos de muestra y frecuencia. No se fuerza una selección. Completá los datos disponibles o probá otro partido.</div>';
+    $("bestPicks").innerHTML='<div class="empty"><b>No hay picks suficientemente respaldados para recomendar.</b>'+
+      '<p>No se fuerza una selección. Una buena racha ofensiva puede ser contrarrestada por una defensa rival sólida, por el H2H o por una muestra insuficiente.</p></div>';
     return;
   }
-  $("bestPicks").innerHTML=picks.map(pick=>
-    '<article class="pick-card"><div class="pick-rank">PICK '+esc(pick.rank)+'</div>'+
-    '<h4>'+esc(pick.market)+'</h4><div class="pick-prob">'+esc(pick.probability_percent)+'% <span class="trend-detail">estimación conservadora</span></div>'+
-    '<div class="pick-meta">Frecuencia observada: '+esc(pick.hits)+'/'+esc(pick.sample_size)+' ('+esc(pick.observed_percent)+'%)</div>'+
-    '<div class="pick-meta">Muestra: '+esc(pick.recent_matches_used)+' partidos recientes únicos · '+esc(pick.h2h_matches_used)+' H2H de los últimos tres años</div>'+
-    '<div class="pick-note">'+esc(pick.method)+'; no representa una probabilidad calibrada ni garantiza el resultado.</div>'+
-    '<div class="pick-note">'+esc(pick.availability_note)+' La app no consulta cuotas.</div></article>'
-  ).join('');
+  $("bestPicks").innerHTML=picks.map(pick=>{
+    const score=Math.max(0,Math.min(100,Number(pick.fit_index_percent||0)));
+    const components=(pick.components||[]).map(item=>{
+      const value=Math.max(0,Math.min(100,Number(item.adjusted_percent||0)));
+      const tone=value>=60?'support':value<45?'counter':'neutral';
+      return '<div class="pick-component '+tone+'"><div class="component-head"><span>'+esc(item.name)+'</span>'+
+        '<b>'+esc(item.hits)+'/'+esc(item.sample_size)+'</b></div>'+
+        '<div class="component-meter"><i style="width:'+value+'%"></i></div>'+
+        '<small>'+esc(item.observed_percent)+'% observado · '+esc(item.scope)+'</small></div>';
+    }).join('');
+    const support=(pick.supporting_evidence||[]).map(item=>'<li>'+esc(item)+'</li>').join('');
+    const against=(pick.counter_evidence||[]).map(item=>'<li>'+esc(item)+'</li>').join('');
+    return '<article class="pick-card"><div class="pick-card-top"><span class="pick-rank">PICK '+esc(pick.rank)+'</span>'+
+      '<span class="pick-quality">Evidencia '+esc(pick.evidence_quality||"parcial")+'</span></div>'+
+      '<h4>'+esc(pick.market)+'</h4><div class="pick-score-row"><strong>'+score+'<small>/100</small></strong>'+
+      '<span><b>'+esc(pick.fit_label||"Índice mixto")+'</b><small>Índice de ajuste estadístico</small></span></div>'+
+      '<div class="fit-meter"><i style="width:'+score+'%"></i></div>'+
+      '<p class="pick-explanation">'+esc(pick.explanation||"")+'</p>'+
+      '<details class="pick-details"><summary>Ver comparación de ataque, defensa y H2H</summary>'+
+      '<div class="component-list">'+components+'</div>'+
+      (support?'<div class="evidence-block"><b>A favor</b><ul>'+support+'</ul></div>':'')+
+      (against?'<div class="evidence-block contra"><b>En contra</b><ul>'+against+'</ul></div>':'')+
+      '</details><div class="pick-note">'+esc(pick.method)+' No es una probabilidad calibrada ni una garantía.</div>'+
+      '<div class="pick-note">'+esc(pick.availability_note)+'</div></article>';
+  }).join('');
 }
-function renderH2H(d){renderH2HTrends(d);const coverage=d.stats_coverage?.h2h_home||{};const coverageNames={shots:"tiros",shots_on_target:"tiros a puerta",corners:"córners",yellow_cards:"amarillas",red_cards:"rojas"};const coverageText=Object.entries(coverageNames).map(([key,label])=>label+" "+(coverage[key]?.available??0)+"/"+(coverage[key]?.total??d.h2h.length)).join(" · ");$("h2hMeta").textContent=d.h2h.length+" enfrentamientos encontrados · "+dateText(d.h2h_period.from)+" al "+dateText(d.h2h_period.to)+(coverageText?" · datos disponibles: "+coverageText:"");if(!d.h2h.length){$("h2hMetrics").innerHTML='<div class="empty">No se recuperaron enfrentamientos directos dentro de los últimos tres años.</div>';$("h2hMatches").innerHTML='<div class="empty">No hay partidos directos para listar.</div>';return;}const aa=cells(d.h2h_home),bb=cells(d.h2h_away);const rows=aa.map((x,i)=>"<tr><td>"+esc(x.label)+"</td><td class='count'>"+x.html+"</td><td class='count'>"+(bb[i]?.html||"—")+"</td></tr>").join("");$("h2hMetrics").innerHTML="<table><thead><tr><th>Indicador H2H</th><th>"+esc(d.home_name)+"</th><th>"+esc(d.away_name)+"</th></tr></thead><tbody>"+rows+"</tbody></table>";const value=v=>v===null||v===undefined?"N/D":fmt(v);$("h2hMatches").innerHTML=d.h2h.map((m,i)=>{const first=d.h2h_home[i]||{},second=d.h2h_away[i]||{};const lines=[["Tiros",first.team_shots,second.team_shots],["Tiros a puerta",first.team_sot,second.team_sot],["Córners",first.team_corners,second.team_corners],["Amarillas",first.team_yellow,second.team_yellow],["Rojas",first.team_red,second.team_red]];const stats=lines.map(x=>x[0]+": "+value(x[1])+"–"+value(x[2])).join(" · ");const links=(m.source_urls||[]).map(u=>'<a href="'+esc(u)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");return '<div class="match"><div class="date">'+dateText(m.date)+'</div><div><div>'+esc(m.home)+' — '+esc(m.away)+'</div><div class="details">'+esc(m.competition||"")+' · '+esc((m.sources||[]).join(", "))+'</div><div class="details">'+stats+'</div>'+(links?'<div class="details">'+links+'</div>':'')+'</div><div class="score">'+m.home_goals+'-'+m.away_goals+'</div></div>';}).join("");}
+function renderH2H(d){
+  renderH2HTrends(d);
+  const coverage=d.stats_coverage?.h2h_home||{};
+  const names={shots:"tiros",shots_on_target:"tiros a puerta",corners:"córners",yellow_cards:"amarillas",red_cards:"rojas"};
+  const coverageText=Object.entries(names).map(([key,label])=>label+" "+(coverage[key]?.available??0)+"/"+(coverage[key]?.total??d.h2h.length)).join(" · ");
+  $("h2hMeta").textContent=d.h2h.length+" enfrentamientos verificados · "+dateText(d.h2h_period.from)+" a "+dateText(d.h2h_period.to)+
+    (coverageText?" · cobertura de estadísticas: "+coverageText:"")+". N/D significa dato no verificable en las fuentes consultadas.";
+  if(!d.h2h.length){
+    $("h2hMetrics").innerHTML='<div class="empty">No hay partidos directos verificados para listar en este período.</div>';
+    $("h2hMatches").innerHTML='<div class="empty">Revisá el diagnóstico de las dos fuentes H2H arriba.</div>';
+    return;
+  }
+  const aa=cells(d.h2h_home),bb=cells(d.h2h_away);
+  const rows=aa.map((item,index)=>"<tr><td>"+esc(item.label)+"</td><td class='count'>"+item.html+"</td><td class='count'>"+(bb[index]?.html||"—")+"</td></tr>").join("");
+  $("h2hMetrics").innerHTML="<table><thead><tr><th>Indicador H2H</th><th>"+esc(d.home_name)+"</th><th>"+esc(d.away_name)+"</th></tr></thead><tbody>"+rows+"</tbody></table>";
+  const value=v=>v===null||v===undefined?"N/D":fmt(v);
+  $("h2hMatches").innerHTML=d.h2h.map((match,index)=>{
+    const first=d.h2h_home[index]||{},second=d.h2h_away[index]||{};
+    const values=[["Tiros",first.team_shots,second.team_shots],["Tiros a puerta",first.team_sot,second.team_sot],
+      ["Córners",first.team_corners,second.team_corners],["Amarillas",first.team_yellow,second.team_yellow],
+      ["Rojas",first.team_red,second.team_red]];
+    const stats=values.map(value=>value[0]+": "+value(value[1])+"–"+value(value[2])).join(" · ");
+    const links=(match.source_urls||[]).map(url=>'<a href="'+esc(url)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");
+    return '<div class="match"><div class="date">'+dateText(match.date)+'</div><div><div>'+esc(match.home)+' — '+esc(match.away)+'</div>'+
+      '<div class="details">'+esc(match.competition||"")+' · '+esc((match.sources||[]).join(", "))+'</div>'+
+      '<div class="details">'+stats+'</div>'+(links?'<div class="details">'+links+'</div>':'')+
+      '</div><div class="score">'+match.home_goals+'-'+match.away_goals+'</div></div>';
+  }).join('');
+}
 function renderSources(d){const t=d.data_totals,src=(d.sources||[]).map(s=>'<span class="tag">'+esc(s)+'</span>').join(""),errs=(d.source_errors||[]).map(s=>'<div>Advertencia de fuente: '+esc(s)+'</div>').join(""),conflicts=d.history_status?.excluded_score_conflicts||0;$("sources").innerHTML="<div><b>Fuentes consultadas</b><br>"+(src||"Sin fuentes confirmadas")+"</div><p>Control de calidad: "+conflicts+" marcadores contradictorios excluidos. No se incluyen partidos futuros ni selecciones automáticas por similitud de nombres.</p><p>Registros cargados: Statz "+fmt(t.statz_rows||0)+" · Football Charts "+fmt(t.football_charts_rows)+" · football-data.co.uk "+fmt(t.football_data_rows)+" · open-matchday "+fmt(t.open_matchday_rows||0)+" · H2H TotalCorner "+fmt(t.totalcorner_h2h_rows||0)+" · H2H Futbol24 "+fmt(t.futbol24_h2h_rows||0)+" · informes públicos de partidos "+fmt(t.public_match_stats_rows||0)+" · partidos fusionados "+fmt(t.merged_rows)+".</p><p>"+esc(d.coverage_note||"")+"</p><p>Última consulta: "+esc(new Date(d.updated_at).toLocaleString("es-AR"))+"</p>"+errs+'<p>Sin APIs deportivas ni claves: consulta páginas HTML y CSV públicos. Los últimos diez resultados salen de la ficha actual de cada equipo; las estadísticas se añaden solo al coincidir equipos, fecha y marcador con CSV de temporada o informes de partido. El cara a cara se limita a los últimos tres años y usa las mismas comprobaciones. Los datos que no se publican o se contradicen quedan como N/D, con cobertura visible; no se inventan.</p><p>Fuente adicional: <a href="https://statz.ai" target="_blank" rel="noreferrer">Statz</a>.</p><p>Fuentes públicas: <a href="https://statz.ai" target="_blank" rel="noreferrer">Statz</a> · <a href="https://www.football-charts.com/dataset" target="_blank" rel="noreferrer">Football Charts</a> · <a href="https://www.football-data.co.uk/" target="_blank" rel="noreferrer">football-data.co.uk</a> · <a href="https://github.com/oladeeayo/open-matchday" target="_blank" rel="noreferrer">open-matchday</a> · informes públicos de partido verificados.</p>';}
 function showReport(d){reportData=d;$("report").classList.remove("hidden");$("reportMeta").textContent="Últimos diez partidos recientes: "+d.home_name+" "+d.home_last10.length+"/10 · "+d.away_name+" "+d.away_last10.length+"/10 · "+(d.history_status?.excluded_score_conflicts||0)+" partidos excluidos por marcadores contradictorios · consulta "+new Date(d.updated_at).toLocaleString("es-AR");renderCards(d);renderShared(d);metricTable(d.home_last10,d.away_last10);renderH2H(d);renderSources(d);renderBestPicks(d);$("homeMatchesTitle").textContent=d.home_name;$("awayMatchesTitle").textContent=d.away_name;renderMatchList($("homeMatches"),d.home_last10);renderMatchList($("awayMatches"),d.away_last10);$("report").scrollIntoView({behavior:"smooth",block:"start"});}
 $("searchForm").addEventListener("submit",async e=>{e.preventDefault();const home=$("home").value.trim(),away=$("away").value.trim();$("error").style.display="none";$("report").classList.add("hidden");$("loading").classList.add("on");$("analyzeBtn").disabled=true;try{const data=await requestAnalysis(home,away);$("loading").classList.remove("on");if(!data.ok){let sug="";if(data.home_suggestions?.length)sug+="<p>Opciones para "+esc(home)+": "+data.home_suggestions.map(esc).join(", ")+"</p>";if(data.away_suggestions?.length)sug+="<p>Opciones para "+esc(away)+": "+data.away_suggestions.map(esc).join(", ")+"</p>";const src=(data.source_errors||[]).map(x=>"<li>"+esc(x)+"</li>").join("");const counts=data.current_matches_found?"<p>Partidos actuales verificados: "+esc(home)+" "+data.current_matches_found.home+"/10 · "+esc(away)+" "+data.current_matches_found.away+"/10.</p>":"";$("error").innerHTML="<b>"+esc(data.error||"No se pudo completar el análisis.")+"</b>"+counts+sug+(src?"<p>Problemas al consultar fuentes:</p><ul>"+src+"</ul>":"")+"<p>No se sustituyeron partidos recientes por registros antiguos. El informe no se muestra hasta poder verificar los encuentros actuales.</p>";$("error").style.display="block";return;}showReport(data);}catch(err){$("loading").classList.remove("on");$("error").innerHTML="<b>No se pudo conectar con el servicio de análisis.</b><p>"+esc(err.message||"Error de conexión")+"</p><p>El servicio gratuito puede tardar en reactivarse después de períodos sin uso. Volvé a pulsar Analizar.</p>";$("error").style.display="block";}finally{$("analyzeBtn").disabled=false;}});

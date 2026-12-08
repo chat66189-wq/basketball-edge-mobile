@@ -51,7 +51,7 @@ jobs:
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
         if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.9.1"
+          EXPECTED_VERSION: "1.10.0"
         run: |
           python - <<'PY'
           import json
@@ -121,14 +121,28 @@ jobs:
           h2h_trends = result.get("h2h_trends") or {}
           if h2h_trends.get("match_count") != len(h2h) or not h2h_trends.get("metrics"):
               raise SystemExit("The full H2H trend analysis is missing or inconsistent with the three-year match list.")
+          h2h_status = result.get("h2h_source_status") or {}
+          if h2h_status.get("final_h2h_matches") != len(h2h):
+              raise SystemExit("The H2H provider diagnostics do not match the verified H2H list.")
           picks = result.get("best_picks")
           if not isinstance(picks, list) or len(picks) > 5:
               raise SystemExit("The ranked best-picks list must contain no more than five entries.")
           if [pick.get("rank") for pick in picks] != list(range(1, len(picks) + 1)):
               raise SystemExit("Best picks are not consecutively ranked.")
-          probabilities = [int(pick.get("probability_percent", -1)) for pick in picks]
-          if probabilities != sorted(probabilities, reverse=True):
-              raise SystemExit("Best picks are not ordered from highest to lowest estimate.")
+          fit_scores = [int(pick.get("fit_index_percent", -1)) for pick in picks]
+          if fit_scores != sorted(fit_scores, reverse=True):
+              raise SystemExit("Best picks are not ordered from highest to lowest fit index.")
+          for pick in picks:
+              if not pick.get("components") or not pick.get("explanation"):
+                  raise SystemExit("Each pick must explain its supporting and counter evidence.")
+              names = [item.get("name", "") for item in pick["components"]]
+              if pick.get("family", "").startswith("goles_equipo_"):
+                  if not any(name.startswith("Ataque ") for name in names):
+                      raise SystemExit("Team-goal pick is missing attack evidence.")
+                  if not any(name.startswith("Defensa rival ") for name in names):
+                      raise SystemExit("Team-goal pick is missing opponent defensive evidence.")
+              if "supporting_evidence" not in pick or "counter_evidence" not in pick:
+                  raise SystemExit("Pick must expose both supporting and counter evidence.")
           if len({pick.get("family") for pick in picks}) != len(picks):
               raise SystemExit("Best picks contain duplicate market families.")
 

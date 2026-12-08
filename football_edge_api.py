@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.10.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -799,199 +799,324 @@ def build_best_picks(
     h2h_rows: list[dict[str, Any]],
     max_picks: int = 5,
 ) -> list[dict[str, Any]]:
-    """Rank up to five common book markets; thin samples and weak rates are omitted."""
+    """Rank markets by cross-evidence: team output vs opponent resistance + H2H.
+
+    fit_index_percent is an interpretable evidence score, not a calibrated
+    probability. Unpublished statistics are excluded from each sample.
+    """
     if len(home_last or []) < 5 or len(away_last or []) < 5:
         return []
 
-    source_by_key: dict[tuple[str, str, str], str] = {}
-    for source, group in (("h2h", h2h_rows or []), ("recent", home_last or []), ("recent", away_last or [])):
-        for row in group:
-            if row.get("data_conflict", False):
-                continue
-            key = match_key(row)
-            if not all(key):
-                continue
-            if key not in source_by_key or source == "h2h":
-                source_by_key[key] = source
-
-    merged_rows = merge_matches([h2h_rows or [], home_last or [], away_last or []])
-    merged_rows = [row for row in merged_rows if not row.get("data_conflict", False)]
+    home_views = [team_view(row, home_name) for row in home_last if not row.get("data_conflict", False)]
+    away_views = [team_view(row, away_name) for row in away_last if not row.get("data_conflict", False)]
+    h2h_home = [team_view(row, home_name) for row in h2h_rows or [] if not row.get("data_conflict", False)]
+    h2h_away = [team_view(row, away_name) for row in h2h_rows or [] if not row.get("data_conflict", False)]
     candidates: list[dict[str, Any]] = []
 
-    def add_observations(family: str, market: str, observations: dict[tuple[str, str, str], tuple[bool, str]]):
-        values = list(observations.values())
-        total = len(values)
-        if total < 8:
-            return
-        hits = sum(1 for value, _source in values if value)
-        observed = hits / total * 100
-        conservative = _wilson_lower_percent(hits, total)
-        if conservative is None or conservative < 50 or observed < 60:
-            return
-        candidates.append({
-            "family": family, "market": market,
-            "probability_percent": round(conservative),
-            "observed_percent": round(observed, 1),
-            "hits": hits, "sample_size": total,
-            "recent_matches_used": sum(1 for _value, source in values if source == "recent"),
-            "h2h_matches_used": sum(1 for _value, source in values if source == "h2h"),
-            "method": "Límite inferior Wilson al 80% sobre frecuencias observadas",
-            "availability_note": "Mercado habitual; confirmar línea y disponibilidad en tu casa de apuestas.",
-        })
-
-    def match_observations(getter):
-        observations = {}
-        for row in merged_rows:
+    def component(name, rows, getter, predicate, weight, scope, minimum=5):
+        observations = []
+        for row in rows or []:
             value = getter(row)
             if value is not None:
-                key = match_key(row)
-                observations[key] = (bool(value), source_by_key.get(key, "recent"))
-        return observations
-
-    for threshold in (0.5, 1.5, 2.5, 3.5):
-        add_observations(
-            "goles", f"Más de {str(threshold).replace('.', ',')} goles totales",
-            match_observations(lambda row, line=threshold: row["home_goals"] + row["away_goals"] > line),
+                observations.append((str(row.get("date") or ""), bool(predicate(value))))
+        observations.sort(key=lambda item: item[0], reverse=True)
+        if len(observations) < minimum:
+            return None
+        time_weights = [0.94 ** index for index in range(len(observations))]
+        total_weight = sum(time_weights)
+        weighted_hits = sum(
+            time_weights[index] for index, (_day, success) in enumerate(observations) if success
         )
-    add_observations(
-        "goles", "Menos de 4,5 goles totales",
-        match_observations(lambda row: row["home_goals"] + row["away_goals"] < 5),
-    )
-    add_observations(
-        "ambos", "Ambos equipos marcan: Sí",
-        match_observations(lambda row: row["home_goals"] > 0 and row["away_goals"] > 0),
-    )
-    add_observations(
-        "ambos", "Ambos equipos marcan: No",
-        match_observations(lambda row: row["home_goals"] == 0 or row["away_goals"] == 0),
-    )
+        hits = sum(1 for _day, success in observations if success)
+        sample_size = len(observations)
+        adjusted = (weighted_hits + 2.0) / (total_weight + 4.0) * 100
+        return {
+            "name": name,
+            "hits": hits,
+            "sample_size": sample_size,
+            "observed_percent": round(hits / sample_size * 100, 1),
+            "adjusted_percent": round(adjusted, 1),
+            "weight": weight,
+            "reliability": round(min(1.0, sample_size / 8.0), 3),
+            "scope": scope,
+        }
 
-    def team_goal_observations(team_name, own_rows, threshold):
-        # Keep the denominator tied to this team's matches plus direct H2H only.
-        # Goals conceded by the opponent against third clubs are not this team's goals.
-        observations = {}
-        for row in h2h_rows or []:
-            observations[match_key(row)] = (
-                team_view(row, team_name)["team_goals"] > threshold, "h2h"
+    def selected_venue(rows, venue):
+        venue_rows = [row for row in rows if row.get("team_side") == venue]
+        if len(venue_rows) >= 5:
+            return venue_rows, "solo partidos como " + ("local" if venue == "home" else "visitante")
+        return rows, "últimos partidos disponibles (todas las sedes)"
+
+    home_attack_rows, home_attack_scope = selected_venue(home_views, "home")
+    away_attack_rows, away_attack_scope = selected_venue(away_views, "away")
+    away_defence_rows, away_defence_scope = selected_venue(away_views, "away")
+    home_defence_rows, home_defence_scope = selected_venue(home_views, "home")
+
+    def make_candidate(family, market, components, required, reason, hard_counter=None):
+        included = [item for item in components if item is not None]
+        by_name = {item["name"]: item for item in included}
+        if any(name not in by_name for name in required):
+            return
+        if hard_counter:
+            opposing_signal = by_name.get(hard_counter[0])
+            if opposing_signal and opposing_signal["adjusted_percent"] < hard_counter[1]:
+                return
+        weights = [item["weight"] * item["reliability"] for item in included]
+        weight_total = sum(weights)
+        if weight_total <= 0:
+            return
+        fit_index = sum(
+            item["adjusted_percent"] * weights[index]
+            for index, item in enumerate(included)
+        ) / weight_total
+        if fit_index < 60:
+            return
+        supporting = [
+            item for item in included if item["adjusted_percent"] >= 60
+        ]
+        counter = [
+            item for item in included if item["adjusted_percent"] < 45
+        ]
+        if not supporting:
+            return
+        avg_n = sum(item["sample_size"] for item in included) / len(included)
+        quality = "Alta" if len(included) >= 3 and avg_n >= 8 else "Media"
+        support_text = [
+            f'{item["name"]}: {item["hits"]}/{item["sample_size"]} ({item["observed_percent"]}%)'
+            for item in supporting
+        ]
+        counter_text = [
+            f'{item["name"]}: {item["hits"]}/{item["sample_size"]} ({item["observed_percent"]}%)'
+            for item in counter
+        ]
+        explanation = [reason]
+        if support_text:
+            explanation.append("A favor: " + "; ".join(support_text) + ".")
+        if counter_text:
+            explanation.append("En contra: " + "; ".join(counter_text) + ".")
+        if any(item["name"].startswith("Defensa rival ") for item in counter):
+            explanation.append(
+                "La defensa rival contradice la tendencia ofensiva y penaliza el índice."
             )
-        for row in own_rows or []:
-            key = match_key(row)
-            if key not in observations:
-                observations[key] = (
-                    team_view(row, team_name)["team_goals"] > threshold, "recent"
-                )
-        return observations
+        if not any(item["name"].startswith("H2H") for item in included):
+            explanation.append("No se recuperó una muestra H2H verificable suficiente para este mercado.")
+        recent_sizes = [
+            item["sample_size"] for item in included if not item["name"].startswith("H2H")
+        ]
+        h2h_sizes = [
+            item["sample_size"] for item in included if item["name"].startswith("H2H")
+        ]
+        candidates.append({
+            "family": family,
+            "market": market,
+            "fit_index_percent": round(fit_index),
+            "fit_label": "Muy consistente" if fit_index >= 75 else "Favorable" if fit_index >= 68 else "Mixto",
+            "evidence_quality": quality,
+            "sample_size": min(recent_sizes, default=0),
+            "components": included,
+            "supporting_evidence": support_text,
+            "counter_evidence": counter_text,
+            "explanation": " ".join(explanation),
+            "recent_matches_used": sum(recent_sizes),
+            "h2h_matches_used": max(h2h_sizes, default=0),
+            "method": "Índice de ajuste ponderado: rendimiento propio, resistencia del rival y H2H; los partidos más recientes pesan más.",
+            "availability_note": "Mercado habitual; verifica que la línea exacta esté disponible en tu casa de apuestas.",
+        })
 
-    for threshold in (0.5, 1.5):
-        add_observations(
-            f"goles_{norm(home_name)}",
-            f"{home_name} marca más de {str(threshold).replace('.', ',')} goles",
-            team_goal_observations(home_name, home_last, threshold),
-        )
-        add_observations(
-            f"goles_{norm(away_name)}",
-            f"{away_name} marca más de {str(threshold).replace('.', ',')} goles",
-            team_goal_observations(away_name, away_last, threshold),
-        )
-
-    def double_chance_observations(team_name, own_rows):
-        # Form-rate proxy based only on this team's own fixtures plus H2H.
-        observations = {}
-        for row in h2h_rows or []:
-            key = match_key(row)
-            result = team_view(row, team_name)["result"]
-            observations[key] = (result != "D", "h2h")
-        for row in own_rows or []:
-            key = match_key(row)
-            if key not in observations:
-                observations[key] = (team_view(row, team_name)["result"] != "D", "recent")
-        return observations
-
-    add_observations(
-        "doble_chance", f"1X · {home_name} o empate",
-        double_chance_observations(home_name, home_last),
-    )
-    add_observations(
-        "doble_chance", f"X2 · {away_name} o empate",
-        double_chance_observations(away_name, away_last),
-    )
-
-    def team_first_observations(team_name, own_rows):
-        observations = {}
-        for row in h2h_rows or []:
-            if (
-                not row.get("first_goal_known")
-                or row.get("first_goal_side") not in {"home", "away"}
-                or row.get("home_goals", 0) + row.get("away_goals", 0) == 0
-            ):
-                continue
-            observations[match_key(row)] = (
-                bool(team_view(row, team_name)["team_first_to_score"]), "h2h"
+    # Team goals: the attack rate alone is insufficient. The rival must also
+    # concede the same number of goals often enough to support that line.
+    for team_name, opponent_name, own_rows, opponent_rows, own_h2h, own_venue, opp_venue in (
+        (home_name, away_name, home_views, away_views, h2h_home, "home", "away"),
+        (away_name, home_name, away_views, home_views, h2h_away, "away", "home"),
+    ):
+        own_selected, own_scope = selected_venue(own_rows, own_venue)
+        opp_selected, opp_scope = selected_venue(opponent_rows, opp_venue)
+        for line_name, predicate in (
+            ("más de 0,5", lambda value: value >= 1),
+            ("más de 1,5", lambda value: value >= 2),
+            ("más de 2,5", lambda value: value >= 3),
+            ("menos de 2,5", lambda value: value <= 2),
+            ("menos de 3,5", lambda value: value <= 3),
+        ):
+            attack_name = f"Ataque {team_name}"
+            defence_name = f"Defensa rival {opponent_name} (goles concedidos)"
+            components = [
+                component(attack_name, own_selected,
+                    lambda row: row.get("team_goals"), predicate, 0.45, own_scope),
+                component(defence_name, opp_selected,
+                    lambda row: row.get("opponent_goals"), predicate, 0.40, opp_scope),
+                component(f"H2H {team_name}", own_h2h,
+                    lambda row: row.get("team_goals"), predicate, 0.15,
+                    "enfrentamientos directos de los últimos tres años"),
+            ]
+            make_candidate(
+                f"goles_equipo_{norm(team_name)}",
+                f"{team_name} {line_name} goles",
+                components,
+                (attack_name, defence_name),
+                f"Se contrasta la frecuencia con la que {team_name} alcanza esta línea con la frecuencia con la que {opponent_name} concede esos goles; se prioriza la sede comparable cuando hay cinco partidos.",
+                (defence_name, 35.0) if line_name.startswith("más de") else None,
             )
-        for row in own_rows or []:
-            # A 0-0 or unknown first-goal event is not a miss for "marks first".
-            if (
-                not row.get("first_goal_known")
-                or row.get("first_goal_side") not in {"home", "away"}
-                or row.get("home_goals", 0) + row.get("away_goals", 0) == 0
-            ):
-                continue
-            observations.setdefault(
-                match_key(row),
-                (bool(team_view(row, team_name)["team_first_to_score"]), "recent"),
-            )
-        return observations
 
-    add_observations(
-        "primer_gol", f"{home_name} marca primero",
-        team_first_observations(home_name, home_last),
-    )
-    add_observations(
-        "primer_gol", f"{away_name} marca primero",
-        team_first_observations(away_name, away_last),
-    )
-
-    stat_markets = [
-        ("córners", "Más de 7,5 córners totales", "corners", lambda value: value > 7.5),
-        ("córners", "Más de 8,5 córners totales", "corners", lambda value: value > 8.5),
-        ("córners", "Más de 9,5 córners totales", "corners", lambda value: value > 9.5),
-        ("tarjetas", "Más de 2,5 amarillas totales", "yellow", lambda value: value > 2.5),
-        ("tarjetas", "Más de 3,5 amarillas totales", "yellow", lambda value: value > 3.5),
-        ("tarjetas", "Más de 4,5 amarillas totales", "yellow", lambda value: value > 4.5),
-        ("tarjetas", "Sin tarjeta roja", "red", lambda value: value == 0),
-        ("tiros", "Más de 17,5 tiros totales", "shots", lambda value: value > 17.5),
-        ("tiros", "Más de 19,5 tiros totales", "shots", lambda value: value > 19.5),
-        ("tiros a puerta", "Más de 5,5 tiros a puerta totales", "sot", lambda value: value > 5.5),
-        ("tiros a puerta", "Más de 7,5 tiros a puerta totales", "sot", lambda value: value > 7.5),
+    # Both teams to score: compare each side's attack with the opponent's concessions.
+    btts_yes = [
+        component("Ataque local marca", home_views, lambda row: row.get("team_goals"), lambda value: value >= 1, .20, "últimos partidos del local"),
+        component("Defensa visitante concede", away_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value >= 1, .20, away_defence_scope),
+        component("Ataque visitante marca", away_views, lambda row: row.get("team_goals"), lambda value: value >= 1, .20, "últimos partidos del visitante"),
+        component("Defensa local concede", home_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value >= 1, .20, home_defence_scope),
+        component("H2H ambos marcan", h2h_rows, lambda row: row.get("home_goals", 0) > 0 and row.get("away_goals", 0) > 0, bool, .20, "H2H de los últimos tres años"),
     ]
-    for family, market, stat, predicate in stat_markets:
-        def getter(row, stat_name=stat):
-            first, second = row.get(f"{stat_name}_home"), row.get(f"{stat_name}_away")
-            return first + second if first is not None and second is not None else None
-        add_observations(
-            family, market,
-            match_observations(lambda row, get=getter, test=predicate: (
-                test(value) if (value := get(row)) is not None else None
-            )),
+    make_candidate(
+        "ambos", "Ambos equipos marcan: Sí", btts_yes,
+        ("Ataque local marca", "Defensa visitante concede", "Ataque visitante marca", "Defensa local concede"),
+        "Se contrastan los dos ataques con las concesiones de ambas defensas y se revisa el H2H.",
+    )
+    btts_no = [
+        component("Ataque local no marca", home_views, lambda row: row.get("team_goals"), lambda value: value == 0, .20, "últimos partidos del local"),
+        component("Defensa visitante deja portería a cero", away_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value == 0, .20, away_defence_scope),
+        component("Ataque visitante no marca", away_views, lambda row: row.get("team_goals"), lambda value: value == 0, .20, "últimos partidos del visitante"),
+        component("Defensa local deja portería a cero", home_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value == 0, .20, home_defence_scope),
+        component("H2H ambos no marcan", h2h_rows, lambda row: row.get("home_goals", 0) == 0 or row.get("away_goals", 0) == 0, bool, .20, "H2H de los últimos tres años"),
+    ]
+    make_candidate(
+        "ambos", "Ambos equipos marcan: No", btts_no,
+        ("Ataque local no marca", "Defensa visitante deja portería a cero", "Ataque visitante no marca", "Defensa local deja portería a cero"),
+        "Se comprueba si ambos equipos fallan al marcar y si las defensas suelen mantener la portería a cero.",
+    )
+
+    # Match goals: both teams' total-goal profiles are compared with H2H totals.
+    for market, predicate in (
+        ("Más de 0,5 goles", lambda value: value >= 1),
+        ("Más de 1,5 goles", lambda value: value >= 2),
+        ("Más de 2,5 goles", lambda value: value >= 3),
+        ("Más de 3,5 goles", lambda value: value >= 4),
+        ("Menos de 3,5 goles", lambda value: value <= 3),
+        ("Menos de 4,5 goles", lambda value: value <= 4),
+    ):
+        home_name_key = "Partidos del local · goles totales"
+        away_name_key = "Partidos del visitante · goles totales"
+        components = [
+            component(home_name_key, home_views, lambda row: row.get("total_goals"), predicate, .40, "últimos partidos del local"),
+            component(away_name_key, away_views, lambda row: row.get("total_goals"), predicate, .40, "últimos partidos del visitante"),
+            component("H2H · goles totales", h2h_rows,
+                lambda row: row.get("home_goals", 0) + row.get("away_goals", 0), predicate, .20,
+                "H2H de los últimos tres años"),
+        ]
+        make_candidate(
+            "goles_totales", market, components, (home_name_key, away_name_key),
+            "La línea se contrasta con los totales de ambos equipos y los enfrentamientos directos.",
         )
+
+    # Double chance: the selected team should avoid defeats while the opponent
+    # has a meaningful recent loss rate.
+    for team_name, opponent_name, own_rows, opponent_rows, own_h2h, market in (
+        (home_name, away_name, home_views, away_views, h2h_home, f"1X · {home_name} o empate"),
+        (away_name, home_name, away_views, home_views, h2h_away, f"X2 · {away_name} o empate"),
+    ):
+        own_key, opp_key = f"{team_name} evita perder", f"{opponent_name} pierde"
+        components = [
+            component(own_key, own_rows, lambda row: row.get("result"), lambda value: value in {"V", "E"}, .45, "últimos partidos del equipo"),
+            component(opp_key, opponent_rows, lambda row: row.get("result"), lambda value: value == "D", .40, "últimos partidos del rival"),
+            component(f"H2H {team_name} no pierde", own_h2h, lambda row: row.get("result"), lambda value: value in {"V", "E"}, .15, "H2H de los últimos tres años"),
+        ]
+        make_candidate(
+            f"doble_chance_{norm(team_name)}", market, components, (own_key, opp_key),
+            "Se compara la capacidad del equipo para evitar derrotas con la frecuencia con la que el rival pierde; el H2H sirve como contraste.",
+        )
+
+    # First-goal markets: unknown first-scorer events and 0-0 are not losses.
+    for team_name, opponent_name, own_rows, opponent_rows, own_h2h in (
+        (home_name, away_name, home_views, away_views, h2h_home),
+        (away_name, home_name, away_views, home_views, h2h_away),
+    ):
+        own_known = [row for row in own_rows if row.get("team_first_to_score") is not None]
+        opp_known = [row for row in opponent_rows if row.get("team_first_to_concede") is not None]
+        h2h_known = [row for row in own_h2h if row.get("team_first_to_score") is not None]
+        own_key, opp_key = f"{team_name} marca primero", f"{opponent_name} concede primero"
+        components = [
+            component(own_key, own_known, lambda row: row.get("team_first_to_score"), bool, .45, "partidos con primer gol conocido"),
+            component(opp_key, opp_known, lambda row: row.get("team_first_to_concede"), bool, .40, "partidos con primer gol conocido del rival"),
+            component(f"H2H {team_name} marca primero", h2h_known, lambda row: row.get("team_first_to_score"), bool, .15, "H2H de los últimos tres años"),
+        ]
+        make_candidate(
+            f"primer_gol_{norm(team_name)}", f"{team_name} marca primero",
+            components, (own_key, opp_key),
+            "Solo se usan partidos con primer gol identificable; los 0-0 y los eventos sin registro se excluyen.",
+        )
+
+    # Aggregate markets for cards, corners, shots and shots on target.
+    stat_markets = (
+        ("córners", "Córners", "total_corners", (6.5, 7.5, 8.5, 9.5, 10.5)),
+        ("tarjetas", "Amarillas", "total_yellow", (1.5, 2.5, 3.5, 4.5, 5.5)),
+        ("tiros", "Tiros", "total_shots", (15.5, 17.5, 19.5, 21.5, 23.5)),
+        ("tiros a puerta", "Tiros a puerta", "total_sot", (3.5, 5.5, 7.5, 9.5)),
+    )
+    stat_raw_fields = {
+        "total_corners": ("corners_home", "corners_away"),
+        "total_yellow": ("yellow_home", "yellow_away"),
+        "total_shots": ("shots_home", "shots_away"),
+        "total_sot": ("sot_home", "sot_away"),
+    }
+    def raw_total(row, field):
+        home_field, away_field = stat_raw_fields[field]
+        first, second = row.get(home_field), row.get(away_field)
+        return first + second if first is not None and second is not None else None
+
+    for family, label, field, thresholds in stat_markets:
+        for threshold in thresholds:
+            local_key = f"{label} en partidos del local"
+            visitor_key = f"{label} en partidos del visitante"
+            components = [
+                component(local_key, home_views, lambda row, key=field: row.get(key), lambda value, line=threshold: value > line, .40, "últimos partidos del local"),
+                component(visitor_key, away_views, lambda row, key=field: row.get(key), lambda value, line=threshold: value > line, .40, "últimos partidos del visitante"),
+                component(f"H2H · {label}", h2h_rows, lambda row, key=field: raw_total(row, key), lambda value, line=threshold: value > line, .20, "H2H de los últimos tres años"),
+            ]
+            make_candidate(
+                family, f"Más de {str(threshold).replace('.', ',')} {label.lower()} totales",
+                components, (local_key, visitor_key),
+                f"Se comparan los registros publicados de ambos equipos y se añade el H2H cuando la fuente dispone de la estadística completa.",
+            )
+
+    red_components = [
+        component("Sin roja en partidos del local", home_views, lambda row: row.get("total_red"), lambda value: value == 0, .40, "últimos partidos del local"),
+        component("Sin roja en partidos del visitante", away_views, lambda row: row.get("total_red"), lambda value: value == 0, .40, "últimos partidos del visitante"),
+        component("H2H sin rojas", h2h_rows, lambda row: raw_total(row, "total_red") if "total_red" in stat_raw_fields else (
+            row.get("red_home") + row.get("red_away")
+            if row.get("red_home") is not None and row.get("red_away") is not None else None
+        ), lambda value: value == 0, .20, "H2H de los últimos tres años"),
+    ]
+    make_candidate(
+        "tarjetas", "No habrá tarjeta roja", red_components,
+        ("Sin roja en partidos del local", "Sin roja en partidos del visitante"),
+        "La ausencia de rojas se calcula únicamente con partidos que sí publican el registro de tarjetas.",
+    )
 
     best_by_family = {}
     for candidate in candidates:
         current = best_by_family.get(candidate["family"])
-        key = (candidate["probability_percent"], candidate["observed_percent"], candidate["sample_size"])
+        key = (
+            candidate["fit_index_percent"],
+            candidate["evidence_quality"] == "Alta",
+            candidate["recent_matches_used"] + candidate["h2h_matches_used"],
+        )
         current_key = (
-            current["probability_percent"], current["observed_percent"], current["sample_size"]
+            current["fit_index_percent"], current["evidence_quality"] == "Alta",
+            current["recent_matches_used"] + current["h2h_matches_used"],
         ) if current else None
         if current is None or key > current_key:
             best_by_family[candidate["family"]] = candidate
     ranked = sorted(
         best_by_family.values(),
-        key=lambda item: (-item["probability_percent"], -item["observed_percent"], -item["sample_size"], item["market"]),
+        key=lambda item: (
+            -item["fit_index_percent"],
+            0 if item["evidence_quality"] == "Alta" else 1,
+            -(item["recent_matches_used"] + item["h2h_matches_used"]),
+            item["market"],
+        ),
     )[:max(0, min(5, int(max_picks)))]
     for index, pick in enumerate(ranked, start=1):
         pick["rank"] = index
     return ranked
-
 
 def make_match(
     *,
@@ -1959,19 +2084,22 @@ def parse_public_match_stats_page(
         "shots": extract_labelled_stat_pair(plain, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
+            r"tembakan(?!\s+tepat)", r"total\s+attempts?",
         )),
         "sot": extract_labelled_stat_pair(plain, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
+            r"tembakan\s+tepat\s+sasaran",
         )),
         "corners": extract_labelled_stat_pair(plain, (
             r"corners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina",
+            r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
         "yellow": extract_labelled_stat_pair(plain, (
-            r"yellow\s+cards?", r"tarjetas\s+amarillas?", r"amarillas?",
+            r"yellow\s+cards?", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
         )),
         "red": extract_labelled_stat_pair(plain, (
-            r"red\s+cards?", r"tarjetas\s+rojas?", r"rojas?",
+            r"red\s+cards?", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
         )),
     }
     if not any(value is not None for value in pairs.values()):
@@ -2006,10 +2134,9 @@ def parse_public_match_stats_page(
 
 
 MATCH_STATS_DOMAINS = {
-    "sportinglife.com",
-    "espn.com",
-    "skysports.com",
-    "tribuna.com",
+    "sportinglife.com", "espn.com", "skysports.com", "tribuna.com",
+    "playmakerstats.com", "soccerzz.com", "orcascore.com",
+    "totalcorner.com", "iddaakolik.com", "nb-bet.com",
 }
 
 
@@ -2169,6 +2296,12 @@ async def find_public_match_stats(
     query_templates = (
         f'site:sportinglife.com/football/live {names} {d.year} statistics',
         f'site:tribuna.com {names} {d.year} shots corners cards',
+        f'site:playmakerstats.com/match {names} {d.year} shots corners',
+        f'site:soccerzz.com/live {names} {d.year} shots on target corners',
+        f'site:orcascore.com/en/match {names} {d.isoformat()} statistics',
+        f'site:totalcorner.com/stats {names} {d.isoformat()}',
+        f'site:iddaakolik.com {names} {d.isoformat()} stats',
+        f'site:nb-bet.com {names} {d.isoformat()} shots corners cards',
         f'{names} "{date_labels[0]}" "shots on target" corners cards',
     )
     search_urls = []
@@ -2228,7 +2361,7 @@ async def find_public_match_stats(
         0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
         1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
     ))
-    candidates = candidates[:10]
+    candidates = candidates[:18]
 
     async def fetch_candidate(item):
         try:
@@ -2288,38 +2421,25 @@ async def enrich_public_match_stats(
 
 
 FUTBOL24_COUNTRY_PREFIXES = {
-    "eng": "England",
-    "esp": "Spain",
-    "ita": "Italy",
-    "ger": "Germany",
-    "fra": "France",
-    "ned": "Netherlands",
-    "bel": "Belgium",
-    "por": "Portugal",
-    "sco": "Scotland",
-    "tur": "Türkiye",
-    "gre": "Greece",
-    "aut": "Austria",
-    "sui": "Switzerland",
-    "den": "Denmark",
-    "swe": "Sweden",
-    "nor": "Norway",
-    "pol": "Poland",
-    "cze": "Czech Republic",
-    "cro": "Croatia",
-    "ser": "Serbia",
-    "ukr": "Ukraine",
-    "rou": "Romania",
-    "hun": "Hungary",
-    "usa": "USA",
-    "mex": "Mexico",
-    "bra": "Brazil",
-    "arg": "Argentina",
-    "chi": "Chile",
-    "col": "Colombia",
-    "jpn": "Japan",
-    "kor": "South Korea",
-    "aus": "Australia",
+    "eng": "England", "esp": "Spain", "ita": "Italy", "ger": "Germany",
+    "fra": "France", "ned": "Netherlands", "bel": "Belgium", "por": "Portugal",
+    "sco": "Scotland", "tur": "Türkiye", "gre": "Greece", "aut": "Austria",
+    "sui": "Switzerland", "den": "Denmark", "swe": "Sweden", "nor": "Norway",
+    "pol": "Poland", "cze": "Czech Republic", "cro": "Croatia", "ser": "Serbia",
+    "ukr": "Ukraine", "rou": "Romania", "hun": "Hungary", "usa": "USA",
+    "mex": "Mexico", "bra": "Brazil", "arg": "Argentina", "chi": "Chile",
+    "col": "Colombia", "jpn": "Japan", "kor": "South Korea", "aus": "Australia",
+    "idn": "Indonesia", "ina": "Indonesia", "indonesia": "Indonesia",
+    "mys": "Malaysia", "mas": "Malaysia", "tha": "Thailand", "vnm": "Vietnam",
+    "vie": "Vietnam", "sgp": "Singapore", "sin": "Singapore",
+    "phl": "Philippines", "philippines": "Philippines", "ind": "India",
+    "chn": "China", "hkg": "Hong Kong", "qat": "Qatar", "sau": "Saudi Arabia",
+    "uae": "United Arab Emirates", "irn": "Iran", "irq": "Iraq",
+    "isl": "Iceland", "irl": "Ireland", "wal": "Wales", "nir": "Northern Ireland",
+    "fin": "Finland", "isr": "Israel", "egy": "Egypt", "rsa": "South Africa",
+    "nga": "Nigeria", "mar": "Morocco", "tun": "Tunisia", "par": "Paraguay",
+    "uru": "Uruguay", "ecu": "Ecuador", "per": "Peru", "bol": "Bolivia",
+    "crc": "Costa Rica", "jam": "Jamaica", "can": "Canada",
 }
 
 
@@ -2336,11 +2456,17 @@ def infer_futbol24_country(team: str, rows: list[dict[str, Any]]) -> str | None:
         )):
             continue
         raw = str(row.get("competition") or "").strip()
-        prefix = norm(raw).split(" ", 1)[0]
-        country = FUTBOL24_COUNTRY_PREFIXES.get(prefix)
+        normalized_competition = norm(raw).replace("/", " ").replace("_", " ")
+        tokens = normalized_competition.split()
+        country = None
+        # Recognize current-season registry labels such as IDN_1_liga-1.
+        for token in tokens[:3]:
+            country = FUTBOL24_COUNTRY_PREFIXES.get(token)
+            if country:
+                break
         if not country:
-            for candidate in set(FUTBOL24_COUNTRY_PREFIXES.values()):
-                if norm(candidate) in competition:
+            for code, candidate in FUTBOL24_COUNTRY_PREFIXES.items():
+                if len(code) > 3 and norm(candidate) in normalized_competition:
                     country = candidate
                     break
         if country:
@@ -2430,29 +2556,29 @@ def parse_futbol24_h2h_page(
         if not home_found or not away_found:
             continue
         if home_found.start() < away_found.start():
+            actual_home, actual_away = home_team, away_team
             score_text = record[home_found.end():away_found.start()]
-            score_home, score_away = parse_numeric_pair(score_text) or (None, None)
         else:
+            actual_home, actual_away = away_team, home_team
             score_text = record[away_found.end():home_found.start()]
-            away_goals, home_goals = parse_numeric_pair(score_text) or (None, None)
-            score_home, score_away = home_goals, away_goals
-
+        # The public page always prints actual home first, then actual away.
+        # Preserve that orientation even when the user entered the teams reversed.
+        score_home, score_away = parse_numeric_pair(score_text) or (None, None)
         if score_home is None or score_away is None:
             continue
 
         prefix = record[:min(home_found.start(), away_found.start())]
         competition = re.sub(r"\s+", " ", prefix).strip(" -|·") or "Enfrentamiento directo"
-        # Strip month headings if the page repeated one immediately before the date.
         competition = re.sub(r"^\d{2}\.\d{4}\s*", "", competition)
 
-        key = (match_date, canonical_team_key(home_team), canonical_team_key(away_team), score_home, score_away)
+        key = (match_date, canonical_team_key(actual_home), canonical_team_key(actual_away))
         if key in seen:
             continue
         seen.add(key)
         result = make_match(
             date_value=match_date,
-            home=home_team,
-            away=away_team,
+            home=actual_home,
+            away=actual_away,
             gh=score_home,
             ga=score_away,
             competition=competition,
@@ -4007,32 +4133,32 @@ async def analyze(body: AnalyzeRequest):
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
     try:
-        totalcorner_h2h_rows, totalcorner_h2h_errors = await load_totalcorner_h2h(
+        totalcorner_result, futbol24_result = await asyncio.gather(
+        load_totalcorner_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
-        )
-    except Exception as exc:
+        ),
+        load_futbol24_h2h(
+            home_name, away_name, statz_home_rows + statz_away_rows + open_matchday_rows,
+            cutoff_for_h2h.isoformat(), today.isoformat()
+        ),
+        return_exceptions=True,
+    )
+    if isinstance(totalcorner_result, Exception):
         totalcorner_h2h_rows, totalcorner_h2h_errors = [], [
-            f"TotalCorner H2H: {type(exc).__name__}"
+            f"TotalCorner H2H: {type(totalcorner_result).__name__}"
         ]
-
-    # TotalCorner can block some cloud-hosted addresses. Futbol24 publishes
-    # the same H2H list in a simple public comparison page, so use it as fallback.
-    futbol24_h2h_rows = []
-    futbol24_h2h_errors = []
-    if not totalcorner_h2h_rows:
-        try:
-            futbol24_h2h_rows, futbol24_h2h_errors = await load_futbol24_h2h(
-                home_name, away_name, statz_home_rows + statz_away_rows + open_matchday_rows,
-                cutoff_for_h2h.isoformat(), today.isoformat()
-            )
-        except Exception as exc:
-            futbol24_h2h_rows, futbol24_h2h_errors = [], [
-                f"Futbol24 H2H: {type(exc).__name__}"
-            ]
+    else:
+        totalcorner_h2h_rows, totalcorner_h2h_errors = totalcorner_result
+    if isinstance(futbol24_result, Exception):
+        futbol24_h2h_rows, futbol24_h2h_errors = [], [
+            f"Futbol24 H2H: {type(futbol24_result).__name__}"
+        ]
+    else:
+        futbol24_h2h_rows, futbol24_h2h_errors = futbol24_result
     source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors)
 
-    # Prefer the table source with actual fixtures; keep both in metadata for auditing.
-    public_h2h_rows = totalcorner_h2h_rows or futbol24_h2h_rows
+    # Query and merge both sources instead of stopping at the first non-empty provider.
+    public_h2h_rows = merge_matches([totalcorner_h2h_rows, futbol24_h2h_rows])
 
     # Align a public H2H result to an already-known date if another result feed
     # reports the same fixture one day earlier/later because of time zones.
@@ -4123,6 +4249,14 @@ async def analyze(body: AnalyzeRequest):
         "home_last10": [team_view(r, home_name) for r in home_last],
         "away_last10": [team_view(r, away_name) for r in away_last],
         "h2h": h2h,
+        "h2h_source_status": {
+            "from": cutoff,
+            "to": today.isoformat(),
+            "totalcorner": {"matches": len(totalcorner_h2h_rows), "errors": totalcorner_h2h_errors},
+            "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
+            "merged_verified_matches": len(public_h2h_rows),
+            "final_h2h_matches": len(h2h),
+        },
         "h2h_trends": build_h2h_summary(home_name, away_name, h2h),
         "best_picks": build_best_picks(home_name, away_name, home_last, away_last, h2h),
         "pick_method": (
