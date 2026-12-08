@@ -2,7 +2,7 @@ name: Fútbol Edge validation
 
 on:
   push:
-    branches: [football-edge-v1]
+    branches: [football-edge-v1, feature/football-stats-h2h]
   workflow_dispatch:
 
 jobs:
@@ -49,8 +49,9 @@ jobs:
           node --check /tmp/football-edge-inline.js
 
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
+        if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.7.2"
+          EXPECTED_VERSION: "1.8.0"
         run: |
           python - <<'PY'
           import json
@@ -110,10 +111,44 @@ jobs:
 
           if result.get("ok") is not True:
               raise SystemExit("Analysis endpoint did not return a complete report: " + json.dumps(result, ensure_ascii=False)[:3000])
-          home_count = len(result.get("home_last10") or [])
-          away_count = len(result.get("away_last10") or [])
-          if home_count != 10 or away_count != 10:
-              raise SystemExit(f"Expected 10 verified matches per team; got Barcelona {home_count}/10 and Manchester City {away_count}/10.")
+          home = result.get("home_last10") or []
+          away = result.get("away_last10") or []
+          h2h = result.get("h2h") or []
+          if len(home) != 10 or len(away) != 10:
+              raise SystemExit(f"Expected 10 verified matches per team; got Barcelona {len(home)}/10 and Manchester City {len(away)}/10.")
+          if not h2h:
+              raise SystemExit("No verified head-to-head matches in the rolling three-year window.")
 
-          print(f"Backend {expected}: healthy; CORS GET and preflight: OK; full analysis: Barcelona {home_count}/10, Manchester City {away_count}/10.")
+          categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
+          coverage = result.get("stats_coverage") or {}
+          missing = []
+          for section in ("home_last10", "away_last10", "h2h_home", "h2h_away"):
+              values = coverage.get(section) or {}
+              for category in categories:
+                  available = int((values.get(category) or {}).get("available") or 0)
+                  if available < 1:
+                      missing.append(f"{section}.{category}")
+          if missing:
+              raise SystemExit(
+                  "Missing public stats coverage: " + ", ".join(missing)
+                  + "; coverage=" + json.dumps(coverage, ensure_ascii=False)
+              )
+
+          from datetime import date
+          current = date.today()
+          try:
+              cutoff = current.replace(year=current.year - 3)
+          except ValueError:
+              cutoff = current.replace(year=current.year - 3, day=28)
+          for match in h2h:
+              match_day = date.fromisoformat(match["date"])
+              if not cutoff <= match_day <= current:
+                  raise SystemExit("H2H fixture outside the last three years: " + match["date"])
+
+          print(
+              f"Backend {expected}: CORS GET/preflight OK; "
+              f"recent matches Barcelona {len(home)}/10, Manchester City {len(away)}/10; "
+              f"H2H in three years {len(h2h)}; stats coverage verified."
+          )
+          print(json.dumps(coverage, ensure_ascii=False, indent=2))
           PY
