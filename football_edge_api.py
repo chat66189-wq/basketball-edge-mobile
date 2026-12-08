@@ -1853,21 +1853,21 @@ def parse_futbol24_h2h_page(
 ) -> list[dict[str, Any]]:
     """Extract completed H2H result rows from Futbol24's non-tabular text layout."""
     plain = public_match_page_text(page or "")
-    start_match = re.search(r"head\\s+to\\s+head\\s+matches", plain, re.IGNORECASE)
+    start_match = re.search(r"head\s+to\s+head\s+matches", plain, re.IGNORECASE)
     if not start_match:
         return []
     section = plain[start_match.end():]
 
     stop_positions = []
     for team in (home_team, away_team):
-        pattern = flexible_team_pattern(team) + r"\\s+results\\b"
+        pattern = flexible_team_pattern(team) + r"\s+results\b"
         found = re.search(pattern, section, re.IGNORECASE)
         if found:
             stop_positions.append(found.start())
     if stop_positions:
         section = section[:min(stop_positions)]
 
-    date_matches = list(re.finditer(r"(?<!\\d)(\\d{2}\\.\\d{2}\\.\\d{4})(?!\\d)", section))
+    date_matches = list(re.finditer(r"(?<!\d)(\d{2}\.\d{2}\.\d{4})(?!\d)", section))
     home_pattern = re.compile(flexible_team_pattern(home_team), re.IGNORECASE)
     away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
     output = []
@@ -1896,9 +1896,9 @@ def parse_futbol24_h2h_page(
             continue
 
         prefix = record[:min(home_found.start(), away_found.start())]
-        competition = re.sub(r"\\s+", " ", prefix).strip(" -|·") or "Enfrentamiento directo"
+        competition = re.sub(r"\s+", " ", prefix).strip(" -|·") or "Enfrentamiento directo"
         # Strip month headings if the page repeated one immediately before the date.
-        competition = re.sub(r"^\\d{2}\\.\\d{4}\\s*", "", competition)
+        competition = re.sub(r"^\d{2}\.\d{4}\s*", "", competition)
 
         key = (match_date, canonical_team_key(home_team), canonical_team_key(away_team), score_home, score_away)
         if key in seen:
