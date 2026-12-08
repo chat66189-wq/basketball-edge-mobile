@@ -51,7 +51,7 @@ jobs:
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
         if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.8.4"
+          EXPECTED_VERSION: "1.8.5"
         run: |
           python - <<'PY'
           import json

@@ -19,6 +19,8 @@ from football_edge_api import (
     load_open_matchday_current_season,
     load_open_matchday_all_current_season,
     load_crosschecked_public_history,
+    parse_fbref_profile,
+    parse_soccerbase_profile,
     PUBLIC_TEAM_PAGES,
     load_totalcorner_h2h,
     merge_matches,
@@ -407,18 +409,60 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ), "The targeted all-competition fallback retained unrelated matches.")
         self.assertEqual(details["scope"], "requested teams only")
 
+    def test_fbref_parser_orients_home_away_from_venue_and_goal_fields(self):
+        page = """
+        <table><thead><tr><th>Date</th><th>Comp</th><th>Venue</th><th>GF</th><th>GA</th><th>Opponent</th></tr></thead>
+        <tbody>
+        <tr><td>2026-12-05</td><td>Bundesliga</td><td>Home</td><td>1</td><td>3</td><td>Mainz 05</td></tr>
+        <tr><td>2026-11-29</td><td>Bundesliga</td><td>Away</td><td>2</td><td>2</td><td>Freiburg</td></tr>
+        </tbody></table>
+        """
+        rows = parse_fbref_profile(
+            "RB Leipzig", page,
+            "https://fbref.com/en/squads/acbb6a5b/2026-2027/matchlogs/all_comps/schedule/RB-Leipzig-Scores-and-Fixtures-All-Competitions",
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0]["home"], rows[0]["away"], rows[0]["home_goals"], rows[0]["away_goals"]),
+                         ("RB Leipzig", "Mainz 05", 1, 3))
+        self.assertEqual((rows[1]["home"], rows[1]["away"], rows[1]["home_goals"], rows[1]["away_goals"]),
+                         ("Freiburg", "RB Leipzig", 2, 2))
+        self.assertTrue(all(row["source_urls"] for row in rows))
+
+    def test_soccerbase_parser_handles_compact_weekday_dates_and_completed_scores(self):
+        page = """
+        <table><thead><tr><th>Competition</th><th>Date</th><th>Home</th><th>Away</th><th>Results</th></tr></thead>
+        <tbody>
+        <tr><td>Premier League</td><td>Sa 05Dec 2026</td><td>Man Utd</td><td>Coventry</td><td>3 - 1</td></tr>
+        <tr><td>Premier League</td><td>Su 13Dec 2026</td><td>Crystal Palace</td><td>Man Utd</td><td>v</td></tr>
+        </tbody></table>
+        """
+        rows = parse_soccerbase_profile(
+            "Manchester United", page,
+            "https://www.soccerbase.com/teams/team.sd?teamTabs=results&team_id=1724",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2026-12-05")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (3, 1))
+        self.assertTrue(rows[0]["source_urls"])
+
     def test_common_european_team_aliases_and_routes_exist(self):
         self.assertTrue(same_team("Manchester United", "Man Utd"))
         self.assertTrue(same_team("RB Leipzig", "Leipzig"))
-        self.assertIn("besoccer", PUBLIC_TEAM_PAGES["manchester united"])
-        self.assertIn("orcascore", PUBLIC_TEAM_PAGES["manchester united"])
-        self.assertIn("besoccer", PUBLIC_TEAM_PAGES["rb leipzig"])
-        self.assertIn("orcascore", PUBLIC_TEAM_PAGES["rb leipzig"])
+        self.assertIn("fbref", PUBLIC_TEAM_PAGES["manchester united"])
+        self.assertIn("soccerbase", PUBLIC_TEAM_PAGES["manchester united"])
+        self.assertIn("fbref", PUBLIC_TEAM_PAGES["rb leipzig"])
+        self.assertIn("soccerbase", PUBLIC_TEAM_PAGES["rb leipzig"])
 
     async def test_manchester_united_and_leipzig_have_ten_crosschecked_recent_matches(self):
-        for team in ("Manchester United", "Leipzig"):
-            with self.subTest(team=team):
-                rows, errors, diagnostics = await load_crosschecked_public_history(team)
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            with patch("football_edge_api.HTTP", client):
+                for team in ("Manchester United", "Leipzig"):
+                    with self.subTest(team=team):
+                        rows, errors, diagnostics = await load_crosschecked_public_history(team)
                 self.assertGreaterEqual(
                     len(rows), 10,
                     msg=f"{team}: only {len(rows)}/10 independently cross-checked. "
