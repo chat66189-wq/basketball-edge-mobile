@@ -390,6 +390,46 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "The Barcelona current-season CSV rows contain no corner data.",
         )
 
+    async def test_aiscore_public_h2h_history_is_accessible_and_parseable(self):
+        url = "https://www.aiscore.com/head-to-head/soccer-fc-barcelona-vs-manchester-city"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            print("AISCORE_STATUS", response.status_code, str(response.url))
+            page = response.text
+        plain = public_match_page_text(page)
+        tables = extract_html_tables(page)
+        print("AISCORE_TEXT", plain[:7000])
+        print("AISCORE_TABLES", [table[:12] for table in tables[:8]])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Barcelona", plain)
+        self.assertIn("Manchester City", plain)
+        self.assertTrue("2024/07/31" in plain or "2024-07-31" in plain)
+        self.assertTrue(tables or "Past H2H Results" in plain)
+
+    async def test_futbol24_public_h2h_history_is_accessible_and_parseable(self):
+        url = "https://www.futbol24.com/team-compare/Spain/FC-Barcelona/vs/England/Manchester-City"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            print("FUTBOL24_STATUS", response.status_code, str(response.url))
+            page = response.text
+        plain = public_match_page_text(page)
+        tables = extract_html_tables(page)
+        print("FUTBOL24_TEXT", plain[:7000])
+        print("FUTBOL24_TABLES", [table[:12] for table in tables[:8]])
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Barcelona", plain)
+        self.assertIn("Manchester City", plain)
+        self.assertIn("31.07.2024", plain)
+        self.assertTrue(tables or "Head to head matches" in plain.lower())
+
     async def test_totalcorner_public_h2h_page_is_accessible_and_has_results(self):
         url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
         async with httpx.AsyncClient(
