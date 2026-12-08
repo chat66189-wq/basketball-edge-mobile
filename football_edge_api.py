@@ -947,7 +947,7 @@ def build_best_picks(
                     lambda row: row.get("opponent_goals"), predicate, 0.40, opp_scope),
                 component(f"H2H {team_name}", own_h2h,
                     lambda row: row.get("team_goals"), predicate, 0.15,
-                    "enfrentamientos directos de los últimos tres años"),
+                    "enfrentamientos directos de los últimos tres años", minimum=1),
             ]
             make_candidate(
                 f"goles_equipo_{norm(team_name)}",
@@ -964,7 +964,7 @@ def build_best_picks(
         component("Defensa visitante concede", away_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value >= 1, .20, away_defence_scope),
         component("Ataque visitante marca", away_views, lambda row: row.get("team_goals"), lambda value: value >= 1, .20, "últimos partidos del visitante"),
         component("Defensa local concede", home_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value >= 1, .20, home_defence_scope),
-        component("H2H ambos marcan", h2h_rows, lambda row: row.get("home_goals", 0) > 0 and row.get("away_goals", 0) > 0, bool, .20, "H2H de los últimos tres años"),
+        component("H2H ambos marcan", h2h_rows, lambda row: row.get("home_goals", 0) > 0 and row.get("away_goals", 0) > 0, bool, .20, "H2H de los últimos tres años", minimum=1),
     ]
     make_candidate(
         "ambos", "Ambos equipos marcan: Sí", btts_yes,
@@ -976,7 +976,7 @@ def build_best_picks(
         component("Defensa visitante deja portería a cero", away_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value == 0, .20, away_defence_scope),
         component("Ataque visitante no marca", away_views, lambda row: row.get("team_goals"), lambda value: value == 0, .20, "últimos partidos del visitante"),
         component("Defensa local deja portería a cero", home_defence_rows, lambda row: row.get("opponent_goals"), lambda value: value == 0, .20, home_defence_scope),
-        component("H2H ambos no marcan", h2h_rows, lambda row: row.get("home_goals", 0) == 0 or row.get("away_goals", 0) == 0, bool, .20, "H2H de los últimos tres años"),
+        component("H2H ambos no marcan", h2h_rows, lambda row: row.get("home_goals", 0) == 0 or row.get("away_goals", 0) == 0, bool, .20, "H2H de los últimos tres años", minimum=1),
     ]
     make_candidate(
         "ambos", "Ambos equipos marcan: No", btts_no,
@@ -1000,7 +1000,7 @@ def build_best_picks(
             component(away_name_key, away_views, lambda row: row.get("total_goals"), predicate, .40, "últimos partidos del visitante"),
             component("H2H · goles totales", h2h_rows,
                 lambda row: row.get("home_goals", 0) + row.get("away_goals", 0), predicate, .20,
-                "H2H de los últimos tres años"),
+                "H2H de los últimos tres años", minimum=1),
         ]
         make_candidate(
             "goles_totales", market, components, (home_name_key, away_name_key),
@@ -1017,7 +1017,7 @@ def build_best_picks(
         components = [
             component(own_key, own_rows, lambda row: row.get("result"), lambda value: value in {"V", "E"}, .45, "últimos partidos del equipo"),
             component(opp_key, opponent_rows, lambda row: row.get("result"), lambda value: value == "D", .40, "últimos partidos del rival"),
-            component(f"H2H {team_name} no pierde", own_h2h, lambda row: row.get("result"), lambda value: value in {"V", "E"}, .15, "H2H de los últimos tres años"),
+            component(f"H2H {team_name} no pierde", own_h2h, lambda row: row.get("result"), lambda value: value in {"V", "E"}, .15, "H2H de los últimos tres años", minimum=1),
         ]
         make_candidate(
             f"doble_chance_{norm(team_name)}", market, components, (own_key, opp_key),
@@ -1036,7 +1036,7 @@ def build_best_picks(
         components = [
             component(own_key, own_known, lambda row: row.get("team_first_to_score"), bool, .45, "partidos con primer gol conocido"),
             component(opp_key, opp_known, lambda row: row.get("team_first_to_concede"), bool, .40, "partidos con primer gol conocido del rival"),
-            component(f"H2H {team_name} marca primero", h2h_known, lambda row: row.get("team_first_to_score"), bool, .15, "H2H de los últimos tres años"),
+            component(f"H2H {team_name} marca primero", h2h_known, lambda row: row.get("team_first_to_score"), bool, .15, "H2H de los últimos tres años", minimum=1),
         ]
         make_candidate(
             f"primer_gol_{norm(team_name)}", f"{team_name} marca primero",
@@ -1069,7 +1069,7 @@ def build_best_picks(
             components = [
                 component(local_key, home_views, lambda row, key=field: row.get(key), lambda value, line=threshold: value > line, .40, "últimos partidos del local"),
                 component(visitor_key, away_views, lambda row, key=field: row.get(key), lambda value, line=threshold: value > line, .40, "últimos partidos del visitante"),
-                component(f"H2H · {label}", h2h_rows, lambda row, key=field: raw_total(row, key), lambda value, line=threshold: value > line, .20, "H2H de los últimos tres años"),
+                component(f"H2H · {label}", h2h_rows, lambda row, key=field: raw_total(row, key), lambda value, line=threshold: value > line, .20, "H2H de los últimos tres años", minimum=1),
             ]
             make_candidate(
                 family, f"Más de {str(threshold).replace('.', ',')} {label.lower()} totales",
@@ -1114,6 +1114,7 @@ def build_best_picks(
                         lambda row, key=attack_field: row.get(key),
                         lambda value, line=threshold: value > line,
                         .20, "H2H de los últimos tres años",
+                        minimum=1,
                     ),
                 ]
                 make_candidate(
@@ -1126,13 +1127,83 @@ def build_best_picks(
                     (defence_key, 35.0),
                 )
 
+    # Yellow-card props and team discipline are checked from both sides:
+    # the team's own card rate versus the opponent's tendency to concede cards.
+    for team_name, opponent_name, own_rows, opponent_rows, own_h2h, own_venue, opp_venue in (
+        (home_name, away_name, home_views, away_views, h2h_home, "home", "away"),
+        (away_name, home_name, away_views, home_views, h2h_away, "away", "home"),
+    ):
+        own_selected, own_scope = selected_venue(own_rows, own_venue)
+        opponent_selected, opponent_scope = selected_venue(opponent_rows, opp_venue)
+        yellow_attack = f"Tarjetas de {team_name} · amarillas"
+        yellow_conceded = f"Tarjetas que concede {opponent_name} · amarillas"
+        for threshold in (0.5, 1.5, 2.5, 3.5):
+            components = [
+                component(
+                    yellow_attack, own_selected,
+                    lambda row: row.get("team_yellow"),
+                    lambda value, line=threshold: value > line,
+                    .42, own_scope,
+                ),
+                component(
+                    yellow_conceded, opponent_selected,
+                    lambda row: row.get("opponent_yellow"),
+                    lambda value, line=threshold: value > line,
+                    .38, opponent_scope,
+                ),
+                component(
+                    f"H2H {team_name} · amarillas",
+                    own_h2h, lambda row: row.get("team_yellow"),
+                    lambda value, line=threshold: value > line,
+                    .20, "H2H de los últimos tres años", minimum=1,
+                ),
+            ]
+            make_candidate(
+                f"amarillas_equipo_{norm(team_name)}",
+                f"{team_name} más de {str(threshold).replace('.', ',')} tarjetas amarillas",
+                components,
+                (yellow_attack, yellow_conceded),
+                f"Se compara la frecuencia de amarillas de {team_name} con las tarjetas que suelen recibir los rivales de {opponent_name}; el H2H aporta un contraste de baja ponderación si hay partidos disponibles.",
+                (yellow_conceded, 35.0),
+            )
+
+        no_red_key = f"{team_name} no recibe roja"
+        opponent_red_key = f"{opponent_name} no provoca rojas"
+        no_red_components = [
+            component(
+                no_red_key, own_selected,
+                lambda row: row.get("team_red"),
+                lambda value: value == 0,
+                .45, own_scope,
+            ),
+            component(
+                opponent_red_key, opponent_selected,
+                lambda row: row.get("opponent_red"),
+                lambda value: value == 0,
+                .40, opponent_scope,
+            ),
+            component(
+                f"H2H {team_name} sin roja", own_h2h,
+                lambda row: row.get("team_red"),
+                lambda value: value == 0,
+                .15, "H2H de los últimos tres años", minimum=1,
+            ),
+        ]
+        make_candidate(
+            f"sin_roja_equipo_{norm(team_name)}",
+            f"{team_name} no recibe tarjeta roja",
+            no_red_components,
+            (no_red_key, opponent_red_key),
+            "Se contrasta la disciplina reciente del equipo con la frecuencia con la que el rival genera expulsiones a sus adversarios.",
+        )
+
     red_components = [
         component("Sin roja en partidos del local", home_views, lambda row: row.get("total_red"), lambda value: value == 0, .40, "últimos partidos del local"),
         component("Sin roja en partidos del visitante", away_views, lambda row: row.get("total_red"), lambda value: value == 0, .40, "últimos partidos del visitante"),
         component("H2H sin rojas", h2h_rows, lambda row: raw_total(row, "total_red") if "total_red" in stat_raw_fields else (
             row.get("red_home") + row.get("red_away")
             if row.get("red_home") is not None and row.get("red_away") is not None else None
-        ), lambda value: value == 0, .20, "H2H de los últimos tres años"),
+        ), lambda value: value == 0, .20, "H2H de los últimos tres años", minimum=1),
     ]
     make_candidate(
         "tarjetas", "No habrá tarjeta roja", red_components,
