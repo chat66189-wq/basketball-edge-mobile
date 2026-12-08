@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.8.8"
+APP_VERSION = "1.8.9"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -3376,6 +3376,27 @@ async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, An
     verified = sorted(matched.values(), key=lambda row: row["date"], reverse=True)
     diagnostics["consensus_matches"] = len(verified)
     diagnostics["provider_counts"] = {name: len(rows) for name, rows in parsed.items()}
+    if len(verified) < 10:
+        diagnostics["provider_samples"] = {
+            name: [
+                ({
+                    "date": row.get("date"),
+                    "team": row.get("team"),
+                    "opponent": row.get("opponent"),
+                    "team_goals": row.get("team_goals"),
+                    "opponent_goals": row.get("opponent_goals"),
+                    "perspective_only": True,
+                } if row.get("perspective_only") else {
+                    "date": row.get("date"),
+                    "home": row.get("home"),
+                    "away": row.get("away"),
+                    "home_goals": row.get("home_goals"),
+                    "away_goals": row.get("away_goals"),
+                })
+                for row in rows[:12]
+            ]
+            for name, rows in parsed.items()
+        }
     diagnostics["consensus_dates"] = [row["date"] for row in verified[:12]]
     if len(verified) < 10:
         errors.append(
