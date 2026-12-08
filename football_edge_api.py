@@ -2643,6 +2643,39 @@ def parse_futbol24_h2h_page(
     return sorted(output, key=lambda row: row["date"], reverse=True)
 
 
+async def discover_public_h2h_urls(
+    home_team: str, away_team: str, domain: str, path_hint: str
+) -> tuple[list[str], list[str]]:
+    """Discover public H2H pages when a provider's guessed club slug is wrong."""
+    query = (
+        f'site:{domain}/{path_hint} "{home_team}" "{away_team}" '
+        '"head to head" OR "h2h" football'
+    )
+    search_urls = [
+        "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
+        "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
+    ]
+    pages = await asyncio.gather(
+        *(get_text(url, ttl_hours=6) for url in search_urls),
+        return_exceptions=True,
+    )
+    found, errors = [], []
+    for page in pages:
+        if isinstance(page, Exception):
+            errors.append(f"{domain} H2H search: {type(page).__name__}")
+            continue
+        entries = parse_search_results(page) + extract_public_search_links(page)
+        for entry in entries:
+            url = str(entry.get("url") or "")
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower().removeprefix("www.")
+            if host != domain or not parsed.path.startswith("/" + path_hint.strip("/")):
+                continue
+            if url not in found:
+                found.append(url)
+    return found[:5], errors
+
+
 async def load_futbol24_h2h(
     home_team: str,
     away_team: str,
@@ -2680,6 +2713,24 @@ async def load_futbol24_h2h(
         if rows:
             return rows, errors
         errors.append(f"Futbol24 {url}: página recibida sin resultados H2H que coincidan.")
+
+    # If the canonical team-compare slug was unavailable, search the public
+    # index for the actual comparison URL (especially useful for smaller leagues).
+    discovered, search_errors = await discover_public_h2h_urls(
+        home_label, away_label, "futbol24.com", "team-compare"
+    )
+    errors.extend(search_errors)
+    for url in discovered:
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"Futbol24 H2H descubierto: {type(exc).__name__}")
+            continue
+        rows = parse_futbol24_h2h_page(home_team, away_team, page, url, cutoff, end_date)
+        if rows:
+            return rows, errors
+    if discovered:
+        errors.append("Futbol24: se encontraron páginas H2H indexadas, pero ninguna produjo partidos verificables.")
     return [], errors
 
 
@@ -2849,6 +2900,23 @@ async def load_totalcorner_h2h(
         if rows:
             return rows, errors
         errors.append(f"TotalCorner {url}: no se encontró una tabla H2H verificable para ambos equipos.")
+
+    # Slugs for smaller clubs vary; discover their actual public H2H page.
+    discovered, search_errors = await discover_public_h2h_urls(
+        home_team, away_team, "totalcorner.com", "h2h"
+    )
+    errors.extend(search_errors)
+    for url in discovered:
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"TotalCorner H2H descubierto: {type(exc).__name__}")
+            continue
+        rows = parse_totalcorner_h2h_page(home_team, away_team, page, url, cutoff, end_date)
+        if rows:
+            return rows, errors
+    if discovered:
+        errors.append("TotalCorner: se encontraron páginas H2H indexadas, pero ninguna produjo partidos verificables.")
     return [], errors
 
 
