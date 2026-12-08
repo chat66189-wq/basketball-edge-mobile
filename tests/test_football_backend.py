@@ -1,0 +1,652 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+from fastapi import FastAPI
+from starlette.middleware.cors import CORSMiddleware
+
+from datetime import date, timedelta
+
+from football_edge_api import (
+    AnalyzeRequest,
+    analyze,
+    enrich_matches_from_pool,
+    extract_labelled_stat_pair,
+    extract_html_tables,
+    find_public_match_stats,
+    get_text,
+    html_text,
+    load_open_matchday_current_season,
+    load_open_matchday_all_current_season,
+    load_totalcorner_h2h,
+    merge_matches,
+    open_matchday_folders_for_analysis,
+    open_matchday_season_code,
+    parse_public_match_stats_page,
+    parse_totalcorner_h2h_page,
+    public_match_page_text,
+    same_team,
+    stats_categories_coverage,
+    team_rows,
+    team_view,
+    totalcorner_team_slug_options,
+    current_official_team_rows,
+    unwrap_search_url,
+)
+
+
+def fixture(day="2026-12-01", home="Barcelona", away="Real Madrid", gh=2, ga=1, source="Statz"):
+    return {
+        "date": day,
+        "home": home,
+        "away": away,
+        "home_goals": gh,
+        "away_goals": ga,
+        "ht_home": None,
+        "ht_away": None,
+        "shots_home": None,
+        "shots_away": None,
+        "sot_home": None,
+        "sot_away": None,
+        "corners_home": None,
+        "corners_away": None,
+        "yellow_home": None,
+        "yellow_away": None,
+        "red_home": None,
+        "red_away": None,
+        "first_goal_side": None,
+        "first_goal_known": False,
+        "competition": "Competición no identificada",
+        "sources": [source],
+        "source_checks": [source],
+        "source_urls": [],
+        "data_conflict": False,
+        "score_conflicts": [],
+        "stat_conflicts": [],
+    }
+
+
+class MergeMatchesTests(unittest.TestCase):
+    def test_duplicates_merge_sources_and_fill_missing_statistics(self):
+        primary = fixture(source="Statz")
+        secondary = fixture(home="FC Barcelona", source="Football-data")
+        secondary["shots_home"] = 14
+        secondary["sot_home"] = 6
+        secondary["competition"] = "LaLiga"
+
+        result = merge_matches([[primary], [secondary]])
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["shots_home"], 14)
+        self.assertEqual(result[0]["sot_home"], 6)
+        self.assertEqual(set(result[0]["sources"]), {"Statz", "Football-data"})
+        self.assertEqual(result[0]["competition"], "LaLiga")
+        self.assertFalse(result[0]["data_conflict"])
+
+    def test_conflicting_final_scores_are_flagged_not_silently_overwritten(self):
+        primary = fixture(source="Fuente A")
+        secondary = fixture(gh=0, ga=1, source="Fuente B")
+
+        result = merge_matches([[primary], [secondary]])
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual((result[0]["home_goals"], result[0]["away_goals"]), (2, 1))
+        self.assertTrue(result[0]["data_conflict"])
+        self.assertEqual(result[0]["score_conflicts"][0]["score"], "0-1")
+
+    def test_different_dates_remain_distinct(self):
+        first = fixture(day="2026-12-01")
+        second = fixture(day="2026-11-25")
+
+        result = merge_matches([[first, second]])
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual([row["date"] for row in result], ["2026-12-01", "2026-11-25"])
+
+    def test_team_rows_filters_conflicts_and_sorts_newest_first(self):
+        newer = fixture(day="2026-12-01", source="A")
+        older = fixture(day="2026-11-20", source="B")
+        conflict = fixture(day="2026-11-25", source="C")
+        conflict["data_conflict"] = True
+
+        result = team_rows([older, conflict, newer], "FC Barcelona")
+
+        self.assertEqual([row["date"] for row in result], ["2026-12-01", "2026-11-20"])
+
+    def test_team_view_orients_stats_and_preserves_missing_values(self):
+        row = fixture(home="Barcelona", away="Bayern Munich", gh=1, ga=2)
+        row.update({
+            "shots_home": 8, "shots_away": 12,
+            "sot_home": 3, "sot_away": 5,
+            "corners_home": 4, "corners_away": 6,
+            "yellow_home": 2, "yellow_away": None,
+            "red_home": 0, "red_away": 1,
+            "first_goal_side": "away", "first_goal_known": True,
+        })
+
+        view = team_view(row, "Barcelona")
+
+        self.assertEqual(view["team_side"], "home")
+        self.assertEqual(view["result"], "D")
+        self.assertEqual(view["team_goals"], 1)
+        self.assertEqual(view["opponent_goals"], 2)
+        self.assertEqual(view["total_shots"], 20)
+        self.assertEqual(view["team_sot"], 3)
+        self.assertEqual(view["opponent_sot"], 5)
+        self.assertEqual(view["team_first_to_score"], False)
+        self.assertEqual(view["team_first_to_concede"], True)
+        self.assertIsNone(view["total_yellow"])
+        self.assertIsNone(view["opponent_yellow"])
+
+    def test_unknown_first_scorer_stays_unknown(self):
+        row = fixture(gh=1, ga=0)
+        row["first_goal_known"] = False
+        view = team_view(row, "Barcelona")
+        self.assertIsNone(view["team_first_to_score"])
+        self.assertIsNone(view["team_first_to_concede"])
+
+    def test_input_rows_are_not_mutated(self):
+        first = fixture(source="Fuente A")
+        second = fixture(source="Fuente B")
+        second["shots_home"] = 10
+
+        merge_matches([[first], [second]])
+
+        self.assertEqual(first["sources"], ["Fuente A"])
+        self.assertIsNone(first["shots_home"])
+
+
+
+class MatchStatisticsTests(unittest.TestCase):
+    def test_totalcorner_h2h_parser_keeps_only_matches_inside_three_year_window(self):
+        page = """
+        <table>
+          <tr><th>League</th><th>Date</th><th>Home</th><th>Score</th><th>Away</th><th>Half</th><th>Corners</th><th>Total Corners</th><th>Result</th></tr>
+          <tr><td>Elite Club Friendlies</td><td>31/07/2024</td><td>Barcelona</td><td>2 - 2</td><td>Man City</td><td>2 - 1</td><td>3 - 4</td><td>7</td><td>D</td></tr>
+          <tr><td>Elite Club Friendlies</td><td>24/08/2022</td><td>Barcelona</td><td>3 - 3</td><td>Man City</td><td>1 - 1</td><td>3 - 2</td><td>5</td><td>D</td></tr>
+        </table>
+        """
+        rows = parse_totalcorner_h2h_page(
+            "Barcelona", "Manchester City", page,
+            "https://www.totalcorner.com/h2h/barcelona-vs-man-city",
+            "2023-12-07", "2026-12-07",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertEqual((rows[0]["corners_home"], rows[0]["corners_away"]), (3, 4))
+        self.assertTrue(any("totalcorner.com" in url for url in rows[0]["source_urls"]))
+
+    def test_totalcorner_slug_maps_common_team_aliases(self):
+        self.assertIn("barcelona", totalcorner_team_slug_options("FC Barcelona"))
+        self.assertIn("man-city", totalcorner_team_slug_options("Manchester City"))
+
+    def test_stat_pair_does_not_mix_shots_with_next_shots_on_target(self):
+        text_value = "Total Shots 10 16 Shots on Target 3 6 Corners 3 4 Yellow Cards 1 2"
+        shots = extract_labelled_stat_pair(text_value, (
+            r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
+        ))
+        on_target = extract_labelled_stat_pair(text_value, (
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
+        ))
+        corners = extract_labelled_stat_pair(text_value, (r"corners?",))
+        self.assertEqual(shots, (10, 16))
+        self.assertEqual(on_target, (3, 6))
+        self.assertEqual(corners, (3, 4))
+
+    def test_search_redirects_are_unwrapped_from_relative_and_protocol_relative_urls(self):
+        ddg = "/l/?uddg=https%3A%2F%2Fwww.sportinglife.com%2Ffootball%2Flive%2F184263%2Fbarcelona-vs-manchester-city%2Fstats"
+        protocol_relative = "//duckduckgo.com/l/?uddg=https%3A%2F%2Ftribuna.com%2Fen%2Fmatch%2F102536902%2F"
+        self.assertEqual(
+            unwrap_search_url(ddg),
+            "https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats",
+        )
+        self.assertEqual(
+            unwrap_search_url(protocol_relative),
+            "https://tribuna.com/en/match/102536902/",
+        )
+
+
+    def test_enrich_matches_joins_exact_score_and_all_requested_statistics(self):
+        target = fixture(day="2026-12-01", home="FC Barcelona", away="Real Madrid")
+        source = fixture(day="2026-11-30", home="Barcelona", away="Real Madrid")
+        source.update({
+            "shots_home": 17, "shots_away": 9,
+            "sot_home": 7, "sot_away": 3,
+            "corners_home": 6, "corners_away": 2,
+            "yellow_home": 2, "yellow_away": 4,
+            "red_home": 0, "red_away": 1,
+        })
+
+        result = enrich_matches_from_pool([target], [source])
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["date"], target["date"])
+        self.assertEqual(result[0]["shots_home"], 17)
+        self.assertEqual(result[0]["sot_home"], 7)
+        self.assertEqual(result[0]["corners_away"], 2)
+        self.assertEqual(result[0]["yellow_home"], 2)
+        self.assertEqual(result[0]["red_away"], 1)
+
+    def test_enrich_matches_prefers_exact_date_over_nearby_timezone_copy(self):
+        target = fixture(day="2026-12-01")
+        exact = fixture(day="2026-12-01", source="Exact date")
+        drifted = fixture(day="2026-11-30", source="UTC date")
+        exact["shots_home"] = 10
+        drifted["shots_home"] = 99
+
+        result = enrich_matches_from_pool([target], [drifted, exact])
+
+        self.assertEqual(result[0]["shots_home"], 10)
+
+    def test_enrich_matches_rejects_a_different_score(self):
+        target = fixture(day="2026-12-01")
+        wrong = fixture(day="2026-12-01", gh=1, ga=0)
+        wrong["shots_home"] = 22
+
+        result = enrich_matches_from_pool([target], [wrong])
+
+        self.assertIsNone(result[0]["shots_home"])
+
+    def test_stat_conflict_becomes_unknown_instead_of_choosing_provider(self):
+        first = fixture(source="Fuente A")
+        second = fixture(source="Fuente B")
+        first["shots_home"] = 10
+        second["shots_home"] = 12
+        second["sot_home"] = 4
+
+        result = merge_matches([[first], [second]])
+
+        self.assertIsNone(result[0]["shots_home"])
+        self.assertEqual(result[0]["sot_home"], 4)
+        self.assertTrue(any(item.get("field") == "shots_home" for item in result[0]["stat_conflicts"]))
+
+    def test_statistics_coverage_counts_only_complete_home_away_pairs(self):
+        complete = fixture()
+        complete.update({
+            "shots_home": 10, "shots_away": 8,
+            "sot_home": 3, "sot_away": 2,
+            "corners_home": 4, "corners_away": 5,
+            "yellow_home": 1, "yellow_away": 2,
+            "red_home": 0, "red_away": 0,
+        })
+        partial = fixture(day="2026-11-25")
+        partial.update({"shots_home": 11, "shots_away": None, "corners_home": 2, "corners_away": 3})
+
+        coverage = stats_categories_coverage([complete, partial])
+
+        self.assertEqual(coverage["shots"], {"available": 1, "total": 2})
+        self.assertEqual(coverage["shots_on_target"], {"available": 1, "total": 2})
+        self.assertEqual(coverage["corners"], {"available": 2, "total": 2})
+        self.assertEqual(coverage["yellow_cards"], {"available": 1, "total": 2})
+        self.assertEqual(coverage["red_cards"], {"available": 1, "total": 2})
+
+    def test_open_matchday_folder_routing_for_top_leagues_and_europe(self):
+        folders = open_matchday_folders_for_analysis(
+            {"SP1", "E0"},
+            [{"competition": "UEFA Champions League"}],
+        )
+        self.assertIn("data/ESP_1_la-liga", folders)
+        self.assertIn("data/ENG_1_premier-league", folders)
+        self.assertIn("data/UEFA_1_champions-league", folders)
+
+    def test_season_code_uses_august_start(self):
+        self.assertEqual(open_matchday_season_code(date(2026, 12, 7)), "2627")
+        self.assertEqual(open_matchday_season_code(date(2026, 5, 1)), "2526")
+
+    def test_public_match_report_parser_extracts_all_five_categories(self):
+        fixture_row = fixture(
+            day="2024-07-30",
+            home="FC Barcelona",
+            away="Manchester City",
+            gh=2,
+            ga=2,
+        )
+        page = """
+        <html><head>
+          <meta name="description" content="FC Barcelona vs Manchester City, 30 July 2024.">
+        </head><body>
+          <h1>FC Barcelona vs Manchester City</h1>
+          <p>Match date: 31 July 2024</p>
+          <p>Full time FC Barcelona 2 - 2 Manchester City</p>
+          <p>43% Possession 57%</p>
+          <p>Total Remates 10 16</p>
+          <p>Remates al arco 3 6</p>
+          <p>Grandes chances 2 - 3</p>
+          <p>Saques de Esquina 3 - 4</p>
+          <p>Tarjetas Rojas 0 - 0</p>
+          <p>Tarjetas Amarillas 1 - 2</p>
+        </body></html>
+        """
+
+        result = parse_public_match_stats_page(
+            fixture_row,
+            page,
+            "https://www.365scores.com/es/football/match/example",
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual((result["home_goals"], result["away_goals"]), (2, 2))
+        self.assertEqual((result["shots_home"], result["shots_away"]), (10, 16))
+        self.assertEqual((result["sot_home"], result["sot_away"]), (3, 6))
+        self.assertEqual((result["corners_home"], result["corners_away"]), (3, 4))
+        self.assertEqual((result["red_home"], result["red_away"]), (0, 0))
+        self.assertEqual((result["yellow_home"], result["yellow_away"]), (1, 2))
+
+    def test_public_match_report_parser_rejects_wrong_score(self):
+        fixture_row = fixture(
+            day="2024-07-30",
+            home="FC Barcelona",
+            away="Manchester City",
+            gh=2,
+            ga=2,
+        )
+        page = """
+        <p>FC Barcelona vs Manchester City 30 July 2024</p>
+        <p>Full time FC Barcelona 3 - 2 Manchester City</p>
+        <p>10 Total Shots 16</p><p>3 Shots on Target 6</p>
+        """
+        self.assertIsNone(parse_public_match_stats_page(
+            fixture_row, page, "https://www.365scores.com/example"
+        ))
+
+
+class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_all_75_public_current_season_csvs_recover_barcelona_and_mancity_last10(self):
+        rows, errors, details = await load_open_matchday_all_current_season()
+        self.assertGreater(details["files_loaded"], 0, msg=repr(errors))
+        self.assertGreater(details["files_requested"], 50)
+        barcelona = current_official_team_rows(rows, "Barcelona", 10)
+        man_city = current_official_team_rows(rows, "Manchester City", 10)
+        self.assertEqual(len(barcelona), 10, msg="Barcelona current-season public CSV sample is incomplete.")
+        self.assertEqual(len(man_city), 10, msg="Manchester City current-season public CSV sample is incomplete.")
+        self.assertEqual(barcelona, sorted(barcelona, key=lambda row: row["date"], reverse=True))
+        self.assertEqual(man_city, sorted(man_city, key=lambda row: row["date"], reverse=True))
+        self.assertTrue(all(row.get("source_urls") for row in barcelona + man_city))
+        self.assertTrue(all("friendly" not in (row.get("competition") or "").lower() for row in barcelona + man_city))
+
+    async def test_open_matchday_current_season_csv_has_recent_club_stats(self):
+        rows, errors, details = await load_open_matchday_current_season(
+            {"E0", "SP1"}, []
+        )
+        self.assertGreater(details["files_loaded"], 0, msg="No public Open-Matchday CSV could be loaded: " + repr(errors))
+        self.assertGreater(len(rows), 0)
+        city = [
+            row for row in rows
+            if same_team(row["home"], "Manchester City") or same_team(row["away"], "Manchester City")
+        ]
+        barcelona = [
+            row for row in rows
+            if same_team(row["home"], "Barcelona") or same_team(row["away"], "Barcelona")
+        ]
+        self.assertTrue(city, "No Manchester City fixtures in current-season public CSVs.")
+        self.assertTrue(barcelona, "No Barcelona fixtures in current-season public CSVs.")
+        self.assertTrue(
+            any(row.get("shots_home") is not None or row.get("shots_away") is not None for row in city),
+            "The Manchester City current-season CSV rows contain no shot data.",
+        )
+        self.assertTrue(
+            any(row.get("corners_home") is not None or row.get("corners_away") is not None for row in barcelona),
+            "The Barcelona current-season CSV rows contain no corner data.",
+        )
+
+    async def test_totalcorner_public_h2h_page_is_accessible_and_has_results(self):
+        url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            print("TOTALCORNER_STATUS", response.status_code)
+            page = response.text
+        plain = html_text(page)
+        print("TOTALCORNER_TEXT", plain[:2500])
+        tables = extract_html_tables(page)
+        print("TOTALCORNER_H2H_TABLES", [table[:10] for table in tables[:5]])
+        self.assertIn("Barcelona", plain)
+        self.assertIn("Man City", plain)
+        self.assertTrue("31/07/2024" in plain or "2024-07-31" in plain)
+        self.assertTrue(tables, "TotalCorner H2H page had no parseable HTML tables.")
+
+    async def test_redscores_public_match_report_is_accessible_and_parseable(self):
+        fixture_row = fixture(
+            day="2024-07-30",
+            home="FC Barcelona",
+            away="Manchester City",
+            gh=2,
+            ga=2,
+        )
+        url = "https://redscores.com/es/match/manchester-city-fc-barcelona/ExlA"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            print("REDSCORES_STATUS", response.status_code)
+            page = response.text
+        self.assertTrue(page, "RedScores returned an empty public match page.")
+        print("REDSCORES_PAGE_TEXT", public_match_page_text(page)[:7000])
+        self.assertIn("2-2", public_match_page_text(page))
+
+    async def test_totalcorner_public_h2h_history_loads_real_recent_match(self):
+        url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(30.0, connect=15.0),
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+        ) as client:
+            response = await client.get(url)
+            self.assertEqual(response.status_code, 200)
+            page = response.text
+
+        rows = parse_totalcorner_h2h_page(
+            "Barcelona", "Manchester City", page, url,
+            "2023-12-07", "2026-12-07",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2024-07-31")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
+        self.assertEqual((rows[0]["corners_home"], rows[0]["corners_away"]), (3, 4))
+
+    async def test_sportinglife_public_stats_page_is_accessible_and_parseable(self):
+        fixture_row = fixture(
+            day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
+        )
+        url = "https://www.sportinglife.com/football/live/184263/barcelona-vs-manchester-city/stats"
+        page = await get_text(url, ttl_hours=0)
+        self.assertTrue(page, "Sporting Life returned an empty public match page.")
+        row = parse_public_match_stats_page(fixture_row, page, url)
+        self.assertIsNotNone(
+            row,
+            "Sporting Life page was retrieved but could not be parsed. "
+            f"length={len(page)}, title={page[:500]!r}",
+        )
+        self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (3, 6))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (3, 4))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 2))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+
+    async def test_public_h2h_report_search_finds_verified_2024_stats(self):
+        fixture_row = fixture(
+            day="2024-07-31", home="FC Barcelona", away="Manchester City", gh=2, ga=2
+        )
+        rows, errors = await find_public_match_stats(fixture_row)
+        self.assertTrue(rows, msg="No verifiable Sporting Life date-indexed H2H stats found: " + repr(errors))
+        row = rows[0]
+        self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (3, 6))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (3, 4))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 2))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+
+
+class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_analyze_returns_last10_stats_and_three_year_h2h_coverage(self):
+        today = date.today()
+
+        def with_stats(row, base=0):
+            row.update({
+                "shots_home": 10 + base, "shots_away": 8 + base,
+                "sot_home": 4 + base, "sot_away": 3 + base,
+                "corners_home": 5 + base, "corners_away": 4 + base,
+                "yellow_home": 2, "yellow_away": 1,
+                "red_home": 0, "red_away": 0,
+                "sources": ["open-matchday (CSV público)"],
+                "source_urls": ["https://github.com/oladeeayo/open-matchday"],
+                "source_checks": ["open-matchday CSV"],
+                "verification_level": "open-matchday current-season result",
+            })
+            return row
+
+        statz_home = []
+        statz_away = []
+        public_rows = []
+        for index in range(10):
+            match_day = (today - timedelta(days=index + 1)).isoformat()
+            home_row = fixture(
+                day=match_day,
+                home="Barcelona",
+                away=f"Rival Barcelona {index}",
+                gh=2,
+                ga=1,
+                source="Statz",
+            )
+            away_row = fixture(
+                day=match_day,
+                home=f"Rival City {index}",
+                away="Manchester City",
+                gh=0,
+                ga=2,
+                source="Statz",
+            )
+            statz_home.append(home_row)
+            statz_away.append(away_row)
+            public_rows.extend([
+                with_stats(dict(home_row), index % 2),
+                with_stats(dict(away_row), index % 2),
+            ])
+
+        h2h = fixture(
+            day="2024-07-31",
+            home="Barcelona",
+            away="Manchester City",
+            gh=2,
+            ga=2,
+            source="Football Charts",
+        )
+        cutoff = today.replace(year=today.year - 3)
+        old_h2h = fixture(
+            day=(cutoff - timedelta(days=1)).isoformat(),
+            home="Barcelona",
+            away="Manchester City",
+            gh=1,
+            ga=0,
+            source="Football Charts",
+        )
+        future_h2h = fixture(
+            day=(today + timedelta(days=1)).isoformat(),
+            home="Barcelona",
+            away="Manchester City",
+            gh=0,
+            ga=0,
+            source="Football Charts",
+        )
+        public_rows.extend([
+            with_stats(dict(old_h2h), 2),
+            with_stats(dict(future_h2h), 2),
+        ])
+        history_rows = [h2h, old_h2h, future_h2h]
+
+        async def fake_statz(team):
+            if team == "Barcelona":
+                return statz_home, [], {}
+            return statz_away, [], {}
+
+        with (
+            patch("football_edge_api.load_football_charts", new=AsyncMock(return_value=history_rows)),
+            patch("football_edge_api.league_codes_for_team", side_effect=lambda rows, team: {"SP1", "E0"}),
+            patch("football_edge_api.load_football_data", new=AsyncMock(return_value=[])),
+            patch("football_edge_api.load_statz_team", new=AsyncMock(side_effect=fake_statz)),
+            patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
+            patch(
+                "football_edge_api.load_open_matchday_current_season",
+                new=AsyncMock(return_value=(public_rows, [], {
+                    "season": "2627", "files_requested": 2, "files_loaded": 2, "rows": len(public_rows)
+                })),
+            ),
+        ):
+            result = await analyze(AnalyzeRequest(home="Barcelona", away="Manchester City"))
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["home_last10"]), 10)
+        self.assertEqual(len(result["away_last10"]), 10)
+        self.assertEqual(len(result["h2h"]), 1)
+        self.assertEqual(result["h2h"][0]["date"], "2024-07-31")
+
+        expected = {
+            "shots": {"available": 1, "total": 1},
+            "shots_on_target": {"available": 1, "total": 1},
+            "corners": {"available": 1, "total": 1},
+            "yellow_cards": {"available": 1, "total": 1},
+            "red_cards": {"available": 1, "total": 1},
+        }
+        self.assertEqual(result["stats_coverage"]["h2h_home"], expected)
+        self.assertEqual(result["stats_coverage"]["h2h_away"], expected)
+        for key in expected:
+            self.assertEqual(result["stats_coverage"]["home_last10"][key], {
+                "available": 10, "total": 10
+            })
+            self.assertEqual(result["stats_coverage"]["away_last10"][key], {
+                "available": 10, "total": 10
+            })
+
+        home_h2h = result["h2h_home"][0]
+        away_h2h = result["h2h_away"][0]
+        self.assertEqual((home_h2h["team_shots"], away_h2h["team_shots"]), (10, 16))
+        self.assertEqual((home_h2h["team_sot"], away_h2h["team_sot"]), (3, 6))
+        self.assertEqual((home_h2h["team_corners"], away_h2h["team_corners"]), (3, 4))
+        self.assertEqual((home_h2h["team_yellow"], away_h2h["team_yellow"]), (1, 2))
+        self.assertEqual((home_h2h["team_red"], away_h2h["team_red"]), (0, 0))
+
+        self.assertEqual((home_h2h["total_shots"], away_h2h["total_shots"]), (26, 26))
+        self.assertEqual((home_h2h["total_sot"], away_h2h["total_sot"]), (9, 9))
+        self.assertEqual((home_h2h["total_corners"], away_h2h["total_corners"]), (7, 7))
+        self.assertEqual((home_h2h["total_yellow"], away_h2h["total_yellow"]), (3, 3))
+        self.assertEqual((home_h2h["total_red"], away_h2h["total_red"]), (0, 0))
+        self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
+        self.assertIn("sportinglife.com", " ".join(home_h2h.get("sources", [])))
+        self.assertTrue(any("sportinglife.com" in url for url in home_h2h.get("source_urls", [])))
+
+
+class CorsErrorVisibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cors_header_is_present_on_unhandled_500(self):
+        inner = FastAPI()
+
+        @inner.get("/failure")
+        async def failure():
+            raise RuntimeError("simulated backend failure")
+
+        wrapped = CORSMiddleware(
+            inner,
+            allow_origins=["*"],
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["*"],
+        )
+        transport = httpx.ASGITransport(app=wrapped, raise_app_exceptions=False)
+        async with httpx.AsyncClient(
+            transport=transport,
+            base_url="http://test",
+            headers={"Origin": "https://football-edge-mobile.onrender.com"},
+        ) as client:
+            response = await client.get("/failure")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.headers.get("access-control-allow-origin"), "*")
+
+
+if __name__ == "__main__":
+    unittest.main()

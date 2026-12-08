@@ -1,0 +1,154 @@
+name: Fútbol Edge validation
+
+on:
+  push:
+    branches: [football-edge-v1, feature/football-stats-h2h]
+  workflow_dispatch:
+
+jobs:
+  validate-and-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies and static checker
+        run: python -m pip install -r requirements-football.txt ruff
+
+      - name: Compile backend
+        run: python -m compileall -q football_edge_api.py
+
+      - name: Detect undefined backend names
+        run: ruff check --select F821 football_edge_api.py tests/test_football_backend.py
+
+      - name: Run backend regression tests
+        run: python -m unittest discover -s tests -p "test_football_*.py" -v
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check mobile app JavaScript syntax
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          html = Path("football-edge/index.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.S | re.I)
+          if not scripts:
+              raise SystemExit("No inline JavaScript found in football-edge/index.html")
+          Path("/tmp/football-edge-inline.js").write_text("\n;\n".join(scripts), encoding="utf-8")
+          PY
+          node --check /tmp/football-edge-inline.js
+
+      - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
+        if: github.ref == 'refs/heads/football-edge-v1'
+        env:
+          EXPECTED_VERSION: "1.8.0"
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          base = "https://football-edge-api.onrender.com"
+          expected = os.environ["EXPECTED_VERSION"]
+
+          def request(url, method="GET", headers=None, data=None, timeout=30):
+              req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+              return urllib.request.urlopen(req, timeout=timeout)
+
+          health = None
+          last_error = None
+          for attempt in range(60):
+              try:
+                  with request(base + "/api/health", timeout=25) as response:
+                      health = json.loads(response.read().decode("utf-8"))
+                  if health.get("version") == expected and health.get("ok") is True:
+                      break
+                  last_error = f"Backend version not updated yet: {health}"
+              except Exception as exc:
+                  last_error = repr(exc)
+              time.sleep(5)
+          else:
+              raise SystemExit("Backend did not become healthy on expected version: " + str(last_error))
+
+          origin = "https://football-edge-mobile.onrender.com"
+          with request(base + "/api/health", headers={"Origin": origin}) as response:
+              if response.headers.get("Access-Control-Allow-Origin") != "*":
+                  raise SystemExit("Health response is missing the CORS allow-origin header.")
+
+          preflight_headers = {
+              "Origin": origin,
+              "Access-Control-Request-Method": "POST",
+              "Access-Control-Request-Headers": "content-type",
+          }
+          with request(base + "/api/analyze", method="OPTIONS", headers=preflight_headers) as response:
+              if response.status not in (200, 204):
+                  raise SystemExit(f"CORS preflight returned HTTP {response.status}")
+              if response.headers.get("Access-Control-Allow-Origin") != "*":
+                  raise SystemExit("CORS preflight did not return allow-origin.")
+
+          payload = json.dumps({"home": "Barcelona", "away": "Manchester City"}).encode("utf-8")
+          headers = {"Content-Type": "application/json", "Origin": origin}
+          try:
+              with request(base + "/api/analyze", method="POST", headers=headers, data=payload, timeout=180) as response:
+                  body = response.read().decode("utf-8")
+                  result = json.loads(body)
+          except urllib.error.HTTPError as exc:
+              detail = exc.read().decode("utf-8", "replace")[:1500]
+              raise SystemExit(f"Analysis endpoint returned HTTP {exc.code}: {detail}")
+
+          if result.get("ok") is not True:
+              raise SystemExit("Analysis endpoint did not return a complete report: " + json.dumps(result, ensure_ascii=False)[:3000])
+          home = result.get("home_last10") or []
+          away = result.get("away_last10") or []
+          h2h = result.get("h2h") or []
+          if len(home) != 10 or len(away) != 10:
+              raise SystemExit(f"Expected 10 verified matches per team; got Barcelona {len(home)}/10 and Manchester City {len(away)}/10.")
+          if not h2h:
+              raise SystemExit("No verified head-to-head matches in the rolling three-year window.")
+
+          categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
+          coverage = result.get("stats_coverage") or {}
+          missing = []
+          for section in ("home_last10", "away_last10", "h2h_home", "h2h_away"):
+              values = coverage.get(section) or {}
+              for category in categories:
+                  available = int((values.get(category) or {}).get("available") or 0)
+                  if available < 1:
+                      missing.append(f"{section}.{category}")
+          if missing:
+              raise SystemExit(
+                  "Missing public stats coverage: " + ", ".join(missing)
+                  + "; coverage=" + json.dumps(coverage, ensure_ascii=False)
+              )
+
+          from datetime import date
+          current = date.today()
+          try:
+              cutoff = current.replace(year=current.year - 3)
+          except ValueError:
+              cutoff = current.replace(year=current.year - 3, day=28)
+          for match in h2h:
+              match_day = date.fromisoformat(match["date"])
+              if not cutoff <= match_day <= current:
+                  raise SystemExit("H2H fixture outside the last three years: " + match["date"])
+
+          print(
+              f"Backend {expected}: CORS GET/preflight OK; "
+              f"recent matches Barcelona {len(home)}/10, Manchester City {len(away)}/10; "
+              f"H2H in three years {len(h2h)}; stats coverage verified."
+          )
+          print(json.dumps(coverage, ensure_ascii=False, indent=2))
+          PY

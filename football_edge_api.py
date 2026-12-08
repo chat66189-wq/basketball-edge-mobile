@@ -1,0 +1,2967 @@
+import asyncio
+import base64
+import csv
+import io
+import re
+import unicodedata
+from collections import Counter, defaultdict
+from datetime import date, datetime, timedelta, timezone
+from difflib import SequenceMatcher
+from html.parser import HTMLParser
+from typing import Any
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+APP_VERSION = "1.8.0"
+FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
+FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
+OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
+OPEN_MATCHDAY_RAW_BASE = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master"
+OPEN_MATCHDAY_SEASON = "2627"
+OPEN_MATCHDAY_CODE_FOLDERS = {
+    "E0": "data/ENG_1_premier-league",
+    "E1": "data/ENG_2_championship",
+    "E2": "data/ENG_3_league-one",
+    "E3": "data/ENG_4_league-two",
+    "SP1": "data/ESP_1_la-liga",
+    "SP2": "data/ESP_2_segunda-division",
+    "I1": "data/ITA_1_serie-a",
+    "I2": "data/ITA_2_serie-b",
+    "D1": "data/GER_1_bundesliga",
+    "D2": "data/GER_2_2-bundesliga",
+    "F1": "data/FRA_1_ligue-1",
+    "F2": "data/FRA_2_ligue-2",
+    "N1": "data/NED_1_eredivisie",
+    "B1": "data/BEL_1_pro-league",
+    "P1": "data/POR_1_primeira-liga",
+    "SC0": "data/SCO_1_premiership",
+    "SC1": "data/SCO_2_championship",
+    "SC2": "data/SCO_3_league-one",
+    "SC3": "data/SCO_4_league-two",
+    "T1": "data/TUR_1_super-lig",
+    "G1": "data/GRE_1_super-league",
+}
+OPEN_MATCHDAY_EXTRA_FOLDERS = {
+    "uefa champions league": "data/UEFA_1_champions-league",
+    "champions league": "data/UEFA_1_champions-league",
+    "uefa europa league": "data/UEFA_1_europa-league",
+    "europa league": "data/UEFA_1_europa-league",
+    "uefa conference league": "data/UEFA_1_conference-league",
+    "conference league": "data/UEFA_1_conference-league",
+    "fa cup": "data/ENG_CUP_fa-cup",
+    "efl cup": "data/ENG_CUP_efl-cup",
+    "carabao cup": "data/ENG_CUP_efl-cup",
+    "copa del rey": "data/ESP_CUP_copa-del-rey",
+    "coppa italia": "data/ITA_CUP_coppa-italia",
+    "dfb pokal": "data/GER_CUP_dfb-pokal",
+}
+
+app = FastAPI(title="Football Edge API", version=APP_VERSION)
+
+HTTP = httpx.AsyncClient(
+    timeout=httpx.Timeout(40.0, connect=15.0),
+    follow_redirects=True,
+    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/json,text/csv,*/*"},
+)
+CACHE: dict[str, tuple[datetime, Any]] = {}
+CACHE_LOCK = asyncio.Lock()
+
+SEASONS_FD = ["2122", "2223", "2324", "2425", "2526", "2627"]
+FD_MAP = {
+    ("england", "premier league"): "E0",
+    ("england", "championship"): "E1",
+    ("england", "league one"): "E2",
+    ("england", "league two"): "E3",
+    ("spain", "la liga"): "SP1",
+    ("spain", "laliga"): "SP1",
+    ("spain", "la liga2"): "SP2",
+    ("spain", "segunda division"): "SP2",
+    ("italy", "serie a"): "I1",
+    ("italy", "serie b"): "I2",
+    ("germany", "bundesliga"): "D1",
+    ("germany", "2. bundesliga"): "D2",
+    ("france", "ligue 1"): "F1",
+    ("france", "ligue 2"): "F2",
+    ("netherlands", "eredivisie"): "N1",
+    ("belgium", "jupiler pro league"): "B1",
+    ("portugal", "liga portugal"): "P1",
+    ("portugal", "primeira liga"): "P1",
+    ("scotland", "premiership"): "SC0",
+    ("scotland", "championship"): "SC1",
+    ("scotland", "league one"): "SC2",
+    ("scotland", "league two"): "SC3",
+    ("turkey", "super lig"): "T1",
+    ("turkey", "super liga"): "T1",
+    ("greece", "super league"): "G1",
+}
+ALIASES = [
+    {"manchester united", "man utd", "man united"},
+    {"manchester city", "man city"},
+    {"tottenham hotspur", "tottenham", "spurs"},
+    {"newcastle united", "newcastle"},
+    {"wolverhampton wanderers", "wolves"},
+    {"west ham united", "west ham"},
+    {"brighton and hove albion", "brighton"},
+    {"nottingham forest", "nott'm forest"},
+    {"paris saint germain", "paris sg", "psg"},
+    {"atletico madrid", "atletico de madrid", "atletico"},
+    {"inter", "inter milan", "internazionale"},
+    {"ac milan", "milan"},
+    {"fc bayern munchen", "bayern munich", "bayern"},
+    {"borussia dortmund", "dortmund"},
+    {"real sociedad", "sociedad"},
+    {"athletic club", "athletic bilbao"},
+    {"barcelona", "fc barcelona", "barca", "barça", "fc barca", "barcelona fc"},
+    {"river plate", "river"},
+    {"boca juniors", "boca"},
+    {"sevilla", "sevilla fc", "sevilla futbol club", "sevilla futbol club s a d"},
+    {"malaga", "malaga cf", "malaga club de futbol", "malaga club de futbol s a d"},
+    {"molynes united", "molynes", "molynes united fc"},
+    {"humble lions", "humble lion", "humble lion fc", "humble lions fc"},
+    {"mount pleasant", "mount pleasant academy", "mount pleasant fa"},
+    {"chapelton", "chapelton maroons", "phoenix chapelton maroons"},
+    {"treasure beach", "treasure beach fc"},
+    {"tru juice", "tru-juice", "tru juice fc"},
+    {"portmore", "portmore united", "portmore united fc"},
+    {"montego bay", "montego bay united", "montego bay utd", "montego bay united fc"},
+    {"waterhouse", "waterhouse fc"},
+    {"cavalier", "cavalier fc"},
+    {"arnett gardens", "arnett gardens fc"},
+    {"dunbeholden", "dunbeholden fc"},
+    {"tivoli gardens", "tivoli gardens fc", "tivoli"},
+    {"racing united", "racing united fc"},
+
+    {"mount pleasant", "mount pleasant academy", "mount pleasant fa"},
+    {"chapelton", "chapelton maroons", "phoenix chapelton maroons"},
+    {"treasure beach", "treasure beach fc"},
+    {"tru juice", "tru-juice", "tru juice fc"},
+    {"portmore", "portmore united", "portmore united fc"},
+    {"montego bay", "montego bay united", "montego bay united fc"},
+    {"waterhouse", "waterhouse fc"},
+    {"cavalier", "cavalier fc"},
+    {"arnett gardens", "arnett gardens fc"},
+    {"dunbeholden", "dunbeholden fc"},
+    {"tivoli", "tivoli gardens"},
+]
+
+def norm(value: Any) -> str:
+    value = unicodedata.normalize("NFKD", str(value or ""))
+    value = "".join(ch for ch in value if not unicodedata.combining(ch))
+    value = value.casefold().replace("&", " and ")
+    value = re.sub(r"[^a-z0-9]+", " ", value).strip()
+    return re.sub(r"\s+", " ", value)
+
+ALIAS_LOOKUP = {}
+for group in ALIASES:
+    for alias in group:
+        ALIAS_LOOKUP[norm(alias)] = frozenset(norm(x) for x in group)
+
+def same_team(a: Any, b: Any) -> bool:
+    na, nb = norm(a), norm(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    aa, ab = ALIAS_LOOKUP.get(na), ALIAS_LOOKUP.get(nb)
+    if aa and nb in aa:
+        return True
+    if ab and na in ab:
+        return True
+    return False
+
+def parse_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "null", "-"}:
+        return None
+    try:
+        return int(float(text))
+    except (ValueError, TypeError):
+        return None
+
+def parse_date(value: Any) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    # Keep complete human-readable dates; truncate only ISO timestamps.
+    candidate = text[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", text) else text
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(candidate, fmt).date().isoformat()
+        except ValueError:
+            pass
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).date().isoformat()
+    except ValueError:
+        return None
+
+async def get_text(url: str, ttl_hours: int = 12) -> str:
+    now = datetime.now(timezone.utc)
+    cached = CACHE.get(url)
+    if cached and cached[0] > now:
+        return cached[1]
+    response = await HTTP.get(url)
+    response.raise_for_status()
+    body = response.text
+    CACHE[url] = (now + timedelta(hours=ttl_hours), body)
+    return body
+
+async def bounded_fetch(url: str, semaphore: asyncio.Semaphore) -> tuple[str, str | None]:
+    async with semaphore:
+        try:
+            return url, await get_text(url, ttl_hours=12)
+        except Exception:
+            return url, None
+
+def csv_rows(text: str) -> list[dict[str, str]]:
+    if not text:
+        return []
+    try:
+        return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))))
+    except Exception:
+        return []
+
+def canonical_team_key(value: Any) -> str:
+    normalized = norm(value)
+    aliases = ALIAS_LOOKUP.get(normalized)
+    return min(aliases) if aliases else normalized
+
+def match_key(row: dict[str, Any]) -> tuple[str, str, str]:
+    return (
+        str(row.get("date") or ""),
+        canonical_team_key(row.get("home")),
+        canonical_team_key(row.get("away")),
+    )
+
+
+def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Merge duplicate fixtures from different datasets without hiding score conflicts.
+
+    Input order defines metric precedence: earlier sources win when two providers
+    publish different non-null values. Missing values are filled from later sources.
+    A conflicting final score is retained as an explicit data conflict so callers
+    can exclude the fixture from head-to-head calculations.
+    """
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    metric_fields = (
+        "ht_home", "ht_away",
+        "shots_home", "shots_away",
+        "sot_home", "sot_away",
+        "corners_home", "corners_away",
+        "yellow_home", "yellow_away",
+        "red_home", "red_away",
+    )
+
+    for group in groups or []:
+        for incoming in group or []:
+            if not isinstance(incoming, dict):
+                continue
+            if not incoming.get("date") or not incoming.get("home") or not incoming.get("away"):
+                continue
+            key = match_key(incoming)
+            if not all(key):
+                continue
+
+            current = merged.get(key)
+            if current is None:
+                current = dict(incoming)
+                for list_field in ("sources", "source_checks", "source_urls", "score_conflicts", "stat_conflicts"):
+                    value = current.get(list_field) or []
+                    current[list_field] = list(value) if isinstance(value, (list, tuple, set)) else [str(value)]
+                current["data_conflict"] = bool(current.get("data_conflict", False))
+                current["first_goal_known"] = bool(current.get("first_goal_known", False))
+                merged[key] = current
+                continue
+
+            # Keep the first score as the working value, but never silently merge
+            # two providers that disagree about the final result.
+            first_score = (current.get("home_goals"), current.get("away_goals"))
+            next_score = (incoming.get("home_goals"), incoming.get("away_goals"))
+            if None not in first_score and None not in next_score and first_score != next_score:
+                current["data_conflict"] = True
+                conflict = {
+                    "score": f"{next_score[0]}-{next_score[1]}",
+                    "source": ", ".join(incoming.get("sources") or incoming.get("source_checks") or ["fuente no identificada"]),
+                }
+                if conflict not in current["score_conflicts"]:
+                    current["score_conflicts"].append(conflict)
+            if incoming.get("data_conflict"):
+                current["data_conflict"] = True
+            for conflict in incoming.get("score_conflicts") or []:
+                if conflict not in current["score_conflicts"]:
+                    current["score_conflicts"].append(conflict)
+
+            conflicted_fields = {
+                item.get("field") for item in current.get("stat_conflicts", [])
+                if isinstance(item, dict)
+            }
+            for field in metric_fields:
+                if field in conflicted_fields:
+                    current[field] = None
+                    continue
+                old_value = current.get(field)
+                new_value = incoming.get(field)
+                if old_value is None and new_value is not None:
+                    current[field] = new_value
+                elif old_value is not None and new_value is not None and old_value != new_value:
+                    # A disagreement is unknown; never keep an arbitrary provider value.
+                    current[field] = None
+                    conflict = {"field": field, "values": sorted({old_value, new_value})}
+                    if conflict not in current["stat_conflicts"]:
+                        current["stat_conflicts"].append(conflict)
+
+            old_first = current.get("first_goal_side")
+            new_first = incoming.get("first_goal_side")
+            if not current.get("first_goal_known") and incoming.get("first_goal_known"):
+                current["first_goal_side"] = new_first
+                current["first_goal_known"] = True
+            elif current.get("first_goal_known") and incoming.get("first_goal_known") and old_first != new_first:
+                current.setdefault("stat_conflicts", []).append({
+                    "field": "first_goal_side", "kept": old_first, "other": new_first,
+                })
+
+            if not current.get("competition") or current.get("competition") == "Competición no identificada":
+                current["competition"] = incoming.get("competition") or current.get("competition")
+
+            for list_field in ("sources", "source_checks", "source_urls"):
+                values = current.setdefault(list_field, [])
+                for value in incoming.get(list_field) or []:
+                    if value not in values:
+                        values.append(value)
+
+            if current.get("verification_level") in (None, "", "single-public-source") and incoming.get("verification_level"):
+                current["verification_level"] = incoming["verification_level"]
+
+    return sorted(merged.values(), key=lambda row: row.get("date") or "", reverse=True)
+
+
+def match_day_distance(first: Any, second: Any) -> int | None:
+    try:
+        return abs((date.fromisoformat(str(first)) - date.fromisoformat(str(second))).days)
+    except (TypeError, ValueError):
+        return None
+
+
+STAT_PAIR_FIELDS = (
+    "shots_home", "shots_away", "sot_home", "sot_away",
+    "corners_home", "corners_away", "yellow_home", "yellow_away",
+    "red_home", "red_away",
+)
+STAT_CATEGORY_FIELDS = {
+    "shots": ("shots_home", "shots_away"),
+    "shots_on_target": ("sot_home", "sot_away"),
+    "corners": ("corners_home", "corners_away"),
+    "yellow_cards": ("yellow_home", "yellow_away"),
+    "red_cards": ("red_home", "red_away"),
+}
+
+
+def same_fixture_result(first: dict[str, Any], second: dict[str, Any], max_days: int = 1) -> bool:
+    """Match two provider rows only when oriented teams and final score agree."""
+    if not (
+        same_team(first.get("home"), second.get("home"))
+        and same_team(first.get("away"), second.get("away"))
+        and first.get("home_goals") == second.get("home_goals")
+        and first.get("away_goals") == second.get("away_goals")
+    ):
+        return False
+    delta = match_day_distance(first.get("date"), second.get("date"))
+    return delta is not None and delta <= max_days
+
+
+def enrich_matches_from_pool(
+    targets: list[dict[str, Any]],
+    pool: list[dict[str, Any]],
+    max_days: int = 1,
+) -> list[dict[str, Any]]:
+    """Attach stats only from a unique fixture with identical teams and score."""
+    output = []
+    for target in targets or []:
+        base = dict(target)
+        candidates = [
+            row for row in pool or []
+            if row is not target
+            and not row.get("data_conflict", False)
+            and same_fixture_result(base, row, max_days=max_days)
+            and any(row.get(field) is not None for field in STAT_PAIR_FIELDS)
+        ]
+        if candidates:
+            distances = [
+                match_day_distance(base.get("date"), row.get("date"))
+                for row in candidates
+            ]
+            nearest = min(value for value in distances if value is not None)
+            selected = [
+                row for row, distance in zip(candidates, distances)
+                if distance == nearest
+            ]
+            aligned = []
+            for candidate in selected:
+                copy = dict(candidate)
+                copy["date"] = base["date"]
+                aligned.append(copy)
+            base = merge_matches([[base], aligned])[0]
+        output.append(base)
+    return sorted(output, key=lambda row: row.get("date") or "", reverse=True)
+
+
+def stats_categories_coverage(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Counts matches where both team values are available for each category."""
+    total = len(rows or [])
+    coverage = {}
+    for category, fields in STAT_CATEGORY_FIELDS.items():
+        available = sum(
+            1 for row in rows or []
+            if row.get(fields[0]) is not None and row.get(fields[1]) is not None
+        )
+        coverage[category] = {"available": available, "total": total}
+    return coverage
+
+
+def public_match_stats_needed(row: dict[str, Any]) -> bool:
+    available = sum(
+        1 for fields in STAT_CATEGORY_FIELDS.values()
+        if row.get(fields[0]) is not None and row.get(fields[1]) is not None
+    )
+    return available < len(STAT_CATEGORY_FIELDS)
+
+
+def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
+    """Return the non-conflicting fixtures involving a team, newest first."""
+    selected = [
+        row for row in rows or []
+        if isinstance(row, dict)
+        and not row.get("data_conflict", False)
+        and (same_team(team, row.get("home")) or same_team(team, row.get("away")))
+    ]
+    return sorted(selected, key=lambda row: row.get("date") or "", reverse=True)
+
+
+def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
+    """Orient a raw home/away fixture from the requested team's perspective.
+
+    A total statistic is only exposed when both sides have a value; missing
+    opponent statistics are never treated as zero.
+    """
+    is_home = same_team(team, row.get("home"))
+    is_away = same_team(team, row.get("away"))
+    if not is_home and not is_away:
+        raise ValueError(f"{team!r} does not participate in this fixture.")
+
+    own_side = "home" if is_home else "away"
+    opponent_side = "away" if is_home else "home"
+    own_goals = row["home_goals"] if is_home else row["away_goals"]
+    opponent_goals = row["away_goals"] if is_home else row["home_goals"]
+    if own_goals > opponent_goals:
+        result = "V"
+    elif own_goals < opponent_goals:
+        result = "D"
+    else:
+        result = "E"
+
+    def side_value(stat: str, side: str):
+        return row.get(f"{stat}_{side}")
+
+    def total_value(stat: str):
+        home_value = row.get(f"{stat}_home")
+        away_value = row.get(f"{stat}_away")
+        if home_value is None or away_value is None:
+            return None
+        return home_value + away_value
+
+    first_goal_known = bool(row.get("first_goal_known", False))
+    first_goal_side = row.get("first_goal_side")
+    return {
+        **row,
+        "team_side": own_side,
+        "opponent": row["away"] if is_home else row["home"],
+        "team_goals": own_goals,
+        "opponent_goals": opponent_goals,
+        "total_goals": own_goals + opponent_goals,
+        "result": result,
+        "both_teams_scored": own_goals > 0 and opponent_goals > 0,
+        "clean_sheet": opponent_goals == 0,
+        "conceded_goal": opponent_goals > 0,
+        "team_first_to_score": (
+            first_goal_side == own_side if first_goal_known else None
+        ),
+        "team_first_to_concede": (
+            first_goal_side == opponent_side if first_goal_known else None
+        ),
+        "team_shots": side_value("shots", own_side),
+        "opponent_shots": side_value("shots", opponent_side),
+        "total_shots": total_value("shots"),
+        "team_sot": side_value("sot", own_side),
+        "opponent_sot": side_value("sot", opponent_side),
+        "total_sot": total_value("sot"),
+        "team_corners": side_value("corners", own_side),
+        "opponent_corners": side_value("corners", opponent_side),
+        "total_corners": total_value("corners"),
+        "team_yellow": side_value("yellow", own_side),
+        "opponent_yellow": side_value("yellow", opponent_side),
+        "total_yellow": total_value("yellow"),
+        "team_red": side_value("red", own_side),
+        "opponent_red": side_value("red", opponent_side),
+        "total_red": total_value("red"),
+    }
+
+
+def make_match(
+    *,
+    date_value: Any,
+    home: Any,
+    away: Any,
+    gh: Any,
+    ga: Any,
+    hth: Any = None,
+    hta: Any = None,
+    competition: str = "",
+    source: str = "",
+    shots_h: Any = None,
+    shots_a: Any = None,
+    sot_h: Any = None,
+    sot_a: Any = None,
+    corners_h: Any = None,
+    corners_a: Any = None,
+    yellow_h: Any = None,
+    yellow_a: Any = None,
+    red_h: Any = None,
+    red_a: Any = None,
+    first_goal_side: str | None = None,
+    first_goal_known: bool = False,
+) -> dict[str, Any] | None:
+    d = parse_date(date_value)
+    h, a = str(home or "").strip(), str(away or "").strip()
+    home_goals, away_goals = parse_int(gh), parse_int(ga)
+    if not d or not h or not a or home_goals is None or away_goals is None:
+        return None
+    return {
+        "date": d, "home": h, "away": a,
+        "home_goals": home_goals, "away_goals": away_goals,
+        "ht_home": parse_int(hth), "ht_away": parse_int(hta),
+        "shots_home": parse_int(shots_h), "shots_away": parse_int(shots_a),
+        "sot_home": parse_int(sot_h), "sot_away": parse_int(sot_a),
+        "corners_home": parse_int(corners_h), "corners_away": parse_int(corners_a),
+        "yellow_home": parse_int(yellow_h), "yellow_away": parse_int(yellow_a),
+        "red_home": parse_int(red_h), "red_away": parse_int(red_a),
+        "first_goal_side": first_goal_side,
+        "first_goal_known": bool(first_goal_known),
+        "competition": competition or "Competición no identificada",
+        "sources": [source] if source else [],
+        "data_conflict": False,
+        "score_conflicts": [],
+    }
+
+def first_goal_map(goal_rows: list[dict[str, str]]) -> dict[tuple[str, str, str], str | None]:
+    buckets: dict[tuple[str, str, str], list[dict[str, str]]] = defaultdict(list)
+    for row in goal_rows:
+        key = (parse_date(row.get("date")) or "", norm(row.get("home")), norm(row.get("away")))
+        if key[0]:
+            buckets[key].append(row)
+    out: dict[tuple[str, str, str], str | None] = {}
+    for key, rows in buckets.items():
+        def minute(row):
+            try:
+                return float(row.get("minute") or 9999)
+            except ValueError:
+                return 9999
+        rows.sort(key=minute)
+        first = rows[0]
+        sh, sa = parse_int(first.get("score_home")), parse_int(first.get("score_away"))
+        if sh is not None and sa is not None:
+            if sh > sa:
+                out[key] = "home"
+            elif sa > sh:
+                out[key] = "away"
+            else:
+                out[key] = None
+    return out
+
+async def load_football_charts() -> list[dict[str, Any]]:
+    text = await get_text(FOOTBALL_CHARTS_CSV, ttl_hours=24)
+    output = []
+    for row in csv_rows(text):
+        result = row.get("ft_result") or ""
+        if ":" in result:
+            try:
+                gh, ga = [int(x) for x in result.split(":", 1)]
+            except ValueError:
+                gh, ga = parse_int(row.get("home_goals")), parse_int(row.get("away_goals"))
+        else:
+            gh, ga = parse_int(row.get("home_goals")), parse_int(row.get("away_goals"))
+        halftime = row.get("ht_result") or ""
+        hth = halftime.split(":")[0] if ":" in halftime else None
+        hta = halftime.split(":")[1] if ":" in halftime else None
+        match = make_match(
+            date_value=row.get("match_date"), home=row.get("home_team"), away=row.get("away_team"),
+            gh=gh, ga=ga, hth=hth, hta=hta,
+            competition=f'{row.get("country") or ""} · {row.get("league_name") or row.get("league") or ""}',
+            source="Football Charts 2023–2026",
+            first_goal_known=(gh == 0 and ga == 0),
+        )
+        if match:
+            match["_country"] = row.get("country") or ""
+            match["_league_name"] = row.get("league_name") or ""
+            output.append(match)
+    return output
+
+def league_codes_for_team(history_rows: list[dict[str, Any]], team: str) -> set[str]:
+    codes = set()
+    for row in history_rows:
+        if same_team(team, row["home"]) or same_team(team, row["away"]):
+            key = (norm(row.get("_country")), norm(row.get("_league_name")))
+            code = FD_MAP.get(key)
+            if code:
+                codes.add(code)
+    # Fallback league routing for well-known clubs missing from the seed provider.
+    if norm(team) in {"sevilla", "sevilla fc"}:
+        codes.add("SP1")
+    if norm(team) in {"malaga", "malaga cf"}:
+        codes.add("SP2")
+    return codes
+
+async def load_football_data(codes: set[str]) -> list[dict[str, Any]]:
+    if not codes:
+        return []
+    urls = [
+        (code, season, FOOTBALL_DATA_BASE.format(season=season, league=code))
+        for code in sorted(codes) for season in SEASONS_FD
+    ]
+    sem = asyncio.Semaphore(10)
+    fetched = await asyncio.gather(*(bounded_fetch(url, sem) for _, _, url in urls))
+    by_url = {url: text for url, text in fetched if text}
+    output = []
+    for code, season, url in urls:
+        for row in csv_rows(by_url.get(url, "")):
+            ht = parse_int(row.get("HTHG"))
+            at = parse_int(row.get("HTAG"))
+            gh = parse_int(row.get("FTHG"))
+            ga = parse_int(row.get("FTAG"))
+            first_side = None
+            first_known = False
+            if gh == 0 and ga == 0:
+                first_known = True
+            elif ht is not None and at is not None and ((ht > 0 and at == 0) or (at > 0 and ht == 0)):
+                first_side = "home" if ht > 0 else "away"
+                first_known = True
+            match = make_match(
+                date_value=row.get("Date"), home=row.get("HomeTeam"), away=row.get("AwayTeam"),
+                gh=gh, ga=ga, hth=ht, hta=at,
+                competition=f"Football-data {code} {season}",
+                source="football-data.co.uk 2021–2026",
+                shots_h=row.get("HS"), shots_a=row.get("AS"),
+                sot_h=row.get("HST"), sot_a=row.get("AST"),
+                corners_h=row.get("HC"), corners_a=row.get("AC"),
+                yellow_h=row.get("HY"), yellow_a=row.get("AY"),
+                red_h=row.get("HR"), red_a=row.get("AR"),
+                first_goal_side=first_side, first_goal_known=first_known,
+            )
+            if match:
+                output.append(match)
+    return output
+
+
+def open_matchday_season_code(today: date | None = None) -> str:
+    current = today or date.today()
+    start_year = current.year if current.month >= 8 else current.year - 1
+    return f"{str(start_year)[-2:]}{str(start_year + 1)[-2:]}"
+
+
+def open_matchday_folders_for_analysis(
+    league_codes: set[str],
+    team_matches: list[dict[str, Any]],
+) -> list[str]:
+    folders = {
+        OPEN_MATCHDAY_CODE_FOLDERS[code]
+        for code in league_codes or set()
+        if code in OPEN_MATCHDAY_CODE_FOLDERS
+    }
+    for row in team_matches or []:
+        competition = norm(row.get("competition"))
+        for name, folder in OPEN_MATCHDAY_EXTRA_FOLDERS.items():
+            if name in competition:
+                folders.add(folder)
+    return sorted(folders)
+
+
+async def load_open_matchday_current_season(
+    league_codes: set[str],
+    team_matches: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Loads only the relevant current-season public CSV files; no API key or sports API."""
+    season = open_matchday_season_code()
+    folders = open_matchday_folders_for_analysis(league_codes, team_matches)
+    if not folders:
+        return [], [], {"season": season, "files_requested": 0, "files_loaded": 0, "rows": 0}
+
+    semaphore = asyncio.Semaphore(8)
+
+    async def fetch(folder: str):
+        url = f"{OPEN_MATCHDAY_RAW_BASE}/{folder}/results_{season}.csv"
+        async with semaphore:
+            try:
+                body = await get_text(url, ttl_hours=12)
+                return folder, url, body, None
+            except Exception as exc:
+                return folder, url, None, f"{type(exc).__name__}"
+
+    fetched = await asyncio.gather(*(fetch(folder) for folder in folders))
+    output: list[dict[str, Any]] = []
+    errors: list[str] = []
+    loaded = 0
+    for folder, url, body, error in fetched:
+        if not body:
+            errors.append(f"open-matchday {folder}: {error or 'sin datos'}")
+            continue
+        loaded += 1
+        for source_row in csv_rows(body):
+            match = make_match(
+                date_value=source_row.get("date"),
+                home=source_row.get("home"),
+                away=source_row.get("away"),
+                gh=source_row.get("ft_home"),
+                ga=source_row.get("ft_away"),
+                hth=source_row.get("ht_home"),
+                hta=source_row.get("ht_away"),
+                competition=folder.split("/", 1)[-1].replace("_", " "),
+                source=f'open-matchday ({source_row.get("source") or "public CSV"})',
+                shots_h=source_row.get("home_shots"),
+                shots_a=source_row.get("away_shots"),
+                sot_h=source_row.get("home_target"),
+                sot_a=source_row.get("away_target"),
+                corners_h=source_row.get("home_corners"),
+                corners_a=source_row.get("away_corners"),
+                yellow_h=source_row.get("home_yellow"),
+                yellow_a=source_row.get("away_yellow"),
+                red_h=source_row.get("home_red"),
+                red_a=source_row.get("away_red"),
+            )
+            if not match:
+                continue
+            match["source_urls"] = [
+                url.replace("raw.githubusercontent.com", "github.com").replace("/master/", "/blob/master/")
+            ]
+            match["source_checks"] = ["open-matchday CSV · temporada actual"]
+            match["verification_level"] = "open-matchday current-season result"
+            output.append(match)
+
+    details = {
+        "season": season,
+        "folders": folders,
+        "files_requested": len(folders),
+        "files_loaded": loaded,
+        "rows": len(output),
+    }
+    return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
+
+
+async def load_open_matchday_all_current_season() -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Loads the public current-season results CSVs for all indexed competitions."""
+    season = open_matchday_season_code()
+    errors: list[str] = []
+    try:
+        index_text = await get_text(OPEN_MATCHDAY_INDEX_URL, ttl_hours=12)
+    except Exception as exc:
+        return [], [f"open-matchday index: {type(exc).__name__}"], {
+            "season": season, "files_requested": 0, "files_loaded": 0, "rows": 0,
+        }
+
+    folders = sorted(set(re.findall(
+        r"(?m)^\|\s*\x60([^\x60]+)\x60\s*\|",
+        index_text or "",
+    )))
+    if not folders:
+        errors.append("open-matchday: no se pudieron leer las carpetas del índice de competiciones.")
+        return [], errors, {
+            "season": season, "files_requested": 0, "files_loaded": 0, "rows": 0,
+        }
+
+    semaphore = asyncio.Semaphore(12)
+
+    async def fetch(folder: str):
+        url = f"{OPEN_MATCHDAY_RAW_BASE}/data/{folder}/results_{season}.csv"
+        async with semaphore:
+            try:
+                return folder, url, await get_text(url, ttl_hours=12), None
+            except Exception as exc:
+                return folder, url, None, type(exc).__name__
+
+    fetched = await asyncio.gather(*(fetch(folder) for folder in folders))
+    output: list[dict[str, Any]] = []
+    loaded = 0
+    failed = []
+    for folder, url, body, error in fetched:
+        if not body:
+            failed.append(f"{folder}: {error or 'sin respuesta'}")
+            continue
+        loaded += 1
+        source_url = (
+            url.replace("raw.githubusercontent.com", "github.com")
+            .replace("/master/", "/blob/master/")
+        )
+        for source_row in csv_rows(body):
+            match = make_match(
+                date_value=source_row.get("date"),
+                home=source_row.get("home"),
+                away=source_row.get("away"),
+                gh=source_row.get("ft_home"),
+                ga=source_row.get("ft_away"),
+                hth=source_row.get("ht_home"),
+                hta=source_row.get("ht_away"),
+                competition=folder.replace("_", " "),
+                source=f'open-matchday ({source_row.get("source") or "public CSV"})',
+                shots_h=source_row.get("home_shots"),
+                shots_a=source_row.get("away_shots"),
+                sot_h=source_row.get("home_target"),
+                sot_a=source_row.get("away_target"),
+                corners_h=source_row.get("home_corners"),
+                corners_a=source_row.get("away_corners"),
+                yellow_h=source_row.get("home_yellow"),
+                yellow_a=source_row.get("away_yellow"),
+                red_h=source_row.get("home_red"),
+                red_a=source_row.get("away_red"),
+            )
+            if not match:
+                continue
+            match["source_urls"] = [source_url]
+            match["source_checks"] = ["open-matchday current-season registry CSV"]
+            match["verification_level"] = "public current-season results CSV"
+            match["stats_provider"] = source_row.get("source") or "open-matchday"
+            output.append(match)
+
+    if failed:
+        errors.append(
+            f"open-matchday: {len(failed)}/{len(folders)} archivos no disponibles; "
+            + "; ".join(failed[:8])
+        )
+    details = {
+        "season": season,
+        "files_requested": len(folders),
+        "files_loaded": loaded,
+        "files_failed": len(failed),
+        "rows": len(output),
+        "scope": "all indexed current-season competitions",
+    }
+    return sorted(output, key=lambda row: row["date"], reverse=True), errors, details
+
+
+def current_official_team_rows(
+    rows: list[dict[str, Any]],
+    team: str,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Selects the newest verified current-season official match rows for a club."""
+    team_matches = []
+    for row in rows or []:
+        if row.get("data_conflict", False):
+            continue
+        if not (same_team(row.get("home"), team) or same_team(row.get("away"), team)):
+            continue
+        competition = norm(row.get("competition"))
+        if any(word in competition for word in ("friendly", "amistoso", "club friendly")):
+            continue
+        if not row.get("date") or not row.get("home") or not row.get("away"):
+            continue
+        if row.get("home_goals") is None or row.get("away_goals") is None:
+            continue
+        team_matches.append(row)
+    merged = merge_matches([team_matches])
+    return sorted(merged, key=lambda row: row.get("date") or "", reverse=True)[:limit]
+
+
+
+
+class HTMLTableCollector(HTMLParser):
+    """Extracts simple HTML tables without adding a third-party dependency."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables = []
+        self.depth = 0
+        self.table = None
+        self.row = None
+        self.cell = None
+        self.skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in {"script", "style", "noscript"}:
+            self.skip_depth += 1
+            return
+        if self.skip_depth:
+            return
+        if tag == "table":
+            self.depth += 1
+            if self.depth == 1:
+                self.table = []
+        elif self.depth == 1 and tag == "tr":
+            self.row = []
+        elif self.depth == 1 and tag in {"td", "th"}:
+            self.cell = []
+        elif self.depth == 1 and tag == "br" and self.cell is not None:
+            self.cell.append(" ")
+        elif self.depth == 1 and tag == "img" and self.cell is not None:
+            values = dict(attrs)
+            label = values.get("alt") or values.get("title")
+            if label:
+                self.cell.append(label + " ")
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in {"script", "style", "noscript"} and self.skip_depth:
+            self.skip_depth -= 1
+            return
+        if self.skip_depth:
+            return
+        if self.depth == 1 and tag in {"td", "th"} and self.cell is not None:
+            value = re.sub(r"\s+", " ", "".join(self.cell)).strip()
+            if self.row is not None:
+                self.row.append(value)
+            self.cell = None
+        elif self.depth == 1 and tag == "tr":
+            if self.row and self.table is not None:
+                self.table.append(self.row)
+            self.row = None
+        elif tag == "table" and self.depth:
+            self.depth -= 1
+            if self.depth == 0 and self.table is not None:
+                if self.table:
+                    self.tables.append(self.table)
+                self.table = None
+
+    def handle_data(self, data):
+        if not self.skip_depth and self.cell is not None:
+            self.cell.append(data)
+
+
+def extract_html_tables(page: str) -> list[list[list[str]]]:
+    parser = HTMLTableCollector()
+    parser.feed(page or "")
+    return parser.tables
+
+
+def find_game_table(tables: list[list[list[str]]]):
+    for table in tables:
+        for header_index, row in enumerate(table[:12]):
+            heads = [norm(value) for value in row]
+            date_index = next((i for i, h in enumerate(heads) if h in {"date", "match date"}), None)
+            opponent_index = next((i for i, h in enumerate(heads) if h in {"opponent", "opposition"}), None)
+            score_index = next((i for i, h in enumerate(heads) if h in {"score", "result"}), None)
+            if date_index is not None and opponent_index is not None and score_index is not None:
+                return table, header_index, heads, date_index, opponent_index, score_index
+    return None
+
+
+def parse_score_pair(value: Any) -> tuple[int | None, int | None]:
+    match = re.search(r"(?<!\d)(\d+)\s*[-–:]\s*(\d+)(?!\d)", str(value or ""))
+    if not match:
+        return None, None
+    return int(match.group(1)), int(match.group(2))
+
+
+def statz_slug(team: str) -> str:
+    overrides = {
+        "abha saudi club": "abha",
+        "al kholood saudi club": "al-kholood",
+        "al draih": "al-diraiyah",
+        "al qadsiah": "al-qadsiah",
+        "al taawon": "al-taawoun",
+        "al taee": "al-taee",
+        "al orobah": "al-orobah",
+        "neom": "neom-sc",
+        "barcelona": "fc-barcelona",
+        "fc barcelona": "fc-barcelona",
+        "barca": "fc-barcelona",
+    }
+    normalized = norm(team)
+    return overrides.get(normalized, normalized.replace(" ", "-"))
+
+
+def statz_side_and_opponent(value: str) -> tuple[str | None, str]:
+    raw = str(value or "").strip()
+    match = re.search(r"\(([HA])\)\s*$", raw, re.IGNORECASE)
+    if not match:
+        return None, raw
+    side = match.group(1).upper()
+    opponent = re.sub(r"\s*\([HA]\)\s*$", "", raw, flags=re.IGNORECASE).strip()
+    return side, opponent
+
+
+class HTMLTextCollector(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style", "noscript", "svg"}:
+            self.skip += 1
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style", "noscript", "svg"} and self.skip:
+            self.skip -= 1
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+
+def html_text(page: str) -> str:
+    parser = HTMLTextCollector()
+    parser.feed(page or "")
+    return re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
+
+
+def extract_statz_page_meta(team: str, page: str) -> dict[str, Any]:
+    plain = html_text(page)
+    updated_date = None
+    updated = re.search(r"\bUpdated\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})", plain, re.IGNORECASE)
+    if updated:
+        updated_date = parse_date(updated.group(1))
+
+    fixture = re.search(
+        r"\bplay\s+(.+?)\s+on\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+"
+        r"(\d{1,2}\s+[A-Za-z]+\s+\d{4})(?:\s+at\s+(\d{1,2}:\d{2}))?",
+        plain,
+        re.IGNORECASE,
+    )
+    next_fixture = None
+    if fixture:
+        opponent_text = fixture.group(1).strip(" ,.")
+        fixture_date = parse_date(fixture.group(2))
+        venue_text = norm(opponent_text)
+        is_home = "home" in venue_text or "at home" in venue_text
+        is_away = "away" in venue_text
+        opponent = re.sub(
+            r"\b(?:at home|home|away|at)\b", " ", opponent_text, flags=re.IGNORECASE
+        )
+        opponent = re.sub(r"\s+", " ", opponent).strip(" ,.")
+        if fixture_date and opponent:
+            fixture_links = re.findall(r"""href=["']([^"']*/h2h/[^"']+)["']""", page, re.IGNORECASE)
+            fixture_url = None
+            for link in fixture_links:
+                absolute = link if link.startswith("http") else "https://statz.ai" + link
+                slug = urlparse(absolute).path.lower()
+                if statz_slug(team) in slug and statz_slug(opponent) in slug:
+                    fixture_url = absolute
+                    break
+            if not fixture_url and fixture_links:
+                link = fixture_links[0]
+                fixture_url = link if link.startswith("http") else "https://statz.ai" + link
+            next_fixture = {
+                "date": fixture_date,
+                "opponent": opponent,
+                "is_home": is_home and not is_away,
+                "team": team,
+                "kickoff_uk": fixture.group(3),
+                "url": fixture_url,
+            }
+            if next_fixture["is_home"]:
+                next_fixture["home"], next_fixture["away"] = team, opponent
+            else:
+                next_fixture["home"], next_fixture["away"] = opponent, team
+    return {"updated_date": updated_date, "next_fixture": next_fixture}
+
+
+def unwrap_search_url(href: str) -> str:
+    try:
+        value = str(href or "").strip()
+        if value.startswith("//"):
+            value = "https:" + value
+        elif value.startswith("/l/?") or value.startswith("/l/??"):
+            value = "https://duckduckgo.com" + value
+        elif value.startswith("/ck/a?"):
+            value = "https://www.bing.com" + value
+
+        parsed = urlparse(value)
+        params = parse_qs(parsed.query)
+        host = (parsed.hostname or "").lower()
+        if "duckduckgo.com" in host and params.get("uddg"):
+            return unquote(params["uddg"][0])
+        if "google." in host and params.get("q"):
+            return unquote(params["q"][0])
+        if "bing.com" in host and params.get("u"):
+            token = params["u"][0]
+            if token.startswith("a1"):
+                token = token[2:]
+            try:
+                padding = "=" * (-len(token) % 4)
+                decoded = base64.urlsafe_b64decode(token + padding).decode("utf-8", "ignore")
+                if decoded.startswith("http"):
+                    return decoded
+            except Exception:
+                pass
+        return value
+    except Exception:
+        return href
+
+
+def flexible_team_pattern(team: str) -> str:
+    aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
+    aliases.add(norm(team))
+    patterns = []
+    for alias in sorted((value for value in aliases if value), key=len, reverse=True):
+        tokens = alias.split()
+        patterns.append(
+            r"(?<![A-Za-z0-9])"
+            + r"[\s\-_]+".join(re.escape(token) for token in tokens)
+            + r"(?![A-Za-z0-9])"
+        )
+    return "(?:" + "|".join(patterns) + ")" if patterns else r"(?!)"
+
+
+class PublicSearchResultsParser(HTMLParser):
+    """Reads ordinary Bing/ DuckDuckGo HTML search-result pages; no API or key."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.entries = []
+        self.current = None
+        self.item_tag = None
+        self.depth = 0
+        self.capture = None
+        self.capture_tag = None
+        self.title_parts = []
+        self.snippet_parts = []
+
+    def _finish_capture(self):
+        if self.current is None or self.capture is None:
+            return
+        value = re.sub(r"\s+", " ", " ".join(
+            self.title_parts if self.capture == "title" else self.snippet_parts
+        )).strip()
+        if value:
+            key = "title" if self.capture == "title" else "snippet"
+            self.current[key] = value
+        self.capture = None
+        self.capture_tag = None
+        self.title_parts = []
+        self.snippet_parts = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = set((attrs.get("class") or "").split())
+        if self.current is None:
+            if (tag == "li" and "b_algo" in classes) or (tag == "div" and "result" in classes):
+                self.current = {"url": "", "title": "", "snippet": ""}
+                self.item_tag = tag
+                self.depth = 1
+            return
+
+        if tag in {"div", "li", "article"}:
+            self.depth += 1
+        if tag == "a":
+            href = attrs.get("href", "")
+            resolved_href = unwrap_search_url(href) if href.startswith("http") else href
+            if resolved_href.startswith("http") and not self.current["url"]:
+                self.current["url"] = resolved_href
+            if "result__a" in classes and not self.current["title"]:
+                self.capture, self.capture_tag = "title", "a"
+                self.title_parts = []
+            elif "result__snippet" in classes:
+                self.capture, self.capture_tag = "snippet", "a"
+                self.snippet_parts = []
+        if tag == "h2" and not self.current["title"]:
+            self.capture, self.capture_tag = "title", "h2"
+            self.title_parts = []
+        if tag == "p" and not self.current["snippet"]:
+            self.capture, self.capture_tag = "snippet", "p"
+            self.snippet_parts = []
+
+    def handle_endtag(self, tag):
+        if self.current is None:
+            return
+        if self.capture_tag == tag:
+            self._finish_capture()
+        if tag in {"div", "li", "article"}:
+            self.depth -= 1
+            if self.depth <= 0:
+                if self.current.get("url") and self.current.get("title"):
+                    self.entries.append(self.current)
+                self.current = None
+                self.item_tag = None
+                self.depth = 0
+
+    def handle_data(self, data):
+        if self.capture == "title":
+            self.title_parts.append(data)
+        elif self.capture == "snippet":
+            self.snippet_parts.append(data)
+
+
+def parse_search_results(page: str) -> list[dict[str, str]]:
+    parser = PublicSearchResultsParser()
+    parser.feed(page or "")
+    return parser.entries
+
+
+def date_mentioned(text: str, date_value: str) -> bool:
+    try:
+        d = datetime.strptime(date_value, "%Y-%m-%d").date()
+    except ValueError:
+        return False
+    variants = []
+    for offset in (-1, 0, 1):
+        candidate = d + timedelta(days=offset)
+        variants.extend([
+            candidate.isoformat(),
+            f"{candidate.day} {candidate.strftime('%B %Y')}",
+            f"{candidate.day} {candidate.strftime('%b %Y')}",
+            f"{candidate.strftime('%B')} {candidate.day}, {candidate.year}",
+            f"{candidate.strftime('%b')} {candidate.day}, {candidate.year}",
+            f"{candidate.day} {candidate.strftime('%B')}, {candidate.year}",
+            candidate.strftime("%d/%m/%Y"),
+            candidate.strftime("%d/%m/%y"),
+            f"{candidate.day}/{candidate.month}/{candidate.year}",
+            f"{candidate.month}/{candidate.day}/{candidate.year}",
+            candidate.strftime("%Y/%m/%d"),
+        ])
+    ntext = norm(text)
+    return any(norm(item) in ntext for item in variants)
+
+
+def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] | None:
+    raw = re.sub(r"\s+", " ", html_text(text))
+    if not raw:
+        return None
+    h = flexible_team_pattern(home)
+    a = flexible_team_pattern(away)
+    score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", raw))
+    for score in score_matches:
+        left = raw[max(0, score.start() - 160):score.start()]
+        right = raw[score.end():min(len(raw), score.end() + 160)]
+        if re.search(h, left, re.IGNORECASE) and re.search(a, right, re.IGNORECASE):
+            return int(score.group(1)), int(score.group(2))
+        if re.search(a, left, re.IGNORECASE) and re.search(h, right, re.IGNORECASE):
+            return int(score.group(2)), int(score.group(1))
+    labelled = re.search(
+        r"(?:full\s*time|fulltime|final\s*score|match\s*finished|finished\s*result|result)\s*[:\-]?\s*"
+        r"(\d{1,2})\s*[-–:]\s*(\d{1,2})",
+        raw,
+        re.IGNORECASE,
+    )
+    if labelled and re.search(h, raw, re.IGNORECASE) and re.search(a, raw, re.IGNORECASE):
+        hpos = re.search(h, raw, re.IGNORECASE).start()
+        apos = re.search(a, raw, re.IGNORECASE).start()
+        pair = (int(labelled.group(1)), int(labelled.group(2)))
+        return pair if hpos < apos else (pair[1], pair[0])
+    return None
+
+
+async def verify_public_fixture(home: str, away: str, match_date: str) -> dict[str, Any]:
+    """Requires two independent public HTML sources to agree on a completed result."""
+    try:
+        d = datetime.strptime(match_date, "%Y-%m-%d").date()
+    except ValueError:
+        return {"ok": False, "error": "Fecha de partido inválida."}
+    date_label = f"{d.day} {d.strftime('%B %Y')}"
+    query = f'"{home}" "{away}" "{date_label}" football final score'
+    search_urls = [
+        "https://www.bing.com/search?q=" + quote_plus(query) + "&count=10",
+        "https://html.duckduckgo.com/html/?q=" + quote_plus(query),
+    ]
+    semaphore = asyncio.Semaphore(4)
+
+    async def fetch(url: str):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=0)
+            except Exception:
+                return url, None
+
+    search_pages = await asyncio.gather(*(fetch(url) for url in search_urls))
+    entries = []
+    for _, page in search_pages:
+        if page:
+            entries.extend(parse_search_results(page))
+    unique = {}
+    for entry in entries:
+        url = entry.get("url", "")
+        domain = (urlparse(url).hostname or "").lower()
+        if not url.startswith("http") or not domain:
+            continue
+        if any(x in domain for x in ("bing.com", "duckduckgo.com", "google.com", "statz.ai")):
+            continue
+        unique[url] = entry
+
+    candidates = list(unique.values())[:10]
+    pages_to_fetch = []
+    for entry in candidates:
+        result_text = entry.get("title", "") + " " + entry.get("snippet", "")
+        if date_mentioned(result_text, match_date):
+            score = extract_oriented_score(result_text, home, away)
+            if score:
+                domain = (urlparse(entry["url"]).hostname or "").lower().removeprefix("www.")
+                pages_to_fetch.append({
+                    "score": score, "domain": domain, "url": entry["url"],
+                })
+
+    async def fetch_candidate(entry):
+        async with semaphore:
+            try:
+                return entry, await get_text(entry["url"], ttl_hours=2)
+            except Exception:
+                return entry, None
+
+    need_page_fetch = [
+        item for item in candidates
+        if not any(x["url"] == item["url"] for x in pages_to_fetch)
+    ][:6]
+    fetched_pages = await asyncio.gather(*(fetch_candidate(item) for item in need_page_fetch))
+    for entry, page in fetched_pages:
+        if not page or not date_mentioned(page, match_date):
+            continue
+        score = extract_oriented_score(page, home, away)
+        if not score:
+            continue
+        domain = (urlparse(entry["url"]).hostname or "").lower().removeprefix("www.")
+        pages_to_fetch.append({"score": score, "domain": domain, "url": entry["url"]})
+
+    by_score: dict[tuple[int, int], dict[str, set[str]]] = {}
+    for item in pages_to_fetch:
+        bucket = by_score.setdefault(item["score"], {"domains": set(), "urls": set()})
+        bucket["domains"].add(item["domain"])
+        bucket["urls"].add(item["url"])
+
+    winners = [
+        (score, data) for score, data in by_score.items()
+        if len(data["domains"]) >= 2
+    ]
+    if len(winners) == 1:
+        score, data = winners[0]
+        return {
+            "ok": True, "home_goals": score[0], "away_goals": score[1],
+            "domains": sorted(data["domains"]), "urls": sorted(data["urls"]),
+            "statz_url": None,
+        }
+    return {
+        "ok": False,
+        "error": (
+            "No se logró consenso entre dos fuentes públicas independientes."
+            if not winners else "Las fuentes públicas discrepan entre sí."
+        ),
+        "reports": [
+            {"score": f"{score[0]}-{score[1]}", "domains": sorted(data["domains"])}
+            for score, data in by_score.items()
+        ],
+    }
+
+
+class MetaDescriptionCollector(HTMLParser):
+    """Collects public metadata descriptions that some match pages server-render."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.values = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "meta":
+            return
+        values = {str(key).lower(): str(value or "") for key, value in attrs}
+        key = (values.get("name") or values.get("property") or "").lower()
+        content = values.get("content", "")
+        if content and key in {"description", "og:description", "twitter:description"}:
+            self.values.append(content)
+
+
+def public_match_page_text(page: str) -> str:
+    parser = MetaDescriptionCollector()
+    try:
+        parser.feed(page or "")
+    except Exception:
+        pass
+    visible = html_text(page or "")
+    return re.sub(r"\s+", " ", " ".join([visible, *parser.values])).strip()
+
+
+def extract_labelled_stat_pair(
+    text_value: str,
+    labels: tuple[str, ...],
+) -> tuple[int, int] | None:
+    """Finds two values immediately after a statistic label.
+
+    It deliberately does not read number pairs before a label: the preceding
+    number can be the away value of the previous statistic (e.g. total shots
+    followed immediately by shots on target).
+    """
+    raw = re.sub(r"\s+", " ", str(text_value or ""))
+    matches = []
+    for priority, label in enumerate(labels):
+        pattern = re.compile(
+            rf"(?:^|[^A-Za-z])(?:{label})"
+            rf"(?:\s*[:\-]\s*|\s+)"
+            rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
+            re.IGNORECASE,
+        )
+        found = pattern.search(raw)
+        if found:
+            matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
+    if not matches:
+        return None
+    _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
+    return first_value, second_value
+
+
+def team_mentioned_in_text(team: str, text_value: str) -> bool:
+    pattern = flexible_team_pattern(team)
+    return bool(pattern and re.search(pattern, text_value or "", re.IGNORECASE))
+
+
+def parse_public_match_stats_page(
+    fixture: dict[str, Any],
+    page: str,
+    source_url: str,
+) -> dict[str, Any] | None:
+    """Accept public match stats only after teams, date and full-time score match."""
+    plain = public_match_page_text(page)
+    if not plain:
+        return None
+    if not team_mentioned_in_text(fixture["home"], plain):
+        return None
+    if not team_mentioned_in_text(fixture["away"], plain):
+        return None
+    if not date_mentioned(plain, fixture["date"]):
+        return None
+
+    score = extract_oriented_score(plain, fixture["home"], fixture["away"])
+    expected = (fixture["home_goals"], fixture["away_goals"])
+    if score != expected:
+        return None
+
+    pairs = {
+        "shots": extract_labelled_stat_pair(plain, (
+            r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
+            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
+        )),
+        "sot": extract_labelled_stat_pair(plain, (
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"on\s+target",
+            r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
+        )),
+        "corners": extract_labelled_stat_pair(plain, (
+            r"corners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina",
+        )),
+        "yellow": extract_labelled_stat_pair(plain, (
+            r"yellow\s+cards?", r"tarjetas\s+amarillas?", r"amarillas?",
+        )),
+        "red": extract_labelled_stat_pair(plain, (
+            r"red\s+cards?", r"tarjetas\s+rojas?", r"rojas?",
+        )),
+    }
+    if not any(value is not None for value in pairs.values()):
+        return None
+
+    host = (urlparse(source_url).hostname or "fuente pública").lower().removeprefix("www.")
+    row = make_match(
+        date_value=fixture["date"],
+        home=fixture["home"],
+        away=fixture["away"],
+        gh=fixture["home_goals"],
+        ga=fixture["away_goals"],
+        competition=fixture.get("competition") or "Enfrentamiento directo",
+        source=f"estadísticas públicas de partido ({host})",
+        shots_h=pairs["shots"][0] if pairs["shots"] else None,
+        shots_a=pairs["shots"][1] if pairs["shots"] else None,
+        sot_h=pairs["sot"][0] if pairs["sot"] else None,
+        sot_a=pairs["sot"][1] if pairs["sot"] else None,
+        corners_h=pairs["corners"][0] if pairs["corners"] else None,
+        corners_a=pairs["corners"][1] if pairs["corners"] else None,
+        yellow_h=pairs["yellow"][0] if pairs["yellow"] else None,
+        yellow_a=pairs["yellow"][1] if pairs["yellow"] else None,
+        red_h=pairs["red"][0] if pairs["red"] else None,
+        red_a=pairs["red"][1] if pairs["red"] else None,
+    )
+    if not row:
+        return None
+    row["source_urls"] = [source_url]
+    row["source_checks"] = [host]
+    row["verification_level"] = "public match report · teams/date/score checked"
+    return row
+
+
+MATCH_STATS_DOMAINS = {
+    "sportinglife.com",
+    "espn.com",
+    "skysports.com",
+    "tribuna.com",
+}
+
+
+class SearchLinkCollector(HTMLParser):
+    """Collects outbound anchors from search HTML even when SERP wrappers change."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() == "a":
+            values = dict(attrs)
+            href = values.get("href", "")
+            if href:
+                self.current = {"url": unwrap_search_url(href), "parts": []}
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "a" and self.current is not None:
+            label = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
+            self.links.append({"url": self.current["url"], "title": label, "snippet": ""})
+            self.current = None
+
+
+def extract_public_search_links(page: str) -> list[dict[str, str]]:
+    parser = SearchLinkCollector()
+    try:
+        parser.feed(page or "")
+    except Exception:
+        pass
+    results = list(parser.links)
+    seen = {item.get("url") for item in results}
+
+    # Some SERPs embed external result URLs in script/config JSON rather than anchors.
+    for raw_url in re.findall(r"https?://[^\s\"'<>]+", page or ""):
+        url = unwrap_search_url(raw_url.rstrip("),.;"))
+        if url not in seen:
+            results.append({"url": url, "title": "", "snippet": ""})
+            seen.add(url)
+    return results
+
+
+async def find_sporting_life_match_url(
+    fixture: dict[str, Any],
+) -> tuple[str | None, list[str]]:
+    """Resolve a match URL from Sporting Life's public date fixtures pages."""
+    try:
+        match_day = date.fromisoformat(fixture["date"])
+    except (KeyError, ValueError):
+        return None, ["Sporting Life: fecha inválida para buscar el encuentro."]
+
+    days = [match_day + timedelta(days=offset) for offset in (-1, 0, 1)]
+    urls = [
+        f"https://www.sportinglife.com/football/fixtures-results/{day.isoformat()}"
+        for day in days
+    ]
+    semaphore = asyncio.Semaphore(3)
+
+    async def fetch_day(url: str):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=12), None
+            except Exception as exc:
+                return url, None, type(exc).__name__
+
+    pages = await asyncio.gather(*(fetch_day(url) for url in urls))
+    errors = []
+    matches = []
+    for page_url, page, error in pages:
+        if not page:
+            if error:
+                errors.append(f"Sporting Life {page_url.rsplit('/', 1)[-1]}: {error}")
+            continue
+        parser = MatchAnchorCollector()
+        try:
+            parser.feed(page)
+        except Exception:
+            continue
+        for link in parser.links:
+            href = urljoin("https://www.sportinglife.com", link.get("url") or "")
+            parsed = urlparse(href)
+            if parsed.hostname not in {"www.sportinglife.com", "sportinglife.com"}:
+                continue
+            if "/football/live/" not in parsed.path:
+                continue
+            identity = f'{link.get("text", "")} {parsed.path}'
+            if not team_mentioned_in_text(fixture["home"], identity):
+                continue
+            if not team_mentioned_in_text(fixture["away"], identity):
+                continue
+            matches.append(href)
+
+    unique = list(dict.fromkeys(matches))
+    if len(unique) == 1:
+        return unique[0], errors
+    if len(unique) > 1:
+        # Fixture date pages may link both the live score page and its stats page.
+        base_urls = {}
+        for url in unique:
+            path_value = urlparse(url).path.rstrip("/")
+            base = path_value.removesuffix("/stats")
+            base_urls[base] = url
+        if len(base_urls) == 1:
+            return next(iter(base_urls.values())), errors
+        return None, errors + [
+            f"Sporting Life: se encontraron {len(unique)} enlaces candidatos y no se pudo elegir uno sin ambigüedad."
+        ]
+    return None, errors
+
+
+async def fetch_sporting_life_match_stats(
+    fixture: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Resolve a dated fixture page, then parse the server-rendered detailed stats."""
+    match_url, errors = await find_sporting_life_match_url(fixture)
+    if not match_url:
+        return [], errors
+    parsed = urlparse(match_url)
+    path_value = parsed.path.rstrip("/")
+    stats_path = path_value if path_value.endswith("/stats") else path_value + "/stats"
+    stats_url = parsed._replace(path=stats_path).geturl()
+    try:
+        page = await get_text(stats_url, ttl_hours=24)
+    except Exception as exc:
+        return [], errors + [f"Sporting Life {stats_url}: {type(exc).__name__}"]
+    row = parse_public_match_stats_page(fixture, page, stats_url)
+    if not row:
+        return [], errors + [
+            f"Sporting Life {stats_url}: la ficha no coincidió en equipos, fecha y marcador, o no expuso las estadísticas."
+        ]
+    return [row], errors
+
+
+async def find_public_match_stats(
+    fixture: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Finds a public match report; accepts stats only after score/team/date checks."""
+    try:
+        d = date.fromisoformat(fixture["date"])
+    except (KeyError, ValueError):
+        return [], ["Estadísticas de partido: fecha inválida."]
+
+    date_labels = [
+        f"{d.day} {d.strftime('%B %Y')}",
+        f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
+    ]
+    names = f'{fixture["home"]} {fixture["away"]}'
+    # First use the date-indexed Sporting Life match centre; this avoids relying
+    # on search engines for matches whose report pages have numeric-only IDs.
+    resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
+    if resolved_rows:
+        return merge_matches([resolved_rows]), resolved_errors
+    query_templates = (
+        f'site:sportinglife.com/football/live {names} {d.year} statistics',
+        f'site:tribuna.com {names} {d.year} shots corners cards',
+        f'{names} "{date_labels[0]}" "shots on target" corners cards',
+    )
+    search_urls = []
+    for query in query_templates:
+        encoded = quote_plus(query)
+        search_urls.extend([
+            "https://www.bing.com/search?q=" + encoded + "&count=10",
+            "https://html.duckduckgo.com/html/?q=" + encoded,
+            "https://www.google.com/search?q=" + encoded + "&num=10",
+        ])
+
+    semaphore = asyncio.Semaphore(8)
+
+    async def fetch_search(url: str):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=6), None
+            except Exception as exc:
+                return url, None, type(exc).__name__
+
+    search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
+    errors = []
+    entries = []
+    engines_ok = 0
+    for search_url, page, error in search_results:
+        if error:
+            errors.append(f"buscador {urlparse(search_url).hostname}: {error}")
+            continue
+        engines_ok += 1
+        entries.extend(parse_search_results(page))
+        entries.extend(extract_public_search_links(page))
+
+    candidates = []
+    seen = set()
+    for entry in entries:
+        url = entry.get("url", "")
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if not url.startswith("http") or url in seen:
+            continue
+        if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
+            continue
+        if host == "sportinglife.com" and "/football/live/" not in parsed.path:
+            continue
+        if host == "tribuna.com" and "/match/" not in parsed.path:
+            continue
+        seen.add(url)
+
+        # Sporting Life stores the detailed statistics on a /stats sub-page.
+        if host == "sportinglife.com" and not parsed.path.rstrip("/").endswith("/stats"):
+            url = parsed._replace(path=parsed.path.rstrip("/") + "/stats").geturl()
+        candidates.append({"url": url, "title": entry.get("title", ""), "snippet": entry.get("snippet", "")})
+
+    # Prefer Sporting Life and Tribuna candidates, which expose the complete
+    # statistics table in server-rendered HTML.
+    candidates.sort(key=lambda item: (
+        0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
+        1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
+    ))
+    candidates = candidates[:10]
+
+    async def fetch_candidate(item):
+        try:
+            page = await get_text(item["url"], ttl_hours=24)
+        except Exception as exc:
+            return None, f'{urlparse(item["url"]).hostname}: {type(exc).__name__}'
+        row = parse_public_match_stats_page(fixture, page, item["url"])
+        return row, None if row else f'{urlparse(item["url"]).hostname}: página recibida pero no validada'
+
+    fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
+    rows = [row for row, _ in fetched if row]
+    errors.extend(error for _, error in fetched if error)
+    if not rows:
+        search_hosts = sorted({
+            (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
+            for item in entries
+            if item.get("url", "").startswith("http")
+        })
+        errors.append(
+            f'Estadísticas públicas no verificadas para {fixture["home"]} vs {fixture["away"]} '
+            f'({fixture["date"]}); buscadores disponibles {engines_ok}/{len(search_urls)}, '
+            f'enlaces inspeccionados {len(entries)}, dominios detectados '
+            f'{", ".join(search_hosts[:12]) or "ninguno"}, candidatos válidos {len(candidates)}. '
+            "No se inventaron valores."
+        )
+    return merge_matches([rows]) if rows else [], errors
+
+
+async def enrich_public_match_stats(
+    matches: list[dict[str, Any]],
+    max_fixtures: int = 10,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Complements missing metrics only for a bounded number of actual fixtures."""
+    unique = {}
+    for row in matches or []:
+        if public_match_stats_needed(row):
+            unique.setdefault(match_key(row), row)
+    targets = list(unique.values())[:max_fixtures]
+    if not targets:
+        return matches or [], []
+
+    semaphore = asyncio.Semaphore(4)
+
+    async def bounded_lookup(row):
+        async with semaphore:
+            return await find_public_match_stats(row)
+
+    results = await asyncio.gather(*(bounded_lookup(row) for row in targets))
+    public_rows = []
+    errors = []
+    for rows, row_errors in results:
+        public_rows.extend(rows)
+        errors.extend(row_errors)
+    return enrich_matches_from_pool(matches or [], public_rows), errors
+
+
+
+
+TOTALCORNER_TEAM_SLUGS = {
+    "barcelona": ("barcelona",),
+    "fc barcelona": ("barcelona",),
+    "manchester city": ("man-city", "manchester-city"),
+    "man city": ("man-city", "manchester-city"),
+    "manchester united": ("man-utd", "manchester-united"),
+    "man utd": ("man-utd", "manchester-united"),
+    "real madrid": ("real-madrid",),
+    "atletico madrid": ("atletico-madrid",),
+    "paris saint germain": ("psg", "paris-saint-germain"),
+    "psg": ("psg", "paris-saint-germain"),
+    "bayern munich": ("bayern-munich",),
+    "bayern munchen": ("bayern-munich",),
+    "inter milan": ("inter-milan", "inter"),
+    "ac milan": ("ac-milan",),
+    "tottenham": ("tottenham", "tottenham-hotspur"),
+    "tottenham hotspur": ("tottenham", "tottenham-hotspur"),
+    "west ham": ("west-ham", "west-ham-united"),
+    "west ham united": ("west-ham", "west-ham-united"),
+}
+
+
+def totalcorner_team_slug_options(team: str) -> tuple[str, ...]:
+    normalized = norm(team)
+    known = TOTALCORNER_TEAM_SLUGS.get(normalized)
+    if known:
+        return known
+    tokens = [
+        token for token in normalized.split()
+        if token not in {"fc", "cf", "afc", "sc", "club", "the"}
+    ]
+    slug = "-".join(tokens)
+    return (slug,) if slug else ()
+
+
+def parse_numeric_pair(value: Any) -> tuple[int, int] | None:
+    text_value = str(value or "").strip()
+    match = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", text_value)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def parse_totalcorner_h2h_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Reads completed H2H rows after validating teams, date and final score."""
+    output = []
+    seen = set()
+    for table in extract_html_tables(page or ""):
+        header_index = None
+        indexes = {}
+        for index, row in enumerate(table[:10]):
+            heads = [norm(value) for value in row]
+            date_index = next((i for i, value in enumerate(heads) if value in {"date", "time", "match date"}), None)
+            home_index = next((i for i, value in enumerate(heads) if value in {"home", "home team"}), None)
+            away_index = next((i for i, value in enumerate(heads) if value in {"away", "away team"}), None)
+            score_index = next((i for i, value in enumerate(heads) if value in {"score", "ft score", "full time"}), None)
+            if None not in (date_index, home_index, away_index, score_index):
+                header_index = index
+                indexes = {
+                    "date": date_index,
+                    "home": home_index,
+                    "away": away_index,
+                    "score": score_index,
+                    "league": next((i for i, value in enumerate(heads) if value in {"league", "competition"}), None),
+                    "corners": next((i for i, value in enumerate(heads) if value in {"corners", "corner"}), None),
+                    "half": next((i for i, value in enumerate(heads) if value in {"half", "ht", "half time"}), None),
+                }
+                break
+        if header_index is None:
+            continue
+
+        for row in table[header_index + 1:]:
+            required_max = max(indexes[key] for key in ("date", "home", "away", "score"))
+            if len(row) <= required_max:
+                continue
+            match_date = parse_date(row[indexes["date"]])
+            if not match_date or not cutoff <= match_date <= end_date:
+                continue
+            home_name = re.sub(r"^\d+\s+", "", clean_team_cell(row[indexes["home"]])).strip()
+            away_name = re.sub(r"^\d+\s+", "", clean_team_cell(row[indexes["away"]])).strip()
+            if not (
+                same_team(home_name, home_team) and same_team(away_name, away_team)
+                or same_team(home_name, away_team) and same_team(away_name, home_team)
+            ):
+                continue
+            score = parse_numeric_pair(row[indexes["score"]])
+            if not score:
+                continue
+            corners = (
+                parse_numeric_pair(row[indexes["corners"]])
+                if indexes["corners"] is not None and indexes["corners"] < len(row)
+                else None
+            )
+            halftime = (
+                parse_numeric_pair(row[indexes["half"]])
+                if indexes["half"] is not None and indexes["half"] < len(row)
+                else None
+            )
+            competition = (
+                row[indexes["league"]]
+                if indexes["league"] is not None and indexes["league"] < len(row)
+                else "Enfrentamiento directo"
+            )
+            key = (match_date, canonical_team_key(home_name), canonical_team_key(away_name))
+            if key in seen:
+                continue
+            seen.add(key)
+            result = make_match(
+                date_value=match_date,
+                home=home_name,
+                away=away_name,
+                gh=score[0],
+                ga=score[1],
+                hth=halftime[0] if halftime else None,
+                hta=halftime[1] if halftime else None,
+                competition=competition,
+                source="TotalCorner · H2H público",
+                corners_h=corners[0] if corners else None,
+                corners_a=corners[1] if corners else None,
+            )
+            if not result:
+                continue
+            result["source_urls"] = [source_url]
+            result["source_checks"] = ["TotalCorner H2H · equipos, fecha y marcador"]
+            result["verification_level"] = "public H2H history table"
+            output.append(result)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def load_totalcorner_h2h(
+    home_team: str,
+    away_team: str,
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Loads a public TotalCorner H2H history table without using predictions or odds."""
+    home_slugs = totalcorner_team_slug_options(home_team)
+    away_slugs = totalcorner_team_slug_options(away_team)
+    urls = []
+    for home_slug in home_slugs:
+        for away_slug in away_slugs:
+            urls.append(f"https://www.totalcorner.com/h2h/{home_slug}-vs-{away_slug}")
+    for away_slug in away_slugs:
+        for home_slug in home_slugs:
+            urls.append(f"https://www.totalcorner.com/h2h/{away_slug}-vs-{home_slug}")
+    urls = list(dict.fromkeys(urls))[:6]
+    errors = []
+    for url in urls:
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"TotalCorner {url}: {type(exc).__name__}")
+            continue
+        rows = parse_totalcorner_h2h_page(home_team, away_team, page, url, cutoff, end_date)
+        if rows:
+            return rows, errors
+        errors.append(f"TotalCorner {url}: no se encontró una tabla H2H verificable para ambos equipos.")
+    return [], errors
+
+
+
+
+def fixture_is_finished(fixture: dict[str, Any]) -> bool:
+    match_date = fixture.get("date")
+    if not match_date:
+        return False
+    today = datetime.now(timezone.utc).date().isoformat()
+    if match_date < today:
+        return True
+    if match_date > today:
+        return False
+    kickoff = fixture.get("kickoff_uk")
+    if not kickoff:
+        return False
+    try:
+        local_date = datetime.strptime(match_date + " " + kickoff, "%Y-%m-%d %H:%M")
+        local_date = local_date.replace(tzinfo=ZoneInfo("Europe/London"))
+        return datetime.now(timezone.utc) >= local_date.astimezone(timezone.utc) + timedelta(hours=3)
+    except Exception:
+        return False
+
+
+def parse_statz_profile(team: str, page: str) -> list[dict[str, Any]]:
+    found = find_game_table(extract_html_tables(page))
+    if not found:
+        return []
+    table, header_index, headers, date_index, opponent_index, score_index = found
+    competition_index = next((i for i, h in enumerate(headers) if h in {"competition", "league"}), None)
+    side_index = next((i for i, h in enumerate(headers) if h in {"h a", "venue", "home away", "side"}), None)
+    today = date.today().isoformat()
+    output = []
+    seen = set()
+    for cells in table[header_index + 1:]:
+        if max(date_index, opponent_index, score_index) >= len(cells):
+            continue
+        match_date = parse_date(cells[date_index])
+        if not match_date or match_date > today:
+            continue
+        side, opponent = statz_side_and_opponent(cells[opponent_index])
+        if side is None and side_index is not None and side_index < len(cells):
+            venue = norm(cells[side_index])
+            side = "H" if venue in {"h", "home"} else "A" if venue in {"a", "away"} else None
+        if side not in {"H", "A"} or not opponent:
+            continue
+        team_goals, opponent_goals = parse_score_pair(cells[score_index])
+        if team_goals is None or opponent_goals is None:
+            continue
+        if side == "H":
+            home, away = team, opponent
+            goals_home, goals_away = team_goals, opponent_goals
+        else:
+            home, away = opponent, team
+            goals_home, goals_away = opponent_goals, team_goals
+        key = (match_date, canonical_team_key(home), canonical_team_key(away))
+        if key in seen:
+            continue
+        seen.add(key)
+        competition = cells[competition_index] if competition_index is not None and competition_index < len(cells) else "Temporada actual"
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=goals_home, ga=goals_away,
+            competition=competition or "Temporada actual",
+            source="Statz 2026/27",
+        )
+        if row:
+            row["verification_level"] = "Statz team history"
+            row["source_checks"] = ["Statz team history"]
+            output.append(row)
+    return sorted(output, key=lambda item: item["date"], reverse=True)
+
+
+async def load_statz_team(team: str) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Loads the team's current public Statz results page; no API key is used."""
+    url = f"https://statz.ai/team/{statz_slug(team)}"
+    errors: list[str] = []
+    try:
+        # Keep the cache short so newly completed fixtures do not remain stale for a day.
+        page = await get_text(url, ttl_hours=1)
+    except Exception as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status:
+            errors.append(f"Statz: HTTP {status} al consultar el perfil público de {team}.")
+        else:
+            errors.append(f"Statz: {type(exc).__name__} al consultar el perfil público de {team}.")
+        return [], errors, {}
+
+    meta = extract_statz_page_meta(team, page)
+    rows = parse_statz_profile(team, page)
+    if not rows:
+        errors.append(
+            f"Statz: la página de {team} respondió, pero no se pudo interpretar su tabla de partidos."
+        )
+    elif len(rows) < 10:
+        errors.append(f"Statz: solo se pudieron extraer {len(rows)}/10 partidos del perfil actual de {team}.")
+    return rows, errors, meta
+
+
+def apply_statz_metric(
+    team: str,
+    matches: list[dict[str, Any]],
+    page: str,
+    team_field: str,
+    opponent_field: str,
+    source_name: str,
+) -> int:
+    found = find_game_table(extract_html_tables(page))
+    if not found:
+        return 0
+    table, header_index, headers, date_index, opponent_index, score_index = found
+    team_header = norm(team)
+    own_index = next((i for i, h in enumerate(headers) if i > score_index and h == team_header), None)
+    opponent_stat_index = next(
+        (i for i, h in enumerate(headers) if own_index is not None and i > own_index and h in {"opponent", "opposition"}),
+        None,
+    )
+    if own_index is None or opponent_stat_index is None:
+        return 0
+    updated = 0
+    for cells in table[header_index + 1:]:
+        if max(date_index, opponent_index, score_index, own_index, opponent_stat_index) >= len(cells):
+            continue
+        match_date = parse_date(cells[date_index])
+        if not match_date:
+            continue
+        side, opponent = statz_side_and_opponent(cells[opponent_index])
+        if side not in {"H", "A"}:
+            continue
+        team_value = parse_int(cells[own_index])
+        opponent_value = parse_int(cells[opponent_stat_index])
+        score_home, score_away = parse_score_pair(cells[score_index])
+        if team_value is None or opponent_value is None or score_home is None:
+            continue
+        for match in matches:
+            if match["date"] != match_date:
+                continue
+            team_is_home = same_team(team, match["home"])
+            recorded_opponent = match["away"] if team_is_home else match["home"]
+            expected_side = "H" if team_is_home else "A"
+            if side != expected_side or not same_team(recorded_opponent, opponent):
+                continue
+            if (score_home, score_away) != (match["home_goals"], match["away_goals"]):
+                match["data_conflict"] = True
+                match.setdefault("score_conflicts", []).append({
+                    "score": f"{score_home}-{score_away}", "source": source_name,
+                })
+                break
+            if team_is_home:
+                match[team_field] = team_value
+                match[opponent_field] = opponent_value
+            else:
+                match[team_field] = opponent_value
+                match[opponent_field] = team_value
+            match["sources"] = sorted(set(match.get("sources", []) + [source_name]))
+            match.setdefault("source_checks", []).append(source_name)
+            updated += 1
+            break
+    return updated
+
+
+class MatchAnchorCollector(HTMLParser):
+    """Collects public match links and their visible text from ordinary HTML pages."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = []
+        self.current = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a" and self.current is None:
+            self.current = {"url": dict(attrs).get("href", ""), "parts": []}
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.current is not None:
+            text_value = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
+            if text_value:
+                self.links.append({"url": self.current["url"], "text": text_value})
+            self.current = None
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["parts"].append(data)
+
+BETEXPLORER_TEAM_URLS = {
+    "molynes united": "https://www.betexplorer.com/football/team/molynes-united/EqamFmnd/results/",
+    "humble lions": "https://www.betexplorer.com/football/team/humble-lions/lGr4z8rK/results/results/",
+}
+
+
+PUBLIC_TEAM_PAGES = {
+    "molynes united": {
+        "oleball": "https://oleball.com/team/molynes-united",
+        "gsa": "https://globalsportsarchive.com/en/soccer/team/molynes-united-fc/10526/matches",
+        "besoccer": "https://www.besoccer.com/team/matches/molynes-united",
+        "orcascore": "https://orcascore.com/en/team/molynes-united-fc?tab=results",
+    },
+    "humble lions": {
+        "oleball": "https://oleball.com/team/humble-lions",
+        "gsa": "https://globalsportsarchive.com/en/soccer/team/humble-lion-fc/15496/matches",
+        "besoccer": "https://www.besoccer.com/team/matches/humble-lions",
+        "orcascore": "https://orcascore.com/en/team/humble-lions-fc?tab=results",
+    },
+    "barcelona": {
+        "besoccer": "https://www.besoccer.com/team/matches/barcelona",
+        "orcascore": "https://orcascore.com/en/team/fc-barcelona?tab=results",
+    },
+}
+
+
+def clean_team_cell(value: Any) -> str:
+    text_value = re.sub(r"\s+", " ", str(value or "")).strip()
+    text_value = re.sub(r"^(?:image|img)\s+", "", text_value, flags=re.IGNORECASE)
+    return text_value.strip(" \t\r\n-|")
+
+
+def attach_public_source(row: dict[str, Any], source: str, url: str) -> dict[str, Any]:
+    row["source_urls"] = [url]
+    row["source_checks"] = [source]
+    row["verification_level"] = "single-public-source"
+    return row
+
+
+def parse_oleball_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Parses Oleball's public HTML results table."""
+    output = []
+    seen = set()
+    for table in extract_html_tables(page):
+        header_index = None
+        indexes = {}
+        for i, cells in enumerate(table[:5]):
+            heads = [norm(x) for x in cells]
+            if "date" in heads and "score" in heads:
+                header_index = i
+                indexes = {
+                    "date": heads.index("date"),
+                    "score": heads.index("score"),
+                    "home": next((j for j, h in enumerate(heads) if h in {"home", "home team"}), None),
+                    "away": next((j for j, h in enumerate(heads) if h in {"away", "away team"}), None),
+                }
+                break
+        if header_index is None:
+            continue
+        for cells in table[header_index + 1:]:
+            date_idx, score_idx = indexes["date"], indexes["score"]
+            if max(date_idx, score_idx) >= len(cells):
+                continue
+            home_idx = indexes["home"]
+            away_idx = indexes["away"]
+            if home_idx is None or away_idx is None:
+                home_idx, away_idx = score_idx - 1, score_idx + 1
+            if min(home_idx, away_idx) < 0 or max(home_idx, away_idx) >= len(cells):
+                continue
+            match_date = parse_date(cells[date_idx])
+            home = clean_team_cell(cells[home_idx])
+            away = clean_team_cell(cells[away_idx])
+            gh, ga = parse_score_pair(cells[score_idx])
+            if not match_date or match_date > date.today().isoformat():
+                continue
+            if not home or not away or gh is None or ga is None:
+                continue
+            if not (same_team(team, home) or same_team(team, away)):
+                continue
+            row = make_match(
+                date_value=match_date, home=home, away=away, gh=gh, ga=ga,
+                competition="Jamaica Premier League", source="Oleball resultados",
+            )
+            if row:
+                attach_public_source(row, "Oleball resultados", source_url)
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def parse_gsa_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads GSA last-match rows from anchor text and plain visible page text."""
+    output = []
+    seen = set()
+
+    def add_label(label: str):
+        label = re.sub(r"[\xa0\u2007\u202f]+", " ", str(label or ""))
+        label = re.sub(r"\s+", " ", label).strip()
+        date_match = re.match(r"^(\d{2}\.\d{2}\.\d{4})\s+", label)
+        if not date_match:
+            return
+        match_date = parse_date(date_match.group(1))
+        if not match_date or match_date > date.today().isoformat():
+            return
+        body = re.sub(r"\s+[WDL]\s*$", "", label[date_match.end():].strip(), flags=re.IGNORECASE)
+        score_match = re.search(r"(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?!\d)", body)
+        if not score_match:
+            return
+        home = clean_team_cell(body[:score_match.start()])
+        away = clean_team_cell(body[score_match.end():])
+        if not home or not away or not (same_team(team, home) or same_team(team, away)):
+            return
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=score_match.group(1), ga=score_match.group(2),
+            competition="Jamaica Premier League", source="Global Sports Archive",
+        )
+        if row:
+            attach_public_source(row, "Global Sports Archive", source_url)
+            key = match_key(row)
+            if key not in seen:
+                seen.add(key)
+                output.append(row)
+
+    parser = MatchAnchorCollector()
+    try:
+        parser.feed(page or "")
+        for link in parser.links:
+            add_label(link.get("text", ""))
+    except Exception:
+        pass
+
+    # Some GSA responses expose visible match text outside normal anchor nodes.
+    # Parse only the Last Matches section and exclude the upcoming fixtures block.
+    if len(output) < 10:
+        plain = html_text(page or "")
+        if "Last Matches" in plain:
+            section = plain.split("Last Matches", 1)[1]
+            if "Next Matches" in section:
+                section = section.split("Next Matches", 1)[0]
+        else:
+            section = plain
+        date_matches = list(re.finditer(r"\b\d{2}\.\d{2}\.\d{4}\b", section))
+        for index, found in enumerate(date_matches):
+            end = date_matches[index + 1].start() if index + 1 < len(date_matches) else len(section)
+            add_label(found.group(0) + " " + section[found.end():end])
+
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def target_at_edge(text: str, team: str) -> tuple[str, str] | None:
+    """Splits two visible team labels when the searched club is at either edge."""
+    value = re.sub(r"\s+", " ", str(text or "")).strip(" \t\r\n-|")
+    aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
+    aliases.add(norm(team))
+    for alias in sorted((x for x in aliases if x), key=len, reverse=True):
+        pattern = r"(?<![A-Za-z0-9])" + r"[\s\-_]+".join(re.escape(x) for x in alias.split()) + r"(?![A-Za-z0-9])"
+        found = re.search(pattern, value, re.IGNORECASE)
+        if not found:
+            continue
+        before = value[:found.start()].strip(" \t\r\n-|")
+        after = value[found.end():].strip(" \t\r\n-|")
+        if not before and after:
+            return team, after
+        if before and not after:
+            return before, team
+    return None
+
+
+def parse_betexplorer_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads played match rows from BetExplorer's public HTML results page."""
+    output = []
+    seen = set()
+
+    # First try the table structure, where home, away, full-time score and date
+    # normally occupy separate cells.
+    for table in extract_html_tables(page):
+        for cells in table:
+            if not cells:
+                continue
+            date_index = next((i for i, value in enumerate(cells) if parse_date(value)), None)
+            score_index = next((i for i, value in enumerate(cells) if parse_score_pair(value)[0] is not None), None)
+            if date_index is None or score_index is None or score_index < 2:
+                continue
+            home = re.sub(r"^\d+\.\s*Round\s*", "", cells[score_index - 2]).strip()
+            away = cells[score_index - 1].strip()
+            if not home or not away or not (same_team(team, home) or same_team(team, away)):
+                continue
+            gh, ga = parse_score_pair(cells[score_index])
+            row = make_match(
+                date_value=cells[date_index], home=home, away=away, gh=gh, ga=ga,
+                competition="Competición actual", source="BetExplorer resultados",
+            )
+            if row:
+                row["source_urls"] = [source_url]
+                row["source_checks"] = ["BetExplorer resultados"]
+                row["verification_level"] = "single-public-source"
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+
+    # BetExplorer also has a div-rendered layout on some pages; read each round block.
+    if len(output) < 10:
+        plain = html_text(page)
+        row_pattern = re.compile(
+            r"\b\d{1,2}\.\s*Round\b(.*?)(?=\b\d{1,2}\.\s*Round\b|\bHelp:|\bCopyright|$)",
+            re.IGNORECASE | re.DOTALL,
+        )
+        for match in row_pattern.finditer(plain):
+            segment = match.group(1)
+            date_match = re.search(r"\b\d{2}\.\d{2}\.\d{4}\b", segment)
+            score_match = re.search(r"(?<!\d)(\d{1,2})\s*:\s*(\d{1,2})(?!\d)", segment)
+            if not date_match or not score_match:
+                continue
+            sides = target_at_edge(segment[:score_match.start()], team)
+            if not sides:
+                continue
+            home, away = sides
+            row = make_match(
+                date_value=date_match.group(0), home=home, away=away,
+                gh=score_match.group(1), ga=score_match.group(2),
+                competition="Competición actual", source="BetExplorer resultados",
+            )
+            if row:
+                row["source_urls"] = [source_url]
+                row["source_checks"] = ["BetExplorer resultados"]
+                row["verification_level"] = "single-public-source"
+                key = match_key(row)
+                if key not in seen:
+                    seen.add(key)
+                    output.append(row)
+
+    today = date.today().isoformat()
+    return sorted(
+        [row for row in output if row["date"] <= today],
+        key=lambda row: row["date"],
+        reverse=True,
+    )
+
+
+def parse_besoccer_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Reads completed FT/AET/PEN match links from BeSoccer's public team history."""
+    parser = MatchAnchorCollector()
+    parser.feed(page or "")
+    output = []
+    seen = set()
+    for link in parser.links:
+        label = link["text"]
+        if not re.match(r"^(?:FT|AET|PEN|FIN)\s+", label, re.IGNORECASE):
+            continue
+        date_match = re.search(r"(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})$", label)
+        if not date_match:
+            continue
+        match_date = parse_date(date_match.group(1))
+        if not match_date or match_date > date.today().isoformat():
+            continue
+        body = label[:date_match.start()].strip()
+        body = re.sub(r"^(?:FT|AET|PEN|FIN)\s+", "", body, flags=re.IGNORECASE)
+        round_match = re.search(
+            r"\b(?:Round|Matchday|Week|Jornada|Fecha)\s+\d+\s+",
+            body,
+            re.IGNORECASE,
+        )
+        if round_match:
+            body = body[round_match.end():].strip()
+        body = re.sub(
+            r"^(?:LaLiga|La Liga|UEFA Champions League|Champions League|Primera División|Primera Division|"
+            r"Premier League|Jamaica Premier League|Copa del Rey|FA Cup|Bundesliga|Serie A|Ligue 1)\.?\s+",
+            "", body, flags=re.IGNORECASE,
+        )
+        score_match = re.search(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", body)
+        if not score_match:
+            continue
+        home = body[:score_match.start()].strip(" -|")
+        away = body[score_match.end():].strip(" -|")
+        if not home or not away or not (same_team(team, home) or same_team(team, away)):
+            continue
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=score_match.group(1), ga=score_match.group(2),
+            competition="Competición actual", source="BeSoccer resultados",
+        )
+        if row:
+            row["source_urls"] = [source_url]
+            row["source_checks"] = ["BeSoccer resultados"]
+            row["verification_level"] = "single-public-source"
+            key = match_key(row)
+            if key not in seen:
+                seen.add(key)
+                output.append(row)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def parse_orcascore_profile(team: str, page: str, source_url: str) -> list[dict[str, Any]]:
+    """Parses completed football matches from OrcaScore's public team history."""
+    plain = html_text(page or "")
+    output = []
+    seen = set()
+    today = date.today()
+    season_start_year = today.year if today.month >= 8 else today.year - 1
+    season_start = date(season_start_year, 8, 1)
+
+    pattern = re.compile(
+        r"\bFT\s+(\d{1,2})\s+([A-Za-z]{3})\s+(.*?)(?=\bFT\s+\d{1,2}\s+[A-Za-z]{3}\s+|$)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    for match in pattern.finditer(plain):
+        day_value, month_name, rest = match.groups()
+        try:
+            month_value = datetime.strptime(month_name.title(), "%b").month
+        except ValueError:
+            continue
+        year_value = season_start_year if month_value >= 8 else season_start_year + 1
+        match_date = parse_date(f"{int(day_value):02d} {month_name.title()} {year_value}")
+        if not match_date or not (season_start.isoformat() <= match_date <= today.isoformat()):
+            continue
+
+        segment = re.sub(r"\s+", " ", rest).strip()
+        score_match = re.search(r"(.+?)\s+(\d{1,2})\s+(\d{1,2})\s*$", segment)
+        if not score_match:
+            continue
+        sides = target_at_edge(score_match.group(1), team)
+        if not sides:
+            continue
+        home, away = sides
+        row = make_match(
+            date_value=match_date, home=home, away=away,
+            gh=score_match.group(2), ga=score_match.group(3),
+            competition="Competición actual", source="OrcaScore",
+        )
+        if row:
+            attach_public_source(row, "OrcaScore", source_url)
+            key = match_key(row)
+            if key not in seen:
+                seen.add(key)
+                output.append(row)
+
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def resolve_betexplorer_team_url(team: str) -> str | None:
+    known = BETEXPLORER_TEAM_URLS.get(norm(team))
+    if known:
+        return known
+    query = quote_plus(f'site:betexplorer.com/football/team "{team}" results fixtures')
+    search_urls = [
+        "https://www.bing.com/search?q=" + query + "&count=10",
+        "https://html.duckduckgo.com/html/?q=" + query,
+    ]
+    semaphore = asyncio.Semaphore(2)
+    pages = await asyncio.gather(*(bounded_fetch(url, semaphore) for url in search_urls))
+    for _, page in pages:
+        for entry in parse_search_results(page or ""):
+            url = entry.get("url", "")
+            host = (urlparse(url).hostname or "").lower()
+            path = urlparse(url).path
+            if "betexplorer.com" not in host or "/football/team/" not in path:
+                continue
+            if norm(team) not in norm(entry.get("title", "") + " " + entry.get("snippet", "")):
+                continue
+            base = path.rstrip("/")
+            if not base.endswith("/results"):
+                base += "/results"
+            return "https://www.betexplorer.com" + base + "/"
+    return None
+
+
+async def load_crosschecked_public_history(team: str) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Cross-checks public result pages; no sports API or API key."""
+    pages_for_team = PUBLIC_TEAM_PAGES.get(norm(team))
+    if not pages_for_team:
+        aliases = ALIAS_LOOKUP.get(norm(team), frozenset())
+        pages_for_team = next((value for key, value in PUBLIC_TEAM_PAGES.items() if key in aliases), None)
+    if not pages_for_team:
+        return [], [f"No hay rutas de páginas públicas configuradas para {team}."], {}
+
+    urls = dict(pages_for_team)
+    bet_url = BETEXPLORER_TEAM_URLS.get(norm(team))
+    if bet_url:
+        urls["betexplorer"] = bet_url
+
+    async def fetch(name: str, url: str):
+        try:
+            response = await HTTP.get(url, timeout=25.0)
+            response.raise_for_status()
+            return name, url, response.text, None, response.status_code
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            return name, url, None, f"{name}: {type(exc).__name__}: {str(exc)[:180]}", status
+
+    fetched = await asyncio.gather(*(fetch(name, url) for name, url in urls.items()))
+    errors = []
+    diagnostics = {}
+    pages = {}
+    for name, url, body, error, status in fetched:
+        diagnostics[name] = {"url": url, "status": status, "bytes": len(body or "")}
+        if error:
+            errors.append(error)
+        elif body:
+            pages[name] = (url, body)
+
+    parsed = {}
+    for name, (url, body) in pages.items():
+        if name == "oleball":
+            parsed[name] = parse_oleball_profile(team, body, url)
+        elif name == "gsa":
+            parsed[name] = parse_gsa_profile(team, body, url)
+        elif name == "besoccer":
+            parsed[name] = parse_besoccer_profile(team, body, url)
+        elif name == "orcascore":
+            parsed[name] = parse_orcascore_profile(team, body, url)
+        elif name == "betexplorer":
+            parsed[name] = parse_betexplorer_profile(team, body, url)
+        diagnostics[name]["parsed_matches"] = len(parsed[name])
+
+    source_names = {
+        "oleball": "Oleball resultados",
+        "gsa": "Global Sports Archive",
+        "besoccer": "BeSoccer resultados",
+        "orcascore": "OrcaScore resultados",
+        "betexplorer": "BetExplorer resultados",
+    }
+    for name in urls:
+        if name in pages and not parsed.get(name):
+            errors.append(f"{source_names[name]}: no se pudieron extraer resultados de {team}.")
+
+    providers = list(parsed.keys())
+    matched = {}
+    for i, provider_a in enumerate(providers):
+        for provider_b in providers[i + 1:]:
+            for a in parsed[provider_a]:
+                for b in parsed[provider_b]:
+                    if not (
+                        same_team(a["home"], b["home"])
+                        and same_team(a["away"], b["away"])
+                        and a["home_goals"] == b["home_goals"]
+                        and a["away_goals"] == b["away_goals"]
+                    ):
+                        continue
+                    try:
+                        delta = abs((date.fromisoformat(a["date"]) - date.fromisoformat(b["date"])).days)
+                    except ValueError:
+                        continue
+                    if delta > 1:
+                        continue
+                    preferred = a if provider_a == "oleball" else b if provider_b == "oleball" else a
+                    key = (preferred["date"], canonical_team_key(preferred["home"]), canonical_team_key(preferred["away"]))
+                    row = matched.get(key)
+                    if row is None:
+                        row = preferred.copy()
+                        matched[key] = row
+                    row["sources"] = sorted(set(row.get("sources", []) + a.get("sources", []) + b.get("sources", [])))
+                    row["source_checks"] = sorted(set(row.get("source_checks", []) + [source_names[provider_a], source_names[provider_b]]))
+                    row["source_urls"] = sorted(set(row.get("source_urls", []) + a.get("source_urls", []) + b.get("source_urls", [])))
+                    row["verification_level"] = "two-public-source-consensus"
+
+    verified = sorted(matched.values(), key=lambda row: row["date"], reverse=True)
+    diagnostics["consensus_matches"] = len(verified)
+    diagnostics["provider_counts"] = {name: len(rows) for name, rows in parsed.items()}
+    diagnostics["consensus_dates"] = [row["date"] for row in verified[:12]]
+    if len(verified) < 10:
+        errors.append(f"Consenso insuficiente: {len(verified)}/10 partidos corroborados entre al menos dos fuentes públicas.")
+    return verified, errors, diagnostics
+
+
+async def load_public_team_history(team: str) -> tuple[list[dict[str, Any]], list[str]]:
+    rows, errors, details = await load_crosschecked_public_history(team)
+    if len(rows) < 10 and details:
+        providers = []
+        for name, info in details.items():
+            if isinstance(info, dict) and "url" in info:
+                providers.append(
+                    f'{name}: HTTP {info.get("status") or "sin respuesta"}, '
+                    f'{info.get("bytes", 0)} bytes, '
+                    f'{info.get("parsed_matches", 0)} partidos extraídos'
+                )
+        providers.append(f'Consenso entre fuentes: {details.get("consensus_matches", len(rows))}/10')
+        errors.append("Diagnóstico de fuentes: " + " · ".join(providers))
+    return rows, errors
+
+
+@app.get("/api/source-check")
+async def source_check(team: str):
+    rows, errors, details = await load_crosschecked_public_history(team)
+    return {
+        "team": team,
+        "version": APP_VERSION,
+        "verified_count": len(rows),
+        "latest_matches": [
+            {
+                "date": row["date"], "home": row["home"], "away": row["away"],
+                "score": f'{row["home_goals"]}-{row["away_goals"]}',
+                "sources": row.get("sources", []),
+            }
+            for row in rows[:10]
+        ],
+        "source_diagnostics": details,
+        "errors": errors,
+    }
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True, "name": "Football Edge API", "version": APP_VERSION}
+
+class AnalyzeRequest(BaseModel):
+    home: str = Field(min_length=2, max_length=100)
+    away: str = Field(min_length=2, max_length=100)
+
+
+@app.post("/api/analyze")
+async def analyze(body: AnalyzeRequest):
+    if norm(body.home) == norm(body.away):
+        return {"ok": False, "error": "Los dos equipos no pueden ser el mismo."}
+
+    # Do not fuzzy-map an input to another club. Query exactly what the user typed.
+    home_name = " ".join(body.home.split())
+    away_name = " ".join(body.away.split())
+    source_errors = []
+
+    history_result = await asyncio.gather(load_football_charts(), return_exceptions=True)
+    if isinstance(history_result[0], Exception):
+        history_rows = []
+        source_errors.append(f"Football Charts: {type(history_result[0]).__name__}")
+    else:
+        history_rows = history_result[0]
+
+    codes = league_codes_for_team(history_rows, home_name) | league_codes_for_team(history_rows, away_name)
+    try:
+        football_data_rows = await load_football_data(codes) if codes else []
+    except Exception as exc:
+        football_data_rows = []
+        source_errors.append(f"Football-data.co.uk: {type(exc).__name__}")
+
+    statz_results = await asyncio.gather(
+        load_statz_team(home_name), load_statz_team(away_name), return_exceptions=True
+    )
+    if isinstance(statz_results[0], Exception):
+        statz_home_rows, home_errors, home_meta = [], [f"Statz {home_name}: {type(statz_results[0]).__name__}"], {}
+    else:
+        statz_home_rows, home_errors, home_meta = statz_results[0]
+    if isinstance(statz_results[1], Exception):
+        statz_away_rows, away_errors, away_meta = [], [f"Statz {away_name}: {type(statz_results[1]).__name__}"], {}
+    else:
+        statz_away_rows, away_errors, away_meta = statz_results[1]
+    source_errors.extend(home_errors + away_errors)
+
+    # Fallback for clubs whose Statz page is unavailable: cross-check current
+    # results from two public HTML pages before adding them to the last-10 sample.
+    if len(statz_home_rows) < 10:
+        public_home_rows, public_home_errors = await load_public_team_history(home_name)
+        source_errors.extend(public_home_errors)
+        if len(public_home_rows) >= 10:
+            statz_home_rows = public_home_rows
+    if len(statz_away_rows) < 10:
+        public_away_rows, public_away_errors = await load_public_team_history(away_name)
+        source_errors.extend(public_away_errors)
+        if len(public_away_rows) >= 10:
+            statz_away_rows = public_away_rows
+
+    # If Statz still lists a fixture as "next" but that fixture should already be finished,
+    # require agreement from two different public websites before inserting it into either history.
+    fixture_candidates = []
+    for meta in (home_meta, away_meta):
+        fixture = meta.get("next_fixture") if meta else None
+        if fixture and fixture_is_finished(fixture):
+            key = (
+                fixture["date"],
+                canonical_team_key(fixture["home"]),
+                canonical_team_key(fixture["away"]),
+            )
+            if not any(x[0] == key for x in fixture_candidates):
+                fixture_candidates.append((key, fixture))
+
+    verified_new_rows = []
+    for _, fixture in fixture_candidates:
+        exists = any(
+            row["date"] == fixture["date"]
+            and same_team(row["home"], fixture["home"])
+            and same_team(row["away"], fixture["away"])
+            for row in statz_home_rows + statz_away_rows
+        )
+        if exists:
+            continue
+        consensus = await verify_public_fixture(
+            fixture["home"], fixture["away"], fixture["date"]
+        )
+        if not consensus.get("ok"):
+            report = consensus.get("reports") or []
+            report_text = "; ".join(
+                f'{item["score"]} ({", ".join(item["domains"])})' for item in report
+            )
+            return {
+                "ok": False,
+                "error": (
+                    f'La página de resultados de temporada actual de Statz parece desactualizada: '
+                    f'{fixture["home"]} vs {fixture["away"]} ({fixture["date"]}). '
+                    f'No se añadirá ese partido hasta obtener consenso de dos páginas públicas independientes. '
+                    f'{consensus.get("error", "")} {report_text}'
+                ),
+                "source_errors": source_errors,
+                "current_matches_found": {
+                    "home": len(statz_home_rows), "away": len(statz_away_rows)
+                },
+            }
+        new_row = make_match(
+            date_value=fixture["date"],
+            home=fixture["home"],
+            away=fixture["away"],
+            gh=consensus["home_goals"],
+            ga=consensus["away_goals"],
+            competition="Competición actual (consenso web)",
+            source="Consenso HTML público",
+        )
+        if new_row:
+            new_row["verification_level"] = "two-source-consensus"
+            new_row["source_checks"] = list(consensus["domains"])
+            new_row["source_urls"] = list(consensus["urls"])
+            if fixture.get("url"):
+                new_row["source_urls"].append(fixture["url"])
+            verified_new_rows.append(new_row)
+            source_errors.append(
+                f'Nuevo resultado incorporado por consenso de {len(consensus["domains"])} páginas: '
+                f'{fixture["home"]} {consensus["home_goals"]}-{consensus["away_goals"]} {fixture["away"]}.'
+            )
+
+    for row in verified_new_rows:
+        if same_team(home_name, row["home"]) or same_team(home_name, row["away"]):
+            statz_home_rows.append(row.copy())
+        if same_team(away_name, row["home"]) or same_team(away_name, row["away"]):
+            statz_away_rows.append(row.copy())
+
+    statz_home_rows = sorted(
+        [r for r in statz_home_rows if not r.get("data_conflict")],
+        key=lambda r: r["date"], reverse=True
+    )
+    statz_away_rows = sorted(
+        [r for r in statz_away_rows if not r.get("data_conflict")],
+        key=lambda r: r["date"], reverse=True
+    )
+    open_matchday_rows = []
+    open_matchday_errors = []
+    open_matchday_meta = {}
+    broad_current_season_loaded = False
+
+    if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
+        # Profile pages can block cloud-hosted requests. Try the current-season
+        # registry for all 75 competitions before declaring the last-10 missing.
+        try:
+            broad_rows, broad_errors, broad_meta = await load_open_matchday_all_current_season()
+            open_matchday_errors.extend(broad_errors)
+            if broad_rows:
+                fallback_home = current_official_team_rows(broad_rows, home_name, 10)
+                fallback_away = current_official_team_rows(broad_rows, away_name, 10)
+                if len(statz_home_rows) < 10 and len(fallback_home) >= 10:
+                    statz_home_rows = fallback_home
+                    home_errors.append(
+                        f"Los últimos 10 de {home_name} se obtuvieron del CSV público de temporada actual "
+                        "porque el perfil de equipo no estaba disponible."
+                    )
+                if len(statz_away_rows) < 10 and len(fallback_away) >= 10:
+                    statz_away_rows = fallback_away
+                    away_errors.append(
+                        f"Los últimos 10 de {away_name} se obtuvieron del CSV público de temporada actual "
+                        "porque el perfil de equipo no estaba disponible."
+                    )
+                open_matchday_rows = broad_rows
+                open_matchday_meta = broad_meta
+                broad_current_season_loaded = True
+        except Exception as exc:
+            open_matchday_errors.append(f"open-matchday all competitions: {type(exc).__name__}")
+        source_errors.extend(open_matchday_errors)
+
+    if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
+        return {
+            "ok": False,
+            "error": (
+                "No se pudo verificar una muestra completa de diez partidos recientes para ambos equipos. "
+                "Se intentó el historial público y el registro CSV de temporada actual de 75 competiciones; "
+                "no se inventarán resultados ni se rellenará con promedios. "
+                f"{home_name}: {len(statz_home_rows)}/10 · {away_name}: {len(statz_away_rows)}/10."
+            ),
+            "source_errors": source_errors,
+            "current_matches_found": {
+                "home": len(statz_home_rows), "away": len(statz_away_rows)
+            },
+        }
+
+    if not broad_current_season_loaded:
+        try:
+            open_matchday_rows, open_matchday_errors, open_matchday_meta = await load_open_matchday_current_season(
+                codes, statz_home_rows + statz_away_rows
+            )
+        except Exception as exc:
+            open_matchday_rows, open_matchday_errors, open_matchday_meta = [], [
+                f"open-matchday: {type(exc).__name__}"
+            ], {}
+        source_errors.extend(open_matchday_errors)
+
+    # The current verified result lists provide the fixture spine; public CSV
+    # history fills statistics only when teams and final score agree.
+    today = date.today()
+    try:
+        cutoff_for_h2h = today.replace(year=today.year - 3)
+    except ValueError:
+        cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
+    try:
+        totalcorner_h2h_rows, totalcorner_h2h_errors = await load_totalcorner_h2h(
+            home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
+        )
+    except Exception as exc:
+        totalcorner_h2h_rows, totalcorner_h2h_errors = [], [
+            f"TotalCorner H2H: {type(exc).__name__}"
+        ]
+    source_errors.extend(totalcorner_h2h_errors)
+
+    # Align a public H2H result to an already-known date if another result feed
+    # reports the same fixture one day earlier/later because of time zones.
+    existing_results = history_rows + football_data_rows
+    aligned_h2h_rows = []
+    for h2h_row in totalcorner_h2h_rows:
+        matches = [
+            row for row in existing_results
+            if not row.get("data_conflict", False)
+            and same_fixture_result(h2h_row, row, max_days=1)
+        ]
+        if matches:
+            nearest = min(
+                matches,
+                key=lambda row: (
+                    match_day_distance(h2h_row.get("date"), row.get("date"))
+                    if match_day_distance(h2h_row.get("date"), row.get("date")) is not None
+                    else 999
+                ),
+            )
+            h2h_row = dict(h2h_row)
+            h2h_row["date"] = nearest["date"]
+        aligned_h2h_rows.append(h2h_row)
+
+    stats_pool = merge_matches([football_data_rows, open_matchday_rows, aligned_h2h_rows])
+    home_last = enrich_matches_from_pool(statz_home_rows[:10], stats_pool)
+    away_last = enrich_matches_from_pool(statz_away_rows[:10], stats_pool)
+    statz_rows = home_last + away_last
+    all_rows = merge_matches([
+        history_rows, football_data_rows, open_matchday_rows, statz_rows, aligned_h2h_rows
+    ])
+    try:
+        cutoff_date = today.replace(year=today.year - 3)
+    except ValueError:
+        cutoff_date = today.replace(year=today.year - 3, day=28)
+    cutoff = cutoff_date.isoformat()
+    h2h = [
+        r for r in all_rows
+        if r["date"] >= cutoff and r["date"] <= today.isoformat()
+        and not r.get("data_conflict", False)
+        and ((same_team(r["home"], home_name) and same_team(r["away"], away_name))
+             or (same_team(r["home"], away_name) and same_team(r["away"], home_name)))
+    ]
+    h2h = enrich_matches_from_pool(h2h, stats_pool)
+
+    # Public HTML match reports complete the categories not found in CSV feeds.
+    # H2H games are prioritised, then the recent matches with least data.
+    public_stats_targets = []
+    public_stats_seen = set()
+    for row in h2h + home_last + away_last:
+        if public_match_stats_needed(row):
+            key = match_key(row)
+            if key not in public_stats_seen:
+                public_stats_seen.add(key)
+                public_stats_targets.append(row)
+    public_stats_rows, public_stats_errors = await enrich_public_match_stats(
+        public_stats_targets, max_fixtures=12
+    )
+    source_errors.extend(public_stats_errors)
+    if public_stats_rows:
+        home_last = enrich_matches_from_pool(home_last, public_stats_rows)
+        away_last = enrich_matches_from_pool(away_last, public_stats_rows)
+        h2h = enrich_matches_from_pool(h2h, public_stats_rows)
+
+    unique_sources = sorted({
+        source
+        for row in all_rows + home_last + away_last + h2h
+        for source in row.get("sources", [])
+    })
+    return {
+        "ok": True,
+        "home_name": home_name,
+        "away_name": away_name,
+        "home_matches_found": len(team_rows(all_rows, home_name)),
+        "away_matches_found": len(team_rows(all_rows, away_name)),
+        "history_status": {
+            "home_last10_complete": len(home_last) == 10,
+            "away_last10_complete": len(away_last) == 10,
+            "excluded_score_conflicts": sum(1 for row in all_rows if row.get("data_conflict")),
+            "home_latest_date": home_last[0]["date"] if home_last else None,
+            "away_latest_date": away_last[0]["date"] if away_last else None,
+            "home_current_games": len(statz_home_rows),
+            "away_current_games": len(statz_away_rows),
+        },
+        "home_last10": [team_view(r, home_name) for r in home_last],
+        "away_last10": [team_view(r, away_name) for r in away_last],
+        "h2h": h2h,
+        "h2h_home": [team_view(r, home_name) for r in h2h],
+        "h2h_away": [team_view(r, away_name) for r in h2h],
+        "stats_coverage": {
+            "home_last10": stats_categories_coverage([team_view(r, home_name) for r in home_last]),
+            "away_last10": stats_categories_coverage([team_view(r, away_name) for r in away_last]),
+            "h2h_home": stats_categories_coverage([team_view(r, home_name) for r in h2h]),
+            "h2h_away": stats_categories_coverage([team_view(r, away_name) for r in h2h]),
+        },
+        "h2h_period": {"from": cutoff, "to": today.isoformat(), "years": 3},
+        "data_totals": {
+            "football_charts_rows": len(history_rows),
+            "football_data_rows": len(football_data_rows),
+            "open_matchday_rows": len(open_matchday_rows),
+            "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
+            "statz_rows": len(statz_rows),
+            "public_match_stats_rows": len(public_stats_rows),
+            "independent_public_result_rows": len(verified_new_rows),
+            "merged_rows": len(all_rows),
+            "open_matchday": open_matchday_meta,
+        },
+        "sources": unique_sources,
+        "source_errors": source_errors,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "coverage_note": (
+            "Sin APIs deportivas ni claves externas. Los últimos diez resultados se toman de las fichas públicas verificadas de cada equipo. "
+            "Las estadísticas se incorporan solo cuando un CSV público o un informe abierto coincide en local, visitante, fecha y marcador. "
+            "Los CSV de open-matchday cubren la temporada actual y las ligas disponibles; Football-data aporta temporadas históricas de ciertas "
+            "ligas; TotalCorner añade el listado público H2H y los córners por equipo; los informes públicos de partido completan otras categorías. "
+            "Los campos vacíos se mantienen como N/D, nunca como cero ni como promedio inventado. La cobertura N/total se muestra por separado "
+            "para tiros, tiros a puerta, córners y tarjetas amarillas y rojas. El cara a cara se limita a los tres años indicados."
+        ),
+    }
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await HTTP.aclose()
+
+
+# Wrap the complete FastAPI application so CORS headers are also present on
+# unhandled 500 responses. This lets Safari distinguish server errors from
+# genuine network/CORS connection failures.
+app = CORSMiddleware(
+    app,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
