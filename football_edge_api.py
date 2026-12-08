@@ -4264,9 +4264,9 @@ async def analyze(body: AnalyzeRequest):
         "h2h_trends": build_h2h_summary(home_name, away_name, h2h),
         "best_picks": build_best_picks(home_name, away_name, home_last, away_last, h2h),
         "pick_method": (
-            "Hasta cinco mercados habituales, ordenados por el límite inferior Wilson al 80% "
-            "de sus frecuencias observadas en partidos recientes únicos y H2H de los últimos tres años. "
-            "No es una probabilidad calibrada ni incorpora cuotas; solo se muestran mercados con muestra suficiente."
+            "Hasta cinco mercados se ordenan por un índice de ajuste que contrasta ataque, "
+            "defensa rival y H2H de los últimos tres años. El índice es una puntuación de evidencia, "
+            "no una probabilidad ni una garantía; no incorpora cuotas."
         ),
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],

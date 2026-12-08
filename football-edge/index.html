@@ -297,13 +297,13 @@ function renderH2H(d){
   const aa=cells(d.h2h_home),bb=cells(d.h2h_away);
   const rows=aa.map((item,index)=>"<tr><td>"+esc(item.label)+"</td><td class='count'>"+item.html+"</td><td class='count'>"+(bb[index]?.html||"—")+"</td></tr>").join("");
   $("h2hMetrics").innerHTML="<table><thead><tr><th>Indicador H2H</th><th>"+esc(d.home_name)+"</th><th>"+esc(d.away_name)+"</th></tr></thead><tbody>"+rows+"</tbody></table>";
-  const value=v=>v===null||v===undefined?"N/D":fmt(v);
+  const formatValue=v=>v===null||v===undefined?"N/D":fmt(v);
   $("h2hMatches").innerHTML=d.h2h.map((match,index)=>{
     const first=d.h2h_home[index]||{},second=d.h2h_away[index]||{};
     const values=[["Tiros",first.team_shots,second.team_shots],["Tiros a puerta",first.team_sot,second.team_sot],
       ["Córners",first.team_corners,second.team_corners],["Amarillas",first.team_yellow,second.team_yellow],
       ["Rojas",first.team_red,second.team_red]];
-    const stats=values.map(value=>value[0]+": "+value(value[1])+"–"+value(value[2])).join(" · ");
+    const stats=values.map(stat=>stat[0]+": "+formatValue(stat[1])+"–"+formatValue(stat[2])).join(" · ");
     const links=(match.source_urls||[]).map(url=>'<a href="'+esc(url)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");
     return '<div class="match"><div class="date">'+dateText(match.date)+'</div><div><div>'+esc(match.home)+' — '+esc(match.away)+'</div>'+
       '<div class="details">'+esc(match.competition||"")+' · '+esc((match.sources||[]).join(", "))+'</div>'+
