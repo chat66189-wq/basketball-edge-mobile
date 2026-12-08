@@ -456,7 +456,7 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_h2h_report_search_finds_verified_2024_stats(self):
         fixture_row = fixture(
-            day="2024-07-30", home="FC Barcelona", away="Manchester City", gh=2, ga=2
+            day="2024-07-31", home="FC Barcelona", away="Manchester City", gh=2, ga=2
         )
         rows, errors = await find_public_match_stats(fixture_row)
         self.assertTrue(rows, msg="No verifiable Sporting Life date-indexed H2H stats found: " + repr(errors))
