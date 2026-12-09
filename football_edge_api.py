@@ -2249,19 +2249,18 @@ def extract_aiscore_pair_around_label(
     text_value: str,
     labels: tuple[str, ...],
 ) -> tuple[int, int] | None:
-    """Read AiScore's documented 'home value · label · away value' layout."""
-    raw = re.sub(r"\\s+", " ", str(text_value or ""))
+    """Read AiScore's 'home value · label · away value' layout."""
+    raw = re.sub(r"\s+", " ", str(text_value or ""))
     matches = []
     for priority, label in enumerate(labels):
         pattern = re.compile(
-            rf"(?<!\\d)(\\d{{1,3}})\\s+(?:{label})\\s+(\\d{{1,3}})(?!\\d)",
+            rf"(?<!\d)(\d{{1,3}})\s+(?:{label})\s+(\d{{1,3}})(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
         if found:
             matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
     if not matches:
-        # Some language variants display the label before both values.
         return extract_labelled_stat_pair(raw, labels)
     _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
     return first_value, second_value
@@ -2272,7 +2271,7 @@ def parse_aiscore_match_stats_page(
     page: str,
     source_url: str,
 ) -> dict[str, Any] | None:
-    """Parse AiScore match facts only after exact team/date/final-score verification."""
+    """Parse AiScore match facts only after exact team, date and score verification."""
     plain = public_match_page_text(page or "")
     if not plain:
         return None
@@ -2290,20 +2289,20 @@ def parse_aiscore_match_stats_page(
 
     pairs = {
         "shots": extract_aiscore_pair_around_label(plain, (
-            r"total\\s+shots?", r"shots?\\s+total", r"total\\s+remates?", r"tiros\\s+totales?",
+            r"total\s+shots?", r"shots?\s+total", r"total\s+remates?", r"tiros\s+totales?",
         )),
         "sot": extract_aiscore_pair_around_label(plain, (
-            r"shots?\\s+on\\s+target", r"shots?\\s+on\\s+goal",
-            r"remates?\\s+a\\s+puerta", r"tiros\\s+a\\s+puerta",
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
+            r"remates?\s+a\s+puerta", r"tiros\s+a\s+puerta",
         )),
         "corners": extract_aiscore_pair_around_label(plain, (
-            r"corner\\s+kicks?", r"corners?", r"saques?\\s+de\\s+esquina",
+            r"corner\s+kicks?", r"corners?", r"saques?\s+de\s+esquina",
         )),
         "yellow": extract_aiscore_pair_around_label(plain, (
-            r"yellow\\s+cards?", r"tarjetas\\s+amarillas?",
+            r"yellow\s+cards?", r"tarjetas\s+amarillas?",
         )),
         "red": extract_aiscore_pair_around_label(plain, (
-            r"red\\s+cards?", r"tarjetas\\s+rojas?",
+            r"red\s+cards?", r"tarjetas\s+rojas?",
         )),
     }
     if not any(value is not None for value in pairs.values()):
