@@ -2312,6 +2312,12 @@ def extract_stat_pair_near_label(
 ) -> tuple[int, int] | None:
     """Extract home/away values from either 'Label H A' or 'H | Label | A'."""
     raw = re.sub(r"\s+", " ", str(text_value or ""))
+    # Prefer the unambiguous label-first form. A preceding number often belongs
+    # to the previous row/metric when an HTML page flattens adjacent cells.
+    labelled = extract_labelled_stat_pair(raw, labels)
+    if labelled:
+        return labelled
+    # ScoutPicks and some scorecards publish cells in H | Label | A order.
     for label in labels:
         pattern = re.compile(
             rf"(?<!\d)(\d{{1,2}})(?:\s*\|\s*|\s+)(?:{label})"
@@ -2321,7 +2327,7 @@ def extract_stat_pair_near_label(
         found = pattern.search(raw)
         if found:
             return int(found.group(1)), int(found.group(2))
-    return extract_labelled_stat_pair(raw, labels)
+    return None
 
 
 def team_mentioned_in_text(team: str, text_value: str) -> bool:
