@@ -252,11 +252,11 @@ function renderMatchList(el,list){if(!list.length){el.innerHTML='<div class="emp
 function renderH2HTrends(d){
   const status=d.h2h_source_status||{};
   const pill=(label,entry)=>'<div class="source-pill"><span>'+esc(label)+'</span><b>'+esc(entry?.matches??0)+' partidos</b></div>';
-  const sourceSummary='<div class="h2h-source-status">'+pill("TotalCorner",status.totalcorner)+pill("Futbol24",status.futbol24)+
+  const sourceSummary='<div class="h2h-source-status">'+pill("TotalCorner",status.totalcorner)+pill("Futbol24",status.futbol24)+pill("Búsqueda web independiente",status.general_public)+
     '<div class="source-pill"><span>H2H combinados</span><b>'+esc(status.final_h2h_matches??d.h2h?.length??0)+' partidos</b></div></div>';
   const metrics=d.h2h_trends?.metrics||[];
   if(!d.h2h?.length){
-    const errors=[...(status.totalcorner?.errors||[]),...(status.futbol24?.errors||[])];
+    const errors=[...(status.totalcorner?.errors||[]),...(status.futbol24?.errors||[]),...(status.general_public?.errors||[])];
     $("h2hTrends").innerHTML=sourceSummary+
       '<div class="empty"><b>No se encontraron enfrentamientos directos verificables en estos tres años.</b>'+
       '<p>Esto no significa que nunca hayan jugado. Las fuentes consultadas no permitieron recuperar y validar los resultados.</p>'+
