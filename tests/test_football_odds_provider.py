@@ -31,10 +31,10 @@ def market(market_id, name, market_type, length, outcomes, handicap=None, sport_
 
 class DynamicBookmakerCoverageTests(unittest.TestCase):
     def test_any_subscribed_bookmakers_can_be_selected_without_brand_allowlist(self):
-        available = ["bet365.bet.ar", "pinnacle", "betano", "williamhill"]
+        available = ["bet365.bet.ar", "pinnacle", "betano", "williamhill", "betfair-ex"]
         selected = _subscribed_bookmakers(available)
-        self.assertGreaterEqual(len(selected), 2)
-        self.assertLessEqual(len(selected), 3)
+        self.assertEqual(len(selected), 5)
+        self.assertLessEqual(len(selected), 5)
         self.assertTrue(set(selected).issubset(set(available)))
 
     def test_regional_aliases_are_not_independent_operators(self):
