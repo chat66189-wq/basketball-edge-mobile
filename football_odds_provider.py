@@ -1,3 +1,4 @@
+# Live verification rerun marker: provider scan now considers up to five independent subscribed bookmakers.
 """OddsPapi soccer adapter (sportId=10) with exact market/outcome grouping.
 
 Only full-time markets with a complete, explicit catalogue mapping are normalized.
