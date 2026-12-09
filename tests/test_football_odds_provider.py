@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from oddspapi_provider import _read_market_array_for_sport
@@ -13,6 +14,7 @@ from football_odds_provider import (
     _outcome_key,
     _period_is_fulltime,
     _subscribed_bookmakers,
+    games as fetch_football_games,
 )
 
 
@@ -161,6 +163,85 @@ class FootballOddsCatalogueTests(unittest.TestCase):
         self.assertTrue(_competition_match("English Premier League", {"premierleague"}))
         self.assertTrue(_competition_match("Spain La Liga", {"laliga"}))
         self.assertFalse(_competition_match("Premier League 2", {"premierleague"}))
+
+
+
+class PerFixtureOddsFetchTests(unittest.TestCase):
+    def test_uses_single_fixture_endpoint_with_all_selected_bookmakers(self):
+        now = datetime.now(timezone.utc)
+        account = {
+            "football_included": True,
+            "bookmakers_available_in_plan": ["pinnacle", "bet365.bet.ar"],
+            "requests_remaining": 200,
+        }
+        fixture = {
+            "fixtureId": "id-fixture-123",
+            "sportId": SPORT_ID_FOOTBALL,
+            "tournamentId": "17",
+            "tournamentName": "Premier League",
+            "startTime": (now + timedelta(hours=4)).isoformat(),
+            "participant1Name": "Liverpool",
+            "participant2Name": "Manchester United",
+        }
+        selected = ["pinnacle", "bet365.bet.ar"]
+        boards = {
+            bookmaker: {
+                "bookmakerIsActive": True,
+                "suspended": False,
+                "markets": {
+                    "100": {
+                        "marketActive": True,
+                        "outcomes": {
+                            "1": {"players": {"0": {"active": True, "price": price_over, "changedAt": now.isoformat()}}},
+                            "2": {"players": {"0": {"active": True, "price": price_under, "changedAt": now.isoformat()}}},
+                        },
+                    }
+                },
+            }
+            for bookmaker, price_over, price_under in [
+                ("pinnacle", 1.91, 1.93),
+                ("bet365.bet.ar", 1.95, 1.89),
+            ]
+        }
+        catalogue = {
+            "100": {
+                "market_id": "100",
+                "period": "full_time",
+                "family": "total",
+                "market_name": "Over Under Full Time",
+                "handicap": 2.5,
+                "outcomes": {"1": "over", "2": "under"},
+                "outcome_keys": ["over", "under"],
+                "market_type": "total",
+                "metric": None,
+            }
+        }
+
+        def fake_get(path, params=None, **kwargs):
+            if path == "fixtures":
+                return [fixture]
+            if path == "odds":
+                self.assertEqual(params["fixtureId"], "id-fixture-123")
+                self.assertEqual(params["bookmakers"], ",".join(selected))
+                return {"fixtureId": "id-fixture-123", "bookmakerOdds": boards}
+            self.fail(f"Unexpected OddsPapi endpoint: {path}")
+
+        with (
+            patch("football_odds_provider.account_status", return_value=account),
+            patch("football_odds_provider._subscribed_bookmakers", return_value=selected),
+            patch("football_odds_provider._cache_is_fresh", return_value=True),
+            patch("football_odds_provider._catalogue", return_value=catalogue),
+            patch("football_odds_provider._get", side_effect=fake_get) as mocked_get,
+            patch("football_odds_provider.time.sleep"),
+        ):
+            result = fetch_football_games(now, now + timedelta(hours=24), ["Premier League"])
+
+        self.assertEqual([call.args[0] for call in mocked_get.call_args_list], ["fixtures", "odds"])
+        self.assertEqual(result["fixture_odds_requests_made"], 1)
+        self.assertEqual(result["matches_with_odds"], 1)
+        self.assertEqual(result["games"][0]["markets"][0]["line"], 2.5)
+        self.assertEqual(len(result["games"][0]["markets"][0]["bookmakers"]), 2)
+        self.assertEqual(result["games"][0]["markets"][0]["outcome_keys"], ["over", "under"])
 
 
 if __name__ == "__main__":
