@@ -2957,8 +2957,6 @@ def parse_public_h2h_result_page(
 
     home_pattern = flexible_team_pattern(home_team)
     away_pattern = flexible_team_pattern(away_team)
-    home_mentions = [m.start() for m in re.finditer(home_pattern, plain, re.IGNORECASE)]
-    away_mentions = [m.start() for m in re.finditer(away_pattern, plain, re.IGNORECASE)]
     scores = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", plain))
     if not scores:
         return []
