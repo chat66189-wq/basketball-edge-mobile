@@ -233,6 +233,13 @@ jobs:
                   raise SystemExit(f"Guadalajara/Monterrey analysis returned HTTP {exc.code}: {detail}")
               if guada_result.get("ok") is not True:
                   raise SystemExit("Guadalajara/Monterrey analysis failed: " + json.dumps(guada_result, ensure_ascii=False)[:3000])
+              print("Guadalajara/Monterrey source diagnostics:", json.dumps({
+                  "h2h_count": len(guada_result.get("h2h") or []),
+                  "h2h_source_status": guada_result.get("h2h_source_status"),
+                  "source_totals": guada_result.get("source_totals"),
+                  "source_errors": guada_result.get("source_errors"),
+                  "stats_coverage": guada_result.get("stats_coverage"),
+              }, ensure_ascii=False, default=str)[:18000])
 
               from collections import Counter
               def club_key(value):
@@ -267,7 +274,7 @@ jobs:
                   raise SystemExit(
                       "Guadalajara/Monterrey is missing known H2H scorelines: "
                       + json.dumps(missing_h2h, ensure_ascii=False)
-                      + "; actual=" + json.dumps(dict(signature_counts), ensure_ascii=False)
+                      + "; actual=" + json.dumps([{"signature": list(signature), "count": count} for signature, count in signature_counts.items()], ensure_ascii=False)
                   )
               guada_h2h = guada_result.get("h2h") or []
               if len(guada_h2h) < 8:
