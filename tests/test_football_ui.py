@@ -26,14 +26,16 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn('id="bestPicks"', self.html)
         self.assertIn("Mercados apostables verificados", self.html)
         self.assertIn("h2h_source_status", self.html)
+        self.assertIn("Búsqueda web independiente", self.html)
         self.assertIn("El historial queda visible debajo", self.html)
 
     def test_only_verified_odds_markets_are_rendered(self):
-        self.assertIn("available_markets", self.html)
-        self.assertIn("betting_status", self.html)
+        self.assertIn("best_picks", self.html)
+        self.assertIn("selection_label", self.html)
         self.assertIn("bookmaker_count", self.html)
         self.assertIn("Cuotas capturadas", self.html)
         self.assertIn("No hay picks apostables verificados", self.html)
+        self.assertNotIn("markets.map", self.html)
         self.assertNotIn("fit_index_percent", self.html)
 
 
