@@ -4476,6 +4476,15 @@ async def load_available_bookmaker_markets(
             "status": "odds_provider_error", "message": message[:420],
         }, []
 
+    provider_status = str(feed.get("provider_status") or "").strip()
+    if provider_status:
+        return {
+            "provider": "OddsPapi",
+            "configured": True,
+            "status": provider_status,
+            "message": str(feed.get("provider_warning") or "No hay cobertura confirmada para las casas objetivo."),
+        }, []
+
     matching = []
     for fixture in feed.get("games") or []:
         if same_team(fixture.get("home_team"), home_team) and same_team(fixture.get("away_team"), away_team):
