@@ -9,6 +9,7 @@ from oddspapi_provider import _read_market_array_for_sport
 from football_odds_provider import (
     SPORT_ID_FOOTBALL,
     _catalogue,
+    OddsPapiError,
     _competition_match,
     _family,
     _fixture_matches_target,
@@ -177,6 +178,27 @@ class FootballOddsCatalogueTests(unittest.TestCase):
 
 
 
+class OddsQuotaPreflightTests(unittest.TestCase):
+    def test_does_not_query_fixtures_when_only_reserved_monthly_quota_remains(self):
+        now = datetime.now(timezone.utc)
+        with (
+            patch("football_odds_provider.account_status", return_value={
+                "football_included": True,
+                "bookmakers_available_in_plan": ["pinnacle", "bet365.bet.ar"],
+                "requests_remaining": 2,
+            }),
+            patch("football_odds_provider._subscribed_bookmakers", return_value=["pinnacle", "bet365.bet.ar"]),
+            patch("football_odds_provider._cache_is_fresh", return_value=False),
+            patch("football_odds_provider._get") as request,
+        ):
+            with self.assertRaises(OddsPapiError):
+                fetch_football_games(
+                    now, now + timedelta(days=7), ["Premier League"],
+                    target_home="Liverpool", target_away="Manchester United",
+                )
+        request.assert_not_called()
+
+
 class PerFixtureOddsFetchTests(unittest.TestCase):
     def test_uses_single_fixture_endpoint_with_all_selected_bookmakers(self):
         now = datetime.now(timezone.utc)
@@ -255,7 +277,7 @@ class PerFixtureOddsFetchTests(unittest.TestCase):
             patch("football_odds_provider._get", side_effect=fake_get) as mocked_get,
             patch("football_odds_provider.time.sleep"),
         ):
-            result = fetch_football_games(now, now + timedelta(hours=24), ["Premier League"], target_home="Liverpool", target_away="Manchester United")
+            result = fetch_football_games(now, now + timedelta(days=7), ["Premier League"], target_home="Liverpool", target_away="Manchester United")
 
         self.assertEqual([call.args[0] for call in mocked_get.call_args_list], ["fixtures", "odds"])
         self.assertEqual(result["fixture_odds_requests_made"], 1)
