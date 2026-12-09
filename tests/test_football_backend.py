@@ -27,6 +27,8 @@ from football_edge_api import (
     parse_mufcinfo_profile,
     parse_footballwebpages_profile,
     PUBLIC_TEAM_PAGES,
+    load_aiscore_h2h,
+    parse_aiscore_h2h_page,
     load_totalcorner_h2h,
     merge_matches,
     open_matchday_folders_for_analysis,
@@ -79,6 +81,61 @@ def fixture(day="2026-12-01", home="Barcelona", away="Real Madrid", gh=2, ga=1, 
 
 
 class H2HAndBestPicksTests(unittest.TestCase):
+    def test_gamba_urawa_five_verified_matches_have_correct_frequencies_averages_and_team_orientation(self):
+        rows = [
+            fixture("2026-08-07", "Gamba Osaka", "Urawa Red Diamonds", 4, 3),
+            fixture("2025-09-13", "Gamba Osaka", "Urawa Red Diamonds", 1, 0),
+            fixture("2025-05-06", "Urawa Red Diamonds", "Gamba Osaka", 0, 1),
+            fixture("2024-09-14", "Gamba Osaka", "Urawa Red Diamonds", 0, 1),
+            fixture("2024-04-20", "Urawa Red Diamonds", "Gamba Osaka", 0, 1),
+        ]
+        for index, row in enumerate(rows):
+            if index == 3:
+                continue
+            row.update({
+                "shots_home": 10 + index, "shots_away": 20 + index,
+                "sot_home": 4 + index, "sot_away": 6 + index,
+                "corners_home": 5 + index, "corners_away": 7 + index,
+                "yellow_home": 1 + index, "yellow_away": 2 + index,
+                "red_home": 0, "red_away": 0,
+            })
+
+        self.assertTrue(same_team("Urawa Reds", "Urawa Red Diamonds"))
+        self.assertTrue(same_team("Gamba Osaka", "Gamba Osaka FC"))
+        summary = build_h2h_summary("Gamba Osaka", "Urawa Reds", rows)
+        metrics = {item["label"]: item for item in summary["metrics"]}
+
+        self.assertEqual(summary["match_count"], 5)
+        self.assertEqual(
+            (metrics["Más de 1,5 goles"]["hits"], metrics["Más de 1,5 goles"]["available"],
+             metrics["Más de 1,5 goles"]["total"]),
+            (1, 5, 5),
+        )
+        self.assertEqual(
+            (metrics["Más de 0,5 goles"]["hits"], metrics["Más de 0,5 goles"]["available"]),
+            (5, 5),
+        )
+        self.assertEqual(
+            (metrics["Gamba Osaka gana"]["hits"], metrics["Gamba Osaka gana"]["available"]),
+            (4, 5),
+        )
+        self.assertEqual(
+            (metrics["Urawa Reds gana"]["hits"], metrics["Urawa Reds gana"]["available"]),
+            (1, 5),
+        )
+        goals_average = next(item for item in summary["averages"] if item["label"] == "Goles totales")
+        self.assertEqual(goals_average["average"], 2.2)
+        self.assertEqual((goals_average["available"], goals_average["total"]), (5, 5))
+
+        gamba_away_at_urawa = team_view(rows[2], "Gamba Osaka")
+        urawa_home = team_view(rows[2], "Urawa Reds")
+        self.assertEqual((gamba_away_at_urawa["team_goals"], urawa_home["team_goals"]), (1, 0))
+        self.assertEqual((gamba_away_at_urawa["team_shots"], urawa_home["team_shots"]), (22, 12))
+
+        shots_average = next(item for item in summary["averages"] if item["label"] == "Tiros totales")
+        self.assertEqual((shots_average["available"], shots_average["total"]), (4, 5))
+        self.assertEqual(summary["stats_coverage"]["shots"], {"available": 4, "total": 5})
+
     def test_h2h_summary_includes_three_year_trends_and_current_streaks(self):
         newest = fixture(
             day="2026-12-05", home="Barcelona", away="Manchester City", gh=2, ga=1
