@@ -4671,9 +4671,20 @@ async def load_available_bookmaker_markets(
         )
     except Exception as exc:
         message = str(exc).strip() or type(exc).__name__
+        quota_exhausted = any(
+            token in message.casefold()
+            for token in ("cuota mensual", "monthly quota", "quota exhausted", "requests remaining")
+        )
+        if quota_exhausted:
+            message = (
+                "Se agotó la cuota mensual de OddsPapi. No se inventaron ni se reutilizaron cuotas "
+                "como si fueran actuales. Consultá /api/oddspapi/status; la búsqueda se reanudará "
+                "cuando la cuenta vuelva a tener solicitudes disponibles. " + message
+            )
         return {
             "provider": "OddsPapi", "configured": True,
-            "status": "odds_provider_error", "message": message[:420],
+            "status": "monthly_quota_exhausted" if quota_exhausted else "odds_provider_error",
+            "message": message[:420],
         }, []
 
     provider_status = str(feed.get("provider_status") or "").strip()
