@@ -3457,6 +3457,10 @@ async def load_general_public_h2h(
 TOTALCORNER_TEAM_SLUGS = {
     "barcelona": ("barcelona",),
     "fc barcelona": ("barcelona",),
+    "guadalajara": ("chivas-guadalajara", "guadalajara", "guadalajara-chivas"),
+    "guadalajara chivas": ("chivas-guadalajara", "guadalajara", "guadalajara-chivas"),
+    "chivas": ("chivas-guadalajara", "guadalajara"),
+    "monterrey": ("monterrey",),
     "manchester city": ("man-city", "manchester-city"),
     "man city": ("man-city", "manchester-city"),
     "manchester united": ("man-utd", "manchester-united"),
@@ -3603,6 +3607,14 @@ async def load_totalcorner_h2h(
     home_slugs = totalcorner_team_slug_options(home_team)
     away_slugs = totalcorner_team_slug_options(away_team)
     urls = []
+    # The Spanish TotalCorner path contains the most complete Liga MX archive;
+    # keep the language route ahead of the older English route.
+    for home_slug in home_slugs:
+        for away_slug in away_slugs:
+            urls.append(f"https://www.totalcorner.com/es/h2h/{home_slug}-vs-{away_slug}")
+    for away_slug in away_slugs:
+        for home_slug in home_slugs:
+            urls.append(f"https://www.totalcorner.com/es/h2h/{away_slug}-vs-{home_slug}")
     for home_slug in home_slugs:
         for away_slug in away_slugs:
             urls.append(f"https://www.totalcorner.com/h2h/{home_slug}-vs-{away_slug}")
