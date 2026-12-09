@@ -608,7 +608,7 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "quota_remaining_after_scan": final_account.get("requests_remaining"),
         "bookmakers_requested": selected,
         "bookmaker_count": len(selected),
-        "tournaments_queried": chosen_tournaments,
+        "tournaments_queried": sorted({str(item.get("tournamentId") or "") for item in selected_fixtures if item.get("tournamentId")}),
         "market_catalogue_size": len(catalogue),
         "supported_market_families": sorted({item["family"] for item in catalogue.values()}),
         "supported_market_periods": sorted({
