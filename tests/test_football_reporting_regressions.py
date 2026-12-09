@@ -456,6 +456,20 @@ class FootballStatareaH2HRegressionTests(unittest.TestCase):
             },
         )
 
+    def test_statarea_keeps_full_time_score_before_penalty_shootout_numbers(self):
+        page = """
+        <table><tr><th>Date</th><th>Match</th></tr>
+        <tr><td>08/11/2025</td><td>Guadalajara-Chivas 4 2 (5 4) Monterrey</td></tr>
+        </table>
+        """
+        rows = parse_statarea_h2h_page(
+            "Guadalajara", "Monterrey", page,
+            "https://old.statarea.com/results.php",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (4, 2))
+
     def test_statarea_loader_checks_both_home_away_orders(self):
         page_a = """
         <table><tr><th>Date</th><th>Team</th><th>Score</th></tr>
