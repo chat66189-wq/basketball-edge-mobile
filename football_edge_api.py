@@ -1063,12 +1063,14 @@ def build_best_picks(
     stat_markets = (
         ("córners", "Córners", "total_corners", "team_corners", "opponent_corners", (6.5, 7.5, 8.5, 9.5, 10.5)),
         ("tarjetas", "Amarillas", "total_yellow", "team_yellow", None, (1.5, 2.5, 3.5, 4.5, 5.5)),
+        ("tarjetas_totales", "Tarjetas totales", "total_cards", "team_cards", None, (2.5, 3.5, 4.5, 5.5, 6.5)),
         ("tiros", "Tiros", "total_shots", "team_shots", "opponent_shots", (15.5, 17.5, 19.5, 21.5, 23.5)),
         ("tiros a puerta", "Tiros a puerta", "total_sot", "team_sot", "opponent_sot", (3.5, 5.5, 7.5, 9.5)),
     )
     stat_raw_fields = {
         "total_corners": ("corners_home", "corners_away"),
         "total_yellow": ("yellow_home", "yellow_away"),
+        "total_cards": ("cards_home", "cards_away"),
         "total_shots": ("shots_home", "shots_away"),
         "total_sot": ("sot_home", "sot_away"),
     }
@@ -1112,18 +1114,18 @@ def build_best_picks(
                 ]
                 required = (attack_home, defence_away, attack_away, defence_home)
             else:
-                home_key = f"Amarillas del local · {label}"
-                away_key = f"Amarillas del visitante · {label}"
+                home_key = f"{label} del local"
+                away_key = f"{label} del visitante"
                 half_line = threshold / 2
                 components = [
                     component(home_key, home_views,
                         lambda row, key=attack_field: row.get(key),
                         lambda value, line=half_line: value > line,
-                        .40, "tendencia disciplinaria del local"),
+                        .40, "frecuencia reciente del local"),
                     component(away_key, away_views,
                         lambda row, key=attack_field: row.get(key),
                         lambda value, line=half_line: value > line,
-                        .40, "tendencia disciplinaria del visitante"),
+                        .40, "frecuencia reciente del visitante"),
                     h2h_component,
                 ]
                 required = (home_key, away_key)
@@ -1133,6 +1135,43 @@ def build_best_picks(
                 f"Se contrasta la producción de ambos equipos con lo que cada rival suele conceder. "
                 "El H2H se incorpora cuando existe una estadística publicada para el enfrentamiento.",
             )
+
+    # Under lines are evaluated separately with the same attack/defence/H2H
+    # evidence requirement; missing match stats are excluded, never coerced to zero.
+    under_stat_markets = (
+        ("córners", "Córners", "total_corners", (9.5, 10.5, 11.5, 12.5, 13.5)),
+        ("tarjetas", "Amarillas", "total_yellow", (3.5, 4.5, 5.5, 6.5)),
+        ("tarjetas_totales", "Tarjetas totales", "total_cards", (3.5, 4.5, 5.5, 6.5, 7.5)),
+        ("tiros", "Tiros", "total_shots", (19.5, 21.5, 23.5, 25.5, 27.5)),
+        ("tiros a puerta", "Tiros a puerta", "total_sot", (5.5, 7.5, 9.5, 11.5)),
+    )
+    for family, label, field, thresholds in under_stat_markets:
+        for threshold in thresholds:
+            h2h_component = component(
+                f"H2H · {label}", h2h_rows,
+                lambda row, key=field: raw_total(row, key),
+                lambda value, line=threshold: value < line,
+                .20, "H2H de los últimos tres años", minimum=1,
+            )
+            home_key = f"Partidos del local · {label}"
+            away_key = f"Partidos del visitante · {label}"
+            components = [
+                component(home_key, home_views,
+                    lambda row, key=field: row.get(key),
+                    lambda value, line=threshold: value < line,
+                    .40, "últimos partidos del local"),
+                component(away_key, away_views,
+                    lambda row, key=field: row.get(key),
+                    lambda value, line=threshold: value < line,
+                    .40, "últimos partidos del visitante"),
+                h2h_component,
+            ]
+            make_candidate(
+                family, f"Menos de {str(threshold).replace('.', ',')} {label.lower()} totales",
+                components, (home_key, away_key),
+                "Se comparan las frecuencias por separado de ambos equipos y se exige que el H2H disponible no contradiga la línea.",
+            )
+
 
     # Team-specific shots/corners markets must pass BOTH the team's attacking
     # frequency and the opponent's defensive concession frequency. A 9/10
