@@ -2326,8 +2326,9 @@ def parse_aiscore_match_stats_page(
 
     pairs = {
         "shots": extract_aiscore_pair_around_label(plain, (
-            r"total\s+shots?", r"shots?\s+total", r"total\s+remates?", r"remates?",
-            r"tiros\s+totales?", r"tiros",
+            r"total\s+shots?", r"shots?\s+total",
+            r"total\s+remates?", r"remates?\s+totales?",
+            r"tiros\s+totales?", r"disparos\s+totales?",
         )),
         "sot": extract_aiscore_pair_around_label(plain, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
