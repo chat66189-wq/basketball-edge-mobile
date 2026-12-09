@@ -3278,6 +3278,11 @@ async def load_aiscore_h2h(
 
     for url in urls:
         await fetch_page(url)
+        # The first orientation normally contains the full comparison table.
+        # If it already returns five or more verified rows, avoid a redundant
+        # mirror request for the same H2H page.
+        if len(merge_matches([collected])) >= 5:
+            break
 
     if len(collected) < 3:
         discovered, search_errors = await discover_public_h2h_urls(
