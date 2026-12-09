@@ -13,6 +13,9 @@ from football_edge_api import (
     load_statarea_h2h,
     parse_scoutpicks_h2h_page,
     parse_scoutpicks_team_match_stats,
+    date_mentioned,
+    parse_public_match_stats_page,
+    extract_scoutpicks_match_detail_urls,
     parse_statarea_h2h_page,
     parse_espn_summary_match_stats,
     espn_league_slug_for_match,
@@ -695,4 +698,55 @@ class FootballScoutPicksTeamStatsTests(unittest.TestCase):
             "https://scoutpicks.app/es/equipos/liga-mx/guadalajara",
         )
         self.assertEqual(rows, [])
+
+
+
+class FootballScoutPicksMatchDetailTests(unittest.TestCase):
+    def test_scoutpicks_detail_url_extractor_only_keeps_match_reports(self):
+        page = """
+        <html><body>
+        <a href="/es/partidos/liga-mx/guadalajara-vs-monterrey-19902652">6 dic 2026 · Guadalajara 1-1 Monterrey</a>
+        <a href="/es/equipos/liga-mx/guadalajara">Guadalajara</a>
+        <a href="https://example.com/es/partidos/liga-mx/fake">external</a>
+        </body></html>
+        """
+        urls = extract_scoutpicks_match_detail_urls(
+            page, "https://scoutpicks.app/es/equipos/liga-mx/guadalajara"
+        )
+        self.assertEqual(
+            urls,
+            ["https://scoutpicks.app/es/partidos/liga-mx/guadalajara-vs-monterrey-19902652"],
+        )
+
+    def test_spanish_written_date_and_scoutpicks_match_metrics_are_verified(self):
+        self.assertTrue(date_mentioned("domingo, 6 de diciembre de 2026", "2026-12-07"))
+        fixture = {
+            "date": "2026-12-07", "home": "Guadalajara", "away": "Monterrey",
+            "home_goals": 1, "away_goals": 1, "competition": "Liga MX",
+        }
+        page = """
+        <html><body>
+        <h1>Guadalajara 1-1 Monterrey</h1>
+        <p>domingo, 6 de diciembre de 2026</p>
+        <table>
+          <tr><td>16</td><td>Tiros</td><td>6</td></tr>
+          <tr><td>4</td><td>Tiros a puerta</td><td>1</td></tr>
+          <tr><td>7</td><td>Córners</td><td>2</td></tr>
+          <tr><td>3</td><td>Amarillas</td><td>4</td></tr>
+          <tr><td>0</td><td>Rojas</td><td>2</td></tr>
+        </table>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            fixture, page,
+            "https://scoutpicks.app/es/partidos/liga-mx/guadalajara-vs-monterrey-19902652",
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual(
+            (row["shots_home"], row["shots_away"], row["sot_home"], row["sot_away"]),
+            (16, 6, 4, 1),
+        )
+        self.assertEqual((row["cards_home"], row["cards_away"]), (3, 6))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (3, 4))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 2))
 
