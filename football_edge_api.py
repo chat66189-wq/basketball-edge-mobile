@@ -2254,7 +2254,7 @@ def extract_aiscore_pair_around_label(
     matches = []
     for priority, label in enumerate(labels):
         pattern = re.compile(
-            rf"(?<!\d)(\d{{1,3}})\s+(?:{label})\s+(\d{{1,3}})(?!\d)",
+            rf"(?<!\d)(\d{{1,3}})\s*(?:\|\s*)?(?:{label})(?:\s*\|\s*|\s+)(\d{{1,3}})(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
@@ -2460,7 +2460,8 @@ MATCH_STATS_DOMAINS = {
     "soccerway.com", "worldfootball.net", "flashscore.com", "sofascore.com",
     "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
     "aiscore.com", "uniquescores.com", "ruzeta.com", "kickingdata.com", "telefootball.net",
-    "vjstats.com", "scoutingstats.ai",
+    "vjstats.com", "scoutingstats.ai", "offsidescores.com", "sportscore.com",
+    "worldsoccerdata.com", "live-result.com",
 }
 
 
@@ -2653,6 +2654,15 @@ async def find_public_match_stats(
         (
             f'{names} "{date_labels[0]}" ("match report" OR "match stats" OR "game statistics") '
             f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer OR AiScore)'
+        ),
+        (
+            f'site:offsidescores.com/football/match "{fixture["home"]}" "{fixture["away"]}" '
+            f'"{date_labels[0]}" "{score_label}" "Total Shots"'
+        ),
+        (
+            f'("{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}") '
+            f'(site:sportscore.com/football/match OR site:worldsoccerdata.com/stats/ OR '
+            f'site:kickingdata.com/match OR site:telefootball.net) statistics shots corners cards'
         ),
     )
     search_urls = []
