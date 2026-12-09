@@ -2899,8 +2899,13 @@ async def load_futbol24_h2h(
 
 
 
-def extract_h2h_dates(text: str, cutoff: str, end_date: str) -> list[tuple[str, int]]:
-    """Find explicit calendar dates on match pages; relative publication dates are ignored."""
+def extract_h2h_dates(
+    text: str,
+    cutoff: str,
+    end_date: str,
+    source_html: str | None = None,
+) -> list[tuple[str, int]]:
+    """Find an explicit match date; use article metadata only for a same-day report."""
     raw = re.sub(r"\s+", " ", str(text or ""))
     pattern = re.compile(
         r"(?<!\d)(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
@@ -2912,7 +2917,26 @@ def extract_h2h_dates(text: str, cutoff: str, end_date: str) -> list[tuple[str, 
         value = parse_date(item.group(0))
         if value and cutoff <= value <= end_date:
             found[value] = min(found.get(value, item.start()), item.start())
-    return sorted(((day, pos) for day, pos in found.items()), key=lambda item: item[1])
+    if found:
+        return sorted(((day, pos) for day, pos in found.items()), key=lambda item: item[1])
+
+    # Some official recaps say "played today" but only publish their date in
+    # article:published_time / datePublished metadata (the Betis recap does this).
+    if source_html and re.search(
+        r"\b(?:today|hoy|oggi|this evening|disputado hoy|played today)\b",
+        raw, re.IGNORECASE,
+    ):
+        metadata_date = re.search(
+            r"(?:article:published_time|og:published_time|datePublished|dateCreated|parsely-pub-date)"
+            r"[^>]{0,240}?(20\d{2}-\d{1,2}-\d{1,2})",
+            str(source_html),
+            re.IGNORECASE,
+        )
+        if metadata_date:
+            value = parse_date(metadata_date.group(1))
+            if value and cutoff <= value <= end_date:
+                return [(value, max(0, raw.find("today"))]
+    return []
 
 
 def parse_public_h2h_result_page(
@@ -2927,7 +2951,7 @@ def parse_public_h2h_result_page(
     plain = public_match_page_text(page or "")
     if not plain or not team_mentioned_in_text(home_team, plain) or not team_mentioned_in_text(away_team, plain):
         return []
-    dates = extract_h2h_dates(plain, cutoff, end_date)
+    dates = extract_h2h_dates(plain, cutoff, end_date, source_html=page)
     if not dates:
         return []
     home_pattern = flexible_team_pattern(home_team)
