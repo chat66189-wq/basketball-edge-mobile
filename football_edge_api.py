@@ -2,6 +2,7 @@ import asyncio
 import base64
 import csv
 import io
+import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
@@ -17,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.12.1"
+APP_VERSION = "1.13.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -183,6 +184,7 @@ ALIASES = [
     {"brighton and hove albion", "brighton"},
     {"nottingham forest", "nott'm forest"},
     {"paris saint germain", "paris sg", "psg"},
+    {"aston villa", "aston villa fc", "aston villa football club"},
     {"atletico madrid", "atletico de madrid", "atletico"},
     {"inter", "inter milan", "internazionale"},
     {"ac milan", "milan"},
@@ -2640,7 +2642,25 @@ def infer_futbol24_country(team: str, rows: list[dict[str, Any]]) -> str | None:
                     break
         if country:
             counts[country] = counts.get(country, 0) + 1
-    return max(counts, key=counts.get) if counts else None
+    if counts:
+        return max(counts, key=counts.get)
+    # Some clubs are searched through continental H2H pages and have no domestic
+    # competition row in the current sample. Use only explicit club-country aliases.
+    country_hints = {
+        "paris saint germain": "France", "paris sg": "France", "psg": "France",
+        "aston villa": "England", "aston villa fc": "England",
+        "manchester united": "England", "manchester united fc": "England",
+        "manchester utd": "England", "man utd": "England",
+        "manchester city": "England", "man city": "England",
+        "liverpool": "England", "arsenal": "England", "chelsea": "England",
+        "tottenham": "England", "tottenham hotspur": "England",
+        "real madrid": "Spain", "barcelona": "Spain", "fc barcelona": "Spain",
+        "atletico madrid": "Spain", "atletico": "Spain",
+        "bayern munich": "Germany", "borussia dortmund": "Germany",
+        "inter milan": "Italy", "ac milan": "Italy", "juventus": "Italy",
+    }
+    aliases = ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)}))
+    return next((country_hints[key] for key in aliases if key in country_hints), None)
 
 
 def infer_public_team_label(team: str, rows: list[dict[str, Any]]) -> str:
@@ -2666,6 +2686,10 @@ def futbol24_slug(team: str) -> str:
         "real madrid": "Real Madrid",
         "atletico madrid": "Atletico Madrid",
         "paris saint germain": "Paris Saint-Germain",
+        "paris sg": "Paris Saint-Germain",
+        "psg": "Paris Saint-Germain",
+        "aston villa": "Aston Villa",
+        "aston villa fc": "Aston Villa",
         "psg": "Paris Saint-Germain",
         "bayern munich": "Bayern Munich",
         "bayern munchen": "Bayern Munich",
@@ -2803,7 +2827,7 @@ async def load_futbol24_h2h(
     cutoff: str,
     end_date: str,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Use Futbol24's public H2H comparison page when another source blocks server IPs."""
+    """Collect both H2H page orientations and merge complementary public results."""
     home_label = infer_public_team_label(home_team, recent_rows)
     away_label = infer_public_team_label(away_team, recent_rows)
     home_country = infer_futbol24_country(home_team, recent_rows)
@@ -2811,7 +2835,7 @@ async def load_futbol24_h2h(
     if not home_country or not away_country:
         return [], [
             f"Futbol24 H2H: no se pudo inferir el país de {home_team} o {away_team} "
-            "desde los registros actuales."
+            "desde los registros actuales ni desde los alias geográficos conocidos."
         ]
 
     urls = [
@@ -2822,37 +2846,37 @@ async def load_futbol24_h2h(
         f"{quote_plus(away_country).replace('+', '-')}/{futbol24_slug(away_label)}"
         f"/vs/{quote_plus(home_country).replace('+', '-')}/{futbol24_slug(home_label)}",
     ]
-    errors = []
+    errors: list[str] = []
+    collected: list[dict[str, Any]] = []
+
+    async def fetch_page(url: str, source_label: str):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"{source_label}: {type(exc).__name__}")
+            return
+        rows = parse_futbol24_h2h_page(
+            home_team, away_team, page, url, cutoff, end_date
+        )
+        if rows:
+            collected.extend(rows)
+        else:
+            errors.append(f"{source_label}: página recibida sin resultados H2H que coincidan.")
+
     for url in dict.fromkeys(urls):
-        try:
-            page = await get_text(url, ttl_hours=8)
-        except Exception as exc:
-            errors.append(f"Futbol24 {url}: {type(exc).__name__}")
-            continue
-        rows = parse_futbol24_h2h_page(home_team, away_team, page, url, cutoff, end_date)
-        if rows:
-            return rows, errors
-        errors.append(f"Futbol24 {url}: página recibida sin resultados H2H que coincidan.")
+        await fetch_page(url, f"Futbol24 {url}")
 
-    # If the canonical team-compare slug was unavailable, search the public
-    # index for the actual comparison URL (especially useful for smaller leagues).
-    discovered, search_errors = await discover_public_h2h_urls(
-        home_label, away_label, "futbol24.com", "team-compare"
-    )
-    errors.extend(search_errors)
-    for url in discovered:
-        try:
-            page = await get_text(url, ttl_hours=8)
-        except Exception as exc:
-            errors.append(f"Futbol24 H2H descubierto: {type(exc).__name__}")
-            continue
-        rows = parse_futbol24_h2h_page(home_team, away_team, page, url, cutoff, end_date)
-        if rows:
-            return rows, errors
-    if discovered:
-        errors.append("Futbol24: se encontraron páginas H2H indexadas, pero ninguna produjo partidos verificables.")
-    return [], errors
+    if len(collected) < 3:
+        discovered, search_errors = await discover_public_h2h_urls(
+            home_label, away_label, "futbol24.com", "team-compare"
+        )
+        errors.extend(search_errors)
+        for url in discovered:
+            if url not in urls:
+                await fetch_page(url, "Futbol24 H2H descubierto")
 
+    merged = merge_matches([collected]) if collected else []
+    return merged, errors
 
 
 
@@ -2867,6 +2891,9 @@ TOTALCORNER_TEAM_SLUGS = {
     "atletico madrid": ("atletico-madrid",),
     "paris saint germain": ("psg", "paris-saint-germain"),
     "psg": ("psg", "paris-saint-germain"),
+    "paris sg": ("psg", "paris-saint-germain"),
+    "aston villa": ("aston-villa", "aston-villa-fc"),
+    "aston villa fc": ("aston-villa", "aston-villa-fc"),
     "bayern munich": ("bayern-munich",),
     "bayern munchen": ("bayern-munich",),
     "inter milan": ("inter-milan", "inter"),
@@ -2998,7 +3025,7 @@ async def load_totalcorner_h2h(
     cutoff: str,
     end_date: str,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Loads a public TotalCorner H2H history table without using predictions or odds."""
+    """Collect all verifiable pages/slug variants rather than stopping at the first partial H2H."""
     home_slugs = totalcorner_team_slug_options(home_team)
     away_slugs = totalcorner_team_slug_options(away_team)
     urls = []
@@ -3008,38 +3035,40 @@ async def load_totalcorner_h2h(
     for away_slug in away_slugs:
         for home_slug in home_slugs:
             urls.append(f"https://www.totalcorner.com/h2h/{away_slug}-vs-{home_slug}")
-    urls = list(dict.fromkeys(urls))[:6]
-    errors = []
+    urls = list(dict.fromkeys(urls))[:12]
+    errors: list[str] = []
+    collected: list[dict[str, Any]] = []
+
+    async def fetch_page(url: str, source_label: str):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"{source_label} {url}: {type(exc).__name__}")
+            return
+        rows = parse_totalcorner_h2h_page(
+            home_team, away_team, page, url, cutoff, end_date
+        )
+        if rows:
+            collected.extend(rows)
+        else:
+            errors.append(f"{source_label} {url}: no se encontró una tabla H2H verificable para ambos equipos.")
+
     for url in urls:
-        try:
-            page = await get_text(url, ttl_hours=8)
-        except Exception as exc:
-            errors.append(f"TotalCorner {url}: {type(exc).__name__}")
-            continue
-        rows = parse_totalcorner_h2h_page(home_team, away_team, page, url, cutoff, end_date)
-        if rows:
-            return rows, errors
-        errors.append(f"TotalCorner {url}: no se encontró una tabla H2H verificable para ambos equipos.")
+        await fetch_page(url, "TotalCorner")
 
-    # Slugs for smaller clubs vary; discover their actual public H2H page.
-    discovered, search_errors = await discover_public_h2h_urls(
-        home_team, away_team, "totalcorner.com", "h2h"
-    )
-    errors.extend(search_errors)
-    for url in discovered:
-        try:
-            page = await get_text(url, ttl_hours=8)
-        except Exception as exc:
-            errors.append(f"TotalCorner H2H descubierto: {type(exc).__name__}")
-            continue
-        rows = parse_totalcorner_h2h_page(home_team, away_team, page, url, cutoff, end_date)
-        if rows:
-            return rows, errors
-    if discovered:
-        errors.append("TotalCorner: se encontraron páginas H2H indexadas, pero ninguna produjo partidos verificables.")
-    return [], errors
+    # Search the public index as well when known slugs returned no result or
+    # only a partial history; this can recover alternative club-name variants.
+    if len(collected) < 3:
+        discovered, search_errors = await discover_public_h2h_urls(
+            home_team, away_team, "totalcorner.com", "h2h"
+        )
+        errors.extend(search_errors)
+        for url in discovered:
+            if url not in urls:
+                await fetch_page(url, "TotalCorner H2H descubierto")
 
-
+    merged = merge_matches([collected]) if collected else []
+    return merged, errors
 
 
 def fixture_is_finished(fixture: dict[str, Any]) -> bool:
@@ -4161,6 +4190,148 @@ class AnalyzeRequest(BaseModel):
     away: str = Field(min_length=2, max_length=100)
 
 
+async def load_available_bookmaker_markets(
+    home_team: str,
+    away_team: str,
+    history_rows: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Return only live markets/lines verified by the football odds catalogue and bookmakers."""
+    if not os.environ.get("ODDSPAPI_API_KEY", "").strip():
+        return {
+            "provider": "OddsPapi",
+            "configured": False,
+            "status": "odds_source_not_configured",
+            "message": (
+                "No se muestran picks apostables: el servicio de fútbol no tiene configurada "
+                "ODDSPAPI_API_KEY. Los mercados históricos no se consideran cuotas disponibles."
+            ),
+        }, []
+
+    competition_names: set[str] = set()
+    code_labels = {
+        "E0": "Premier League", "E1": "Championship", "E2": "League One",
+        "E3": "League Two", "SP1": "La Liga", "SP2": "La Liga2",
+        "I1": "Serie A", "I2": "Serie B", "D1": "Bundesliga",
+        "D2": "2. Bundesliga", "F1": "Ligue 1", "F2": "Ligue 2",
+        "N1": "Eredivisie", "B1": "Jupiler Pro League",
+        "P1": "Primeira Liga", "SC0": "Premiership", "SC1": "Championship",
+        "SC2": "League One", "SC3": "League Two", "T1": "Super Lig",
+        "G1": "Super League",
+    }
+    for row in history_rows or []:
+        label = str(row.get("competition") or "").strip()
+        label_key = norm(label)
+        if label and not label_key.startswith("football data") and label_key not in {
+            "competicion actual", "competicion actual consenso web", "competicion no identificada"
+        }:
+            competition_names.add(label)
+        code = FD_MAP.get((norm(row.get("_country")), norm(row.get("_league_name"))))
+        if code in code_labels:
+            competition_names.add(code_labels[code])
+
+    if not competition_names:
+        return {
+            "provider": "OddsPapi",
+            "configured": True,
+            "status": "competition_not_identified",
+            "message": (
+                "La fuente de cuotas está configurada, pero no se pudo identificar una competición "
+                "compatible para consultar este partido."
+            ),
+        }, []
+
+    now = datetime.now(timezone.utc)
+    window_end = now + timedelta(days=7)
+    try:
+        from football_odds_provider import games as fetch_football_odds
+        feed = await asyncio.to_thread(
+            fetch_football_odds, now, window_end, sorted(competition_names)
+        )
+    except Exception as exc:
+        message = str(exc).strip() or type(exc).__name__
+        return {
+            "provider": "OddsPapi",
+            "configured": True,
+            "status": "odds_provider_error",
+            "message": message[:420],
+        }, []
+
+    matching = []
+    for fixture in feed.get("games") or []:
+        if same_team(fixture.get("home_team"), home_team) and same_team(fixture.get("away_team"), away_team):
+            matching.append((fixture, False))
+        elif same_team(fixture.get("home_team"), away_team) and same_team(fixture.get("away_team"), home_team):
+            matching.append((fixture, True))
+    matching.sort(key=lambda item: str(item[0].get("start_time") or ""))
+
+    if not matching:
+        warning = str(feed.get("provider_warning") or "").strip()
+        return {
+            "provider": "OddsPapi",
+            "configured": True,
+            "status": "fixture_or_odds_not_found",
+            "competitions_checked": sorted(competition_names),
+            "message": (
+                "No se encontró este cruce con cuotas publicadas en las casas consultadas "
+                "durante los próximos siete días. No se generaron picks ficticios."
+                + (f" {warning}" if warning else "")
+            ),
+        }, []
+
+    fixture, reversed_order = matching[0]
+    available = []
+    for market in fixture.get("markets") or []:
+        bookmakers = []
+        for bookmaker, prices in (market.get("bookmakers") or {}).items():
+            if not isinstance(prices, dict):
+                continue
+            outcomes = {}
+            for outcome, price in prices.items():
+                try:
+                    value = float(price)
+                except (TypeError, ValueError):
+                    continue
+                if 1.0001 < value < 1000:
+                    outcomes[str(outcome)] = value
+            if outcomes:
+                bookmakers.append({"name": str(bookmaker), "outcomes": outcomes})
+        if len(bookmakers) >= 2:
+            available.append({
+                "market": str(market.get("market_label") or market.get("market") or ""),
+                "family": str(market.get("market") or ""),
+                "line": market.get("line"),
+                "metric": market.get("metric"),
+                "period": str(market.get("period") or "full_time"),
+                "bookmaker_count": len(bookmakers),
+                "bookmakers": bookmakers,
+                "captured_at": market.get("captured_at"),
+            })
+
+    status = {
+        "provider": "OddsPapi",
+        "configured": True,
+        "status": "markets_found" if available else "no_supported_market_with_consensus",
+        "event_id": fixture.get("event_id"),
+        "home_team": fixture.get("home_team"),
+        "away_team": fixture.get("away_team"),
+        "start_time": fixture.get("start_time"),
+        "competition": fixture.get("competition"),
+        "requested_order_reversed": reversed_order,
+        "market_count": len(available),
+        "bookmakers": sorted({
+            bookmaker["name"]
+            for market in available
+            for bookmaker in market["bookmakers"]
+        }),
+        "message": (
+            "Se muestran únicamente mercados y líneas que OddsPapi confirmó en al menos dos casas independientes."
+            if available else
+            "El partido aparece en la fuente de cuotas, pero no hay mercados compatibles completos en al menos dos casas."
+        ),
+    }
+    return status, available
+
+
 @app.post("/api/analyze")
 async def analyze(body: AnalyzeRequest):
     if norm(body.home) == norm(body.away):
@@ -4208,13 +4379,21 @@ async def analyze(body: AnalyzeRequest):
     if len(statz_home_rows) < 10:
         public_home_rows, public_home_errors = await load_public_team_history(home_name)
         source_errors.extend(public_home_errors)
-        if len(public_home_rows) >= 10:
-            statz_home_rows = public_home_rows
+        statz_home_rows = merge_matches([statz_home_rows, public_home_rows])
+        statz_home_rows = [
+            row for row in statz_home_rows
+            if not row.get("data_conflict", False)
+            and (same_team(row.get("home"), home_name) or same_team(row.get("away"), home_name))
+        ][:10]
     if len(statz_away_rows) < 10:
         public_away_rows, public_away_errors = await load_public_team_history(away_name)
         source_errors.extend(public_away_errors)
-        if len(public_away_rows) >= 10:
-            statz_away_rows = public_away_rows
+        statz_away_rows = merge_matches([statz_away_rows, public_away_rows])
+        statz_away_rows = [
+            row for row in statz_away_rows
+            if not row.get("data_conflict", False)
+            and (same_team(row.get("home"), away_name) or same_team(row.get("away"), away_name))
+        ][:10]
 
     # If Statz still lists a fixture as "next" but that fixture should already be finished,
     # require agreement from two different public websites before inserting it into either history.
@@ -4246,21 +4425,16 @@ async def analyze(body: AnalyzeRequest):
         if not consensus.get("ok"):
             report = consensus.get("reports") or []
             report_text = "; ".join(
-                f'{item["score"]} ({", ".join(item["domains"])})' for item in report
+                f'{item.get("score", "sin marcador")} ({", ".join(item.get("domains") or [])})'
+                for item in report
             )
-            return {
-                "ok": False,
-                "error": (
-                    f'La página de resultados de temporada actual de Statz parece desactualizada: '
-                    f'{fixture["home"]} vs {fixture["away"]} ({fixture["date"]}). '
-                    f'No se añadirá ese partido hasta obtener consenso de dos páginas públicas independientes. '
-                    f'{consensus.get("error", "")} {report_text}'
-                ),
-                "source_errors": source_errors,
-                "current_matches_found": {
-                    "home": len(statz_home_rows), "away": len(statz_away_rows)
-                },
-            }
+            source_errors.append(
+                f'No se incorporó el posible resultado desactualizado de Statz '
+                f'{fixture["home"]} vs {fixture["away"]} ({fixture["date"]}) porque no hubo '
+                f'consenso público independiente. {consensus.get("error", "")} {report_text}'
+            )
+            # One unverified "next match" must not hide the other verified history.
+            continue
         new_row = make_match(
             date_value=fixture["date"],
             home=fixture["home"],
@@ -4313,17 +4487,27 @@ async def analyze(body: AnalyzeRequest):
         nonlocal statz_home_rows, statz_away_rows
         fallback_home = current_official_team_rows(rows, home_name, 10)
         fallback_away = current_official_team_rows(rows, away_name, 10)
-        if len(statz_home_rows) < 10 and len(fallback_home) >= 10:
-            statz_home_rows = fallback_home
+        if len(statz_home_rows) < 10 and fallback_home:
+            statz_home_rows = merge_matches([statz_home_rows, fallback_home])
+            statz_home_rows = [
+                row for row in statz_home_rows
+                if not row.get("data_conflict", False)
+                and (same_team(row.get("home"), home_name) or same_team(row.get("away"), home_name))
+            ][:10]
             home_errors.append(
-                f"Los últimos 10 de {home_name} se obtuvieron del CSV público de temporada actual "
-                "porque el perfil de equipo no estaba disponible."
+                f"Se combinaron resultados verificables parciales del perfil de {home_name} "
+                "con el CSV público de temporada actual."
             )
-        if len(statz_away_rows) < 10 and len(fallback_away) >= 10:
-            statz_away_rows = fallback_away
+        if len(statz_away_rows) < 10 and fallback_away:
+            statz_away_rows = merge_matches([statz_away_rows, fallback_away])
+            statz_away_rows = [
+                row for row in statz_away_rows
+                if not row.get("data_conflict", False)
+                and (same_team(row.get("home"), away_name) or same_team(row.get("away"), away_name))
+            ][:10]
             away_errors.append(
-                f"Los últimos 10 de {away_name} se obtuvieron del CSV público de temporada actual "
-                "porque el perfil de equipo no estaba disponible."
+                f"Se combinaron resultados verificables parciales del perfil de {away_name} "
+                "con el CSV público de temporada actual."
             )
 
     apply_current_csv_fallback(open_matchday_rows)
@@ -4347,20 +4531,8 @@ async def analyze(body: AnalyzeRequest):
         except Exception as exc:
             source_errors.append(f"open-matchday all competitions: {type(exc).__name__}")
 
-    if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
-        return {
-            "ok": False,
-            "error": (
-                "No se pudo verificar una muestra completa de diez partidos recientes para ambos equipos. "
-                "Se consultaron primero las ligas identificadas y luego el registro de 75 competiciones "
-                "de temporada actual; no se inventarán resultados ni se rellenará con promedios. "
-                f"{home_name}: {len(statz_home_rows)}/10 · {away_name}: {len(statz_away_rows)}/10."
-            ),
-            "source_errors": source_errors,
-            "current_matches_found": {
-                "home": len(statz_home_rows), "away": len(statz_away_rows)
-            },
-        }
+    # Partial verified samples remain analyzable. Missing results and statistics
+    # stay missing; the response exposes the actual sample size for each team.
 
     # The current verified result lists provide the fixture spine; public CSV
     # history fills statistics only when teams and final score agree.
@@ -4431,8 +4603,9 @@ async def analyze(body: AnalyzeRequest):
     except ValueError:
         cutoff_date = today.replace(year=today.year - 3, day=28)
     cutoff = cutoff_date.isoformat()
+    h2h_pool = merge_matches([all_rows, public_h2h_rows])
     h2h = [
-        r for r in all_rows
+        r for r in h2h_pool
         if r["date"] >= cutoff and r["date"] <= today.isoformat()
         and not r.get("data_conflict", False)
         and ((same_team(r["home"], home_name) and same_team(r["away"], away_name))
@@ -4472,6 +4645,10 @@ async def analyze(body: AnalyzeRequest):
         for row in all_rows + home_last + away_last + h2h
         for source in row.get("sources", [])
     })
+    betting_status, available_markets = await load_available_bookmaker_markets(
+        home_name, away_name,
+        statz_home_rows + statz_away_rows + history_rows + football_data_rows + open_matchday_rows,
+    )
     return {
         "ok": True,
         "home_name": home_name,
@@ -4481,6 +4658,9 @@ async def analyze(body: AnalyzeRequest):
         "history_status": {
             "home_last10_complete": len(home_last) == 10,
             "away_last10_complete": len(away_last) == 10,
+            "home_sample_size": len(home_last),
+            "away_sample_size": len(away_last),
+            "sample_status": "COMPLETE" if len(home_last) == 10 and len(away_last) == 10 else "PARTIAL",
             "excluded_score_conflicts": sum(1 for row in all_rows if row.get("data_conflict")),
             "home_latest_date": home_last[0]["date"] if home_last else None,
             "away_latest_date": away_last[0]["date"] if away_last else None,
@@ -4499,11 +4679,12 @@ async def analyze(body: AnalyzeRequest):
             "final_h2h_matches": len(h2h),
         },
         "h2h_trends": build_h2h_summary(home_name, away_name, h2h),
-        "best_picks": build_best_picks(home_name, away_name, home_last, away_last, h2h),
+        "best_picks": [],
+        "betting_status": betting_status,
+        "available_markets": available_markets,
         "pick_method": (
-            "Hasta cinco mercados se ordenan por un índice de ajuste que contrasta ataque, "
-            "defensa rival y H2H de los últimos tres años. El índice es una puntuación de evidencia, "
-            "no una probabilidad ni una garantía; no incorpora cuotas."
+            "No se publican picks basados solo en frecuencias históricas. Una selección apostable "
+            "requiere un mercado y una línea verificados en las cuotas actuales de al menos dos casas."
         ),
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],
@@ -4532,12 +4713,13 @@ async def analyze(body: AnalyzeRequest):
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Sin APIs deportivas ni claves externas. Los últimos diez resultados se toman de las fichas públicas verificadas de cada equipo. "
-            "Las estadísticas se incorporan solo cuando un CSV público o un informe abierto coincide en local, visitante, fecha y marcador. "
-            "Los CSV de open-matchday cubren la temporada actual y las ligas disponibles; Football-data aporta temporadas históricas de ciertas "
-            "ligas; TotalCorner añade el listado público H2H y los córners por equipo; los informes públicos de partido completan otras categorías. "
-            "Los campos vacíos se mantienen como N/D, nunca como cero ni como promedio inventado. La cobertura N/total se muestra por separado "
-            "para tiros, tiros a puerta, córners y tarjetas amarillas y rojas. El cara a cara se limita a los tres años indicados."
+            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, TotalCorner y Futbol24. "
+            "Cuando una fuente devuelve menos de diez partidos, se conservan y combinan las filas verificadas disponibles; el informe no se bloquea "
+            "por una muestra parcial. Los partidos sin marcador final verificable no se inventan y se identifican como faltantes. "
+            "Las estadísticas se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como N/D. "
+            "El H2H reúne resultados públicos de ambos proveedores dentro de los tres años solicitados. "
+            "Los picks apostables no se generan por frecuencia histórica: solo se muestran mercados y líneas si una fuente de cuotas los confirma "
+            "en al menos dos casas independientes. La cobertura de tiros, tiros a puerta, córners y tarjetas se muestra por separado."
         ),
     }
 
