@@ -5,6 +5,7 @@ on:
     branches: [fix/football-edge-h2h-odds-partial-data]
     paths:
       - football_odds_provider.py
+      - football_edge_api.py
       - .github/workflows/temporary-oddspapi-smoke.yml
 
 jobs:
