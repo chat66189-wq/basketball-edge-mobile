@@ -2329,6 +2329,8 @@ def parse_aiscore_match_stats_page(
             r"total\s+shots?", r"shots?\s+total",
             r"total\s+remates?", r"remates?\s+totales?",
             r"tiros\s+totales?", r"disparos\s+totales?",
+            r"tiros(?!\s+(?:a\s+(?:puerta|gol|porter[ií]a)|de\s+esquina|desviados?|bloqueados?|fuera))",
+            r"remates?(?!\s+(?:a\s+(?:puerta|porter[ií]a)|desviados?|bloqueados?|fuera))",
         )),
         "sot": extract_aiscore_pair_around_label(plain, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
