@@ -2325,25 +2325,25 @@ def parse_aiscore_match_stats_page(
         return None
 
     pairs = {
-        "shots": extract_aiscore_pair_around_label(plain, (
+        "shots": extract_public_stat_pair(page, (
             r"total\s+shots?", r"shots?\s+total",
             r"total\s+remates?", r"remates?\s+totales?",
             r"tiros\s+totales?", r"disparos\s+totales?",
             r"tiros(?!\s+(?:a\s+(?:puerta|gol|porter[ií]a)|de\s+esquina|desviados?|bloqueados?|fuera))",
             r"remates?(?!\s+(?:a\s+(?:puerta|porter[ií]a)|desviados?|bloqueados?|fuera))",
         )),
-        "sot": extract_aiscore_pair_around_label(plain, (
+        "sot": extract_public_stat_pair(page, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
             r"remates?\s+a\s+puerta", r"tiros?\s+a\s+(?:puerta|gol|porter[ií]a)",
         )),
-        "corners": extract_aiscore_pair_around_label(plain, (
+        "corners": extract_public_stat_pair(page, (
             r"corner\s+kicks?", r"corners?", r"saques?\s+de\s+esquina",
             r"c[oó]rners?", r"tiros?\s+de\s+esquina",
         )),
-        "yellow": extract_aiscore_pair_around_label(plain, (
+        "yellow": extract_public_stat_pair(page, (
             r"yellow\s+cards?", r"tarjetas?\s+amarillas?", r"amarillas?",
         )),
-        "red": extract_aiscore_pair_around_label(plain, (
+        "red": extract_public_stat_pair(page, (
             r"red\s+cards?", r"tarjetas?\s+rojas?", r"rojas?",
         )),
 
@@ -2379,6 +2379,65 @@ def parse_aiscore_match_stats_page(
     return row
 
 
+class PublicMatchStatBlockCollector(HTMLParser):
+    """Collect text rows separately so adjacent statistics can never be merged."""
+    BLOCK_TAGS = {"p", "tr", "li", "dt", "dd", "div", "article", "section"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[dict[str, Any]] = []
+        self.blocks: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self.BLOCK_TAGS:
+            self.stack.append({"tag": tag, "parts": []})
+
+    def handle_startendtag(self, tag, attrs):
+        if tag.lower() in self.BLOCK_TAGS:
+            self.blocks.append("")
+
+    def handle_data(self, data):
+        for block in self.stack:
+            block["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index]["tag"] == tag:
+                closed = self.stack[index:]
+                self.stack = self.stack[:index]
+                for block in closed:
+                    value = re.sub(r"\\s+", " ", " ".join(block["parts"])).strip()
+                    if value:
+                        self.blocks.append(value)
+                return
+
+
+def public_match_stat_blocks(page: str) -> list[str]:
+    parser = PublicMatchStatBlockCollector()
+    try:
+        parser.feed(page or "")
+    except Exception:
+        return []
+    # Smallest rows are preferred over enclosing cards/containers. This also
+    # prevents the last number in one statistic from becoming the first number
+    # of the next statistic.
+    return sorted(set(parser.blocks), key=lambda value: (len(value), value))
+
+
+def extract_public_stat_pair(page: str, labels: tuple[str, ...]) -> tuple[int, int] | None:
+    """Extract one bilateral statistic from a single HTML row only."""
+    for block in public_match_stat_blocks(page):
+        pair = extract_labelled_stat_pair(block, labels)
+        if pair is not None:
+            return pair
+        pair = extract_aiscore_pair_around_label(block, labels)
+        if pair is not None:
+            return pair
+    return None
+
+
 def parse_public_match_stats_page(
     fixture: dict[str, Any],
     page: str,
@@ -2401,24 +2460,24 @@ def parse_public_match_stats_page(
         return None
 
     pairs = {
-        "shots": extract_aiscore_pair_around_label(plain, (
+        "shots": extract_public_stat_pair(page, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
         )),
-        "sot": extract_aiscore_pair_around_label(plain, (
+        "sot": extract_public_stat_pair(page, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"shots?\s+on\s+target", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
             r"tembakan\s+tepat\s+sasaran",
         )),
-        "corners": extract_aiscore_pair_around_label(plain, (
+        "corners": extract_public_stat_pair(page, (
             r"corners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
-        "yellow": extract_aiscore_pair_around_label(plain, (
+        "yellow": extract_public_stat_pair(page, (
             r"yellow\s+cards?", r"yellow\s+card", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
         )),
-        "red": extract_aiscore_pair_around_label(plain, (
+        "red": extract_public_stat_pair(page, (
             r"red\s+cards?", r"red\s+card", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
         )),
     }
