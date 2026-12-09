@@ -4396,15 +4396,15 @@ async def load_available_bookmaker_markets(
     away_team: str,
     history_rows: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Return only live markets/lines verified by the football odds catalogue and bookmakers."""
+    """Return exact current OddsPapi markets with prices from distinct operators."""
     if not os.environ.get("ODDSPAPI_API_KEY", "").strip():
         return {
             "provider": "OddsPapi",
             "configured": False,
             "status": "odds_source_not_configured",
             "message": (
-                "No se muestran picks apostables: el servicio de fútbol no tiene configurada "
-                "ODDSPAPI_API_KEY. Los mercados históricos no se consideran cuotas disponibles."
+                "No se muestran picks apostables: falta ODDSPAPI_API_KEY. "
+                "Las frecuencias históricas no se consideran cuotas disponibles."
             ),
         }, []
 
@@ -4432,29 +4432,24 @@ async def load_available_bookmaker_markets(
 
     if not competition_names:
         return {
-            "provider": "OddsPapi",
-            "configured": True,
+            "provider": "OddsPapi", "configured": True,
             "status": "competition_not_identified",
-            "message": (
-                "La fuente de cuotas está configurada, pero no se pudo identificar una competición "
-                "compatible para consultar este partido."
-            ),
+            "message": "La fuente de cuotas está configurada, pero no se pudo identificar una competición compatible.",
         }, []
 
     now = datetime.now(timezone.utc)
     window_end = now + timedelta(days=7)
     try:
         from football_odds_provider import games as fetch_football_odds
+        from oddspapi_provider import _bookmaker_identity
         feed = await asyncio.to_thread(
             fetch_football_odds, now, window_end, sorted(competition_names)
         )
     except Exception as exc:
         message = str(exc).strip() or type(exc).__name__
         return {
-            "provider": "OddsPapi",
-            "configured": True,
-            "status": "odds_provider_error",
-            "message": message[:420],
+            "provider": "OddsPapi", "configured": True,
+            "status": "odds_provider_error", "message": message[:420],
         }, []
 
     matching = []
@@ -4468,69 +4463,326 @@ async def load_available_bookmaker_markets(
     if not matching:
         warning = str(feed.get("provider_warning") or "").strip()
         return {
-            "provider": "OddsPapi",
-            "configured": True,
+            "provider": "OddsPapi", "configured": True,
             "status": "fixture_or_odds_not_found",
             "competitions_checked": sorted(competition_names),
             "message": (
-                "No se encontró este cruce con cuotas publicadas en las casas consultadas "
-                "durante los próximos siete días. No se generaron picks ficticios."
-                + (f" {warning}" if warning else "")
-            ),
+                "No se encontró el partido con cuotas publicadas para las competiciones consultadas. "
+                "No se generaron picks. " + warning
+            ).strip(),
         }, []
 
     fixture, reversed_order = matching[0]
     available = []
+    outcome_reverse = {"home": "away", "away": "home", "1x": "x2", "x2": "1x"}
     for market in fixture.get("markets") or []:
+        family = str(market.get("market") or "")
+        metric = market.get("metric")
+        if reversed_order:
+            if family == "team_total_home":
+                family = "team_total_away"
+            elif family == "team_total_away":
+                family = "team_total_home"
+            if isinstance(metric, str):
+                if metric.endswith("_home"):
+                    metric = metric[:-5] + "_away"
+                elif metric.endswith("_away"):
+                    metric = metric[:-5] + "_home"
+
         bookmakers = []
+        seen_identities = set()
         for bookmaker, prices in (market.get("bookmakers") or {}).items():
             if not isinstance(prices, dict):
                 continue
+            identity = _bookmaker_identity(str(bookmaker))
+            if not identity or identity in seen_identities:
+                continue
             outcomes = {}
             for outcome, price in prices.items():
+                key = str(outcome).strip().lower()
+                if reversed_order:
+                    key = outcome_reverse.get(key, key)
                 try:
                     value = float(price)
                 except (TypeError, ValueError):
                     continue
                 if 1.0001 < value < 1000:
-                    outcomes[str(outcome)] = value
-            if outcomes:
-                bookmakers.append({"name": str(bookmaker), "outcomes": outcomes})
+                    outcomes[key] = value
+            # The provider normalizer only emits complete two-sided market pairs.
+            # Re-check that this bookmaker has both canonical outcomes.
+            expected = {
+                "over": {"over", "under"},
+                "under": {"over", "under"},
+                "home": {"home", "away"},
+                "yes": {"yes", "no"},
+                "1x": {"1x", "12", "x2"},
+            }
+            required = next((sides for side, sides in expected.items() if side in outcomes), None)
+            if not required or not required.issubset(outcomes):
+                continue
+            bookmakers.append({"name": str(bookmaker), "outcomes": outcomes})
+            seen_identities.add(identity)
+
+        # Two names are not enough if they are regional aliases of one operator.
         if len(bookmakers) >= 2:
             available.append({
                 "market": str(market.get("market_label") or market.get("market") or ""),
-                "family": str(market.get("market") or ""),
+                "family": family,
                 "line": market.get("line"),
-                "metric": market.get("metric"),
+                "metric": metric,
                 "period": str(market.get("period") or "full_time"),
                 "bookmaker_count": len(bookmakers),
                 "bookmakers": bookmakers,
                 "captured_at": market.get("captured_at"),
+                "market_identities": len(seen_identities),
             })
 
+    distinct_bookmakers = sorted({
+        bookmaker["name"] for market in available for bookmaker in market["bookmakers"]
+    })
     status = {
         "provider": "OddsPapi",
         "configured": True,
         "status": "markets_found" if available else "no_supported_market_with_consensus",
         "event_id": fixture.get("event_id"),
-        "home_team": fixture.get("home_team"),
-        "away_team": fixture.get("away_team"),
+        "home_team": home_team,
+        "away_team": away_team,
+        "odds_fixture_home": fixture.get("home_team"),
+        "odds_fixture_away": fixture.get("away_team"),
         "start_time": fixture.get("start_time"),
         "competition": fixture.get("competition"),
         "requested_order_reversed": reversed_order,
         "market_count": len(available),
-        "bookmakers": sorted({
-            bookmaker["name"]
-            for market in available
-            for bookmaker in market["bookmakers"]
-        }),
+        "bookmakers": distinct_bookmakers,
         "message": (
-            "Se muestran únicamente mercados y líneas que OddsPapi confirmó en al menos dos casas independientes."
+            "Cuotas observadas en mercados y líneas exactos de al menos dos operadores independientes. "
+            "La disponibilidad puede cambiar después de la hora de captura."
             if available else
-            "El partido aparece en la fuente de cuotas, pero no hay mercados compatibles completos en al menos dos casas."
+            "El partido aparece en OddsPapi, pero no hay líneas compatibles con dos casas independientes."
         ),
     }
     return status, available
+
+
+def build_verified_bookmaker_picks(
+    home_name: str,
+    away_name: str,
+    home_last: list[dict[str, Any]],
+    away_last: list[dict[str, Any]],
+    h2h_rows: list[dict[str, Any]],
+    available_markets: list[dict[str, Any]],
+    max_picks: int = 5,
+) -> list[dict[str, Any]]:
+    """Choose a historical over/under side only when that exact side has fresh two-bookmaker quotes."""
+    if len(home_last or []) < 5 or len(away_last or []) < 5:
+        return []
+
+    home_views = [team_view(row, home_name) for row in home_last if not row.get("data_conflict", False)]
+    away_views = [team_view(row, away_name) for row in away_last if not row.get("data_conflict", False)]
+    h2h_home = [team_view(row, home_name) for row in h2h_rows or [] if not row.get("data_conflict", False)]
+    h2h_away = [team_view(row, away_name) for row in h2h_rows or [] if not row.get("data_conflict", False)]
+
+    stat_fields = {
+        "corners": ("total_corners", "team_corners", "opponent_corners"),
+        "shots": ("total_shots", "team_shots", "opponent_shots"),
+        "shots_on_target": ("total_sot", "team_sot", "opponent_sot"),
+        "yellow_cards": ("total_yellow", "team_yellow", "opponent_yellow"),
+        "red_cards": ("total_red", "team_red", "opponent_red"),
+    }
+
+    def values(rows, key):
+        return [row.get(key) for row in rows if row.get(key) is not None]
+
+    def sample_stats(samples, line, side):
+        reports = []
+        for name, observations in samples:
+            clean = []
+            for value in observations:
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if number == line:
+                    continue  # Integer Asian lines can push; do not count pushes as wins or losses.
+                clean.append(number)
+            if len(clean) < 5:
+                return None
+            hits = sum(1 for value in clean if value > line) if side == "over" else sum(1 for value in clean if value < line)
+            rate = hits / len(clean) * 100
+            reports.append({
+                "sample": name,
+                "hits": hits,
+                "total": len(clean),
+                "observed_percent": round(rate, 1),
+            })
+        if len(reports) < 2:
+            return None
+        # A pick must be supported separately by both teams' recent data.
+        if any(item["observed_percent"] < 55 for item in reports):
+            return None
+        total_hits = sum(item["hits"] for item in reports)
+        total_n = sum(item["total"] for item in reports)
+        pooled = total_hits / total_n * 100 if total_n else 0
+        average = sum(item["observed_percent"] for item in reports) / len(reports)
+        if pooled < 65 or average < 65:
+            return None
+        return {
+            "observed_percent": round(average, 1),
+            "pooled_percent": round(pooled, 1),
+            "sample_size": total_n,
+            "samples": reports,
+        }
+
+    now = datetime.now(timezone.utc)
+    picks = []
+    for market in available_markets or []:
+        family = str(market.get("family") or "")
+        period = norm(market.get("period") or "full_time").replace(" ", "").replace("_", "")
+        if period != "fulltime":
+            continue
+        try:
+            line = float(market.get("line"))
+        except (TypeError, ValueError):
+            line = None
+
+        captured = market.get("captured_at")
+        try:
+            captured_at = datetime.fromisoformat(str(captured).replace("Z", "+00:00"))
+            if captured_at.tzinfo is None:
+                captured_at = captured_at.replace(tzinfo=timezone.utc)
+            age = (now - captured_at.astimezone(timezone.utc)).total_seconds()
+            if age < -300 or age > 600:
+                continue
+        except (TypeError, ValueError):
+            continue
+
+        # Count only distinct operators that quote the chosen outcome itself.
+        try:
+            from oddspapi_provider import _bookmaker_identity
+        except Exception:
+            continue
+        bookmaker_quotes = {}
+        for bookmaker in market.get("bookmakers") or []:
+            name = str(bookmaker.get("name") or "").strip()
+            identity = _bookmaker_identity(name)
+            outcomes = bookmaker.get("outcomes") or {}
+            if not name or not identity or identity in bookmaker_quotes:
+                continue
+            bookmaker_quotes[identity] = {"name": name, "outcomes": outcomes}
+
+        if family not in {"total", "asian_total", "team_total_home", "team_total_away", "stat_total"} or line is None:
+            continue
+
+        if family in {"total", "asian_total"}:
+            groups = [
+                ("Últimos partidos de " + home_name, values(home_views, "total_goals")),
+                ("Últimos partidos de " + away_name, values(away_views, "total_goals")),
+            ]
+            if len(h2h_home) >= 2:
+                groups.append(("Enfrentamientos directos", values(h2h_home, "total_goals")))
+            selection_base = "goles totales"
+        elif family in {"team_total_home", "team_total_away"}:
+            own_name, rival_name, own_rows, rival_rows, own_h2h = (
+                (home_name, away_name, home_views, away_views, h2h_home)
+                if family == "team_total_home"
+                else (away_name, home_name, away_views, home_views, h2h_away)
+            )
+            groups = [
+                ("Ataque de " + own_name, values(own_rows, "team_goals")),
+                ("Goles que concede " + rival_name, values(rival_rows, "opponent_goals")),
+            ]
+            if len(own_h2h) >= 2:
+                groups.append(("Enfrentamientos directos de " + own_name, values(own_h2h, "team_goals")))
+            selection_base = "goles de " + own_name
+        else:
+            metric = str(market.get("metric") or "").lower()
+            side = None
+            base = metric
+            if metric.endswith("_home"):
+                side, base = "home", metric[:-5]
+            elif metric.endswith("_away"):
+                side, base = "away", metric[:-5]
+            if base not in stat_fields:
+                continue
+            total_key, own_key, conceded_key = stat_fields[base]
+            if side == "home":
+                groups = [
+                    ("Producción de " + home_name, values(home_views, own_key)),
+                    ("Lo que permite " + away_name, values(away_views, conceded_key)),
+                ]
+                h2h_groups = h2h_home
+                selection_base = base.replace("_", " ") + " de " + home_name
+                if len(h2h_groups) >= 2:
+                    groups.append(("H2H de " + home_name, values(h2h_groups, own_key)))
+            elif side == "away":
+                groups = [
+                    ("Producción de " + away_name, values(away_views, own_key)),
+                    ("Lo que permite " + home_name, values(home_views, conceded_key)),
+                ]
+                h2h_groups = h2h_away
+                selection_base = base.replace("_", " ") + " de " + away_name
+                if len(h2h_groups) >= 2:
+                    groups.append(("H2H de " + away_name, values(h2h_groups, own_key)))
+            else:
+                groups = [
+                    ("Últimos partidos de " + home_name, values(home_views, total_key)),
+                    ("Últimos partidos de " + away_name, values(away_views, total_key)),
+                ]
+                h2h = [team_view(row, home_name) for row in h2h_rows or [] if not row.get("data_conflict", False)]
+                if len(h2h) >= 2:
+                    groups.append(("Enfrentamientos directos", values(h2h, total_key)))
+                selection_base = base.replace("_", " ") + " totales"
+
+        for selection in ("over", "under"):
+            side_stats = sample_stats(groups, line, selection)
+            if not side_stats:
+                continue
+            quotes = []
+            for bookmaker in bookmaker_quotes.values():
+                try:
+                    price = float((bookmaker["outcomes"] or {}).get(selection))
+                except (TypeError, ValueError):
+                    continue
+                if 1.0001 < price < 1000:
+                    quotes.append({"name": bookmaker["name"], "price": round(price, 4)})
+            if len(quotes) < 2:
+                continue
+            selection_label = ("Más de " if selection == "over" else "Menos de ") + str(market.get("line")) + " " + selection_base
+            picks.append({
+                "family": family,
+                "market": market.get("market"),
+                "metric": market.get("metric"),
+                "line": market.get("line"),
+                "period": market.get("period"),
+                "selection": selection,
+                "selection_label": selection_label,
+                "bookmaker_count": len(quotes),
+                "bookmakers": quotes,
+                "captured_at": captured,
+                "observed_percent": side_stats["observed_percent"],
+                "pooled_percent": side_stats["pooled_percent"],
+                "sample_size": side_stats["sample_size"],
+                "evidence": side_stats["samples"],
+                "explanation": "La selección coincide con la línea y el lado cotizados; los porcentajes son frecuencias históricas observadas, no probabilidades garantizadas.",
+            })
+
+    # Keep the strongest exact lines, avoiding multiple recommendations for the same market family/metric.
+    picks.sort(key=lambda item: (-item["observed_percent"], -item["sample_size"], -item["bookmaker_count"], str(item["market"])))
+    selected = []
+    used = set()
+    for pick in picks:
+        identity = (pick["family"], pick.get("metric"))
+        if identity in used:
+            continue
+        selected.append(pick)
+        used.add(identity)
+        if len(selected) >= max(0, min(10, int(max_picks))):
+            break
+    for index, pick in enumerate(selected, start=1):
+        pick["rank"] = index
+    return selected
+
+
 
 
 @app.post("/api/analyze")
@@ -4742,13 +4994,16 @@ async def analyze(body: AnalyzeRequest):
         cutoff_for_h2h = today.replace(year=today.year - 3)
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
-    totalcorner_result, futbol24_result = await asyncio.gather(
+    totalcorner_result, futbol24_result, general_h2h_result = await asyncio.gather(
         load_totalcorner_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
         load_futbol24_h2h(
             home_name, away_name, statz_home_rows + statz_away_rows + open_matchday_rows,
             cutoff_for_h2h.isoformat(), today.isoformat()
+        ),
+        load_general_public_h2h(
+            home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
         return_exceptions=True,
     )
@@ -4766,8 +5021,19 @@ async def analyze(body: AnalyzeRequest):
         futbol24_h2h_rows, futbol24_h2h_errors = futbol24_result
     source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors)
 
-    # Query and merge both sources instead of stopping at the first non-empty provider.
-    public_h2h_rows = merge_matches([totalcorner_h2h_rows, futbol24_h2h_rows])
+    if isinstance(general_h2h_result, Exception):
+        general_public_h2h_rows, general_h2h_errors, general_h2h_details = [], [
+            f"búsqueda H2H pública: {type(general_h2h_result).__name__}"
+        ], {"matches": 0, "candidate_pages": 0, "parsed_pages": 0}
+    else:
+        general_public_h2h_rows, general_h2h_errors, general_h2h_details = general_h2h_result
+    source_errors.extend(general_h2h_errors)
+
+    # TotalCorner and Futbol24 are combined with a wider independent web search.
+    # The wider search only contributes a fixture after two domains agree.
+    public_h2h_rows = merge_matches([
+        totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
+    ])
 
     # Align a public H2H result to an already-known date if another result feed
     # reports the same fixture one day earlier/later because of time zones.
@@ -4850,6 +5116,17 @@ async def analyze(body: AnalyzeRequest):
         home_name, away_name,
         statz_home_rows + statz_away_rows + history_rows + football_data_rows + open_matchday_rows,
     )
+    verified_picks = build_verified_bookmaker_picks(
+        home_name, away_name, home_last, away_last, h2h, available_markets, max_picks=5
+    )
+    if available_markets and not verified_picks:
+        betting_status = {
+            **betting_status,
+            "message": (
+                "Hay líneas con cuotas actuales en al menos dos casas, pero ninguna supera "
+                "los filtros históricos de ataque y resistencia del rival. No se recomienda apostar."
+            ),
+        }
     return {
         "ok": True,
         "home_name": home_name,
@@ -4876,16 +5153,18 @@ async def analyze(body: AnalyzeRequest):
             "to": today.isoformat(),
             "totalcorner": {"matches": len(totalcorner_h2h_rows), "errors": totalcorner_h2h_errors},
             "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
+            "general_public": general_h2h_details,
             "merged_verified_matches": len(public_h2h_rows),
             "final_h2h_matches": len(h2h),
         },
         "h2h_trends": build_h2h_summary(home_name, away_name, h2h),
-        "best_picks": [],
+        "best_picks": verified_picks,
         "betting_status": betting_status,
         "available_markets": available_markets,
         "pick_method": (
-            "No se publican picks basados solo en frecuencias históricas. Una selección apostable "
-            "requiere un mercado y una línea verificados en las cuotas actuales de al menos dos casas."
+            "Se compara el rendimiento reciente del equipo con la resistencia del rival. "
+            "Solo se muestra una selección Más/Menos cuando el mismo mercado, línea y lado tienen "
+            "cuota capturada en al menos dos operadores independientes."
         ),
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],
@@ -4902,6 +5181,7 @@ async def analyze(body: AnalyzeRequest):
             "open_matchday_rows": len(open_matchday_rows),
             "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
+            "general_public_h2h_rows": len(general_public_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
             "public_stats_lookup_budget": 24,
@@ -4918,7 +5198,9 @@ async def analyze(body: AnalyzeRequest):
             "Cuando una fuente devuelve menos de diez partidos, se conservan y combinan las filas verificadas disponibles; el informe no se bloquea "
             "por una muestra parcial. Los partidos sin marcador final verificable no se inventan y se identifican como faltantes. "
             "Las estadísticas se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como N/D. "
-            "El H2H reúne resultados públicos de ambos proveedores dentro de los tres años solicitados. "
+            "El H2H reúne resultados públicos de TotalCorner, Futbol24 y búsquedas web independientes; "
+            "estas últimas exigen dos dominios coincidentes. Se incluyen amistosos si su fecha y marcador "
+            "se pueden verificar. "
             "Los picks apostables no se generan por frecuencia histórica: solo se muestran mercados y líneas si una fuente de cuotas los confirma "
             "en al menos dos casas independientes. La cobertura de tiros, tiros a puerta, córners y tarjetas se muestra por separado."
         ),
