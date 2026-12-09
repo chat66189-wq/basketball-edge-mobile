@@ -396,7 +396,7 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
         "sot_home", "sot_away",
         "corners_home", "corners_away",
         "yellow_home", "yellow_away",
-        "red_home", "red_away",
+        "red_home", "red_away", "cards_home", "cards_away",
     )
 
     for group in groups or []:
@@ -492,7 +492,7 @@ def match_day_distance(first: Any, second: Any) -> int | None:
 STAT_PAIR_FIELDS = (
     "shots_home", "shots_away", "sot_home", "sot_away",
     "corners_home", "corners_away", "yellow_home", "yellow_away",
-    "red_home", "red_away",
+    "red_home", "red_away", "cards_home", "cards_away",
 )
 STAT_CATEGORY_FIELDS = {
     "shots": ("shots_home", "shots_away"),
@@ -500,6 +500,7 @@ STAT_CATEGORY_FIELDS = {
     "corners": ("corners_home", "corners_away"),
     "yellow_cards": ("yellow_home", "yellow_away"),
     "red_cards": ("red_home", "red_away"),
+    "total_cards": ("cards_home", "cards_away"),
 }
 
 
@@ -650,6 +651,9 @@ def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
         "team_red": side_value("red", own_side),
         "opponent_red": side_value("red", opponent_side),
         "total_red": total_value("red"),
+        "team_cards": side_value("cards", own_side),
+        "opponent_cards": side_value("cards", opponent_side),
+        "total_cards": total_value("cards"),
     }
 
 
@@ -737,6 +741,9 @@ def build_h2h_summary(home_name: str, away_name: str, h2h_rows: list[dict[str, A
         add("Tarjetas", f"Más de {str(threshold).replace('.', ',')} amarillas",
             total_stat("yellow"), lambda value, line=threshold: value > line)
     add("Tarjetas", "Al menos una tarjeta roja", total_stat("red"), lambda value: value > 0)
+    for threshold in (2.5, 3.5, 4.5, 5.5, 6.5):
+        add("Tarjetas", f"Más de {str(threshold).replace('.', ',')} tarjetas totales",
+            total_stat("cards"), lambda value, line=threshold: value > line)
     for threshold in (6.5, 7.5, 8.5, 9.5, 10.5):
         add("Córners", f"Más de {str(threshold).replace('.', ',')} córners",
             total_stat("corners"), lambda value, line=threshold: value > line)
@@ -775,6 +782,7 @@ def build_h2h_summary(home_name: str, away_name: str, h2h_rows: list[dict[str, A
         average_row("Córners totales", total_stat("corners")),
         average_row("Amarillas totales", total_stat("yellow")),
         average_row("Rojas totales", total_stat("red")),
+        average_row("Tarjetas totales", total_stat("cards")),
         average_row("Tiros totales", total_stat("shots")),
         average_row("Tiros a puerta totales", total_stat("sot")),
     ]
@@ -1308,6 +1316,8 @@ def make_match(
     yellow_a: Any = None,
     red_h: Any = None,
     red_a: Any = None,
+    cards_h: Any = None,
+    cards_a: Any = None,
     first_goal_side: str | None = None,
     first_goal_known: bool = False,
 ) -> dict[str, Any] | None:
@@ -1325,6 +1335,7 @@ def make_match(
         "corners_home": parse_int(corners_h), "corners_away": parse_int(corners_a),
         "yellow_home": parse_int(yellow_h), "yellow_away": parse_int(yellow_a),
         "red_home": parse_int(red_h), "red_away": parse_int(red_a),
+        "cards_home": parse_int(cards_h), "cards_away": parse_int(cards_a),
         "first_goal_side": first_goal_side,
         "first_goal_known": bool(first_goal_known),
         "competition": competition or "Competición no identificada",
@@ -3525,7 +3536,7 @@ def statarea_team_label(team: str) -> str:
         return STATAREA_TEAM_LABELS[normalized]
     value = unicodedata.normalize("NFKD", str(team or "").strip())
     value = "".join(ch for ch in value if not unicodedata.combining(ch))
-    return re.sub(r"\\s+", "-", value)
+    return re.sub(r"\s+", "-", value)
 
 
 def parse_statarea_h2h_page(
@@ -3538,8 +3549,8 @@ def parse_statarea_h2h_page(
     away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
     for table in extract_html_tables(page or ""):
         for row in table:
-            row_text = re.sub(r"\\s+", " ", " ".join(str(cell or "") for cell in row)).strip()
-            date_match = re.search(r"(?<!\\d)(\\d{2}[./-]\\d{2}[./-]20\\d{2})(?!\\d)", row_text)
+            row_text = re.sub(r"\s+", " ", " ".join(str(cell or "") for cell in row)).strip()
+            date_match = re.search(r"(?<!\d)(\d{2}[./-]\d{2}[./-]20\d{2})(?!\d)", row_text)
             if not date_match:
                 continue
             match_date = parse_date(date_match.group(1))
@@ -3554,7 +3565,7 @@ def parse_statarea_h2h_page(
             else:
                 actual_home, actual_away = away_team, home_team
                 score_text = row_text[away_found.end():home_found.start()]
-            scores = re.findall(r"(?<!\\d)(\\d{1,2})(?!\\d)", score_text)
+            scores = re.findall(r"(?<!\d)(\d{1,2})(?!\d)", score_text)
             if len(scores) < 2:
                 continue
             score = (int(scores[-2]), int(scores[-1]))
