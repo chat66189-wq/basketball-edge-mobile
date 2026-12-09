@@ -2401,24 +2401,24 @@ def parse_public_match_stats_page(
         return None
 
     pairs = {
-        "shots": extract_labelled_stat_pair(plain, (
+        "shots": extract_aiscore_pair_around_label(plain, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
         )),
-        "sot": extract_labelled_stat_pair(plain, (
+        "sot": extract_aiscore_pair_around_label(plain, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"shots?\s+on\s+target", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
             r"tembakan\s+tepat\s+sasaran",
         )),
-        "corners": extract_labelled_stat_pair(plain, (
+        "corners": extract_aiscore_pair_around_label(plain, (
             r"corners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
-        "yellow": extract_labelled_stat_pair(plain, (
+        "yellow": extract_aiscore_pair_around_label(plain, (
             r"yellow\s+cards?", r"yellow\s+card", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
         )),
-        "red": extract_labelled_stat_pair(plain, (
+        "red": extract_aiscore_pair_around_label(plain, (
             r"red\s+cards?", r"red\s+card", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
         )),
     }
