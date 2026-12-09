@@ -2954,61 +2954,64 @@ def parse_public_h2h_result_page(
     dates = extract_h2h_dates(plain, cutoff, end_date, source_html=page)
     if not dates:
         return []
+
     home_pattern = flexible_team_pattern(home_team)
     away_pattern = flexible_team_pattern(away_team)
+    home_mentions = [m.start() for m in re.finditer(home_pattern, plain, re.IGNORECASE)]
+    away_mentions = [m.start() for m in re.finditer(away_pattern, plain, re.IGNORECASE)]
     scores = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", plain))
     if not scores:
         return []
-    output = []
-    host = (urlparse(source_url).hostname or "").lower().removeprefix("www.")
+
+    candidates = []
     for score in scores:
-        left = plain[max(0, score.start() - 120):score.start()]
-        right = plain[score.end():min(len(plain), score.end() + 120)]
-        home_left = list(re.finditer(home_pattern, left, re.IGNORECASE))
-        away_left = list(re.finditer(away_pattern, left, re.IGNORECASE))
-        home_right = list(re.finditer(home_pattern, right, re.IGNORECASE))
-        away_right = list(re.finditer(away_pattern, right, re.IGNORECASE))
-        pair = None
-        if home_left and away_right:
-            pair = (int(score.group(1)), int(score.group(2)))
-        elif away_left and home_right:
-            pair = (int(score.group(2)), int(score.group(1)))
-        elif home_left and away_left:
-            home_pos, away_pos = home_left[-1].start(), away_left[-1].start()
-            if abs(home_pos - away_pos) > 120:
-                continue
-            pair = (
-                (int(score.group(1)), int(score.group(2)))
-                if home_pos < away_pos
-                else (int(score.group(2)), int(score.group(1)))
-            )
-        elif home_right and away_right:
-            home_pos, away_pos = home_right[0].start(), away_right[0].start()
-            if abs(home_pos - away_pos) > 120:
-                continue
-            pair = (
-                (int(score.group(1)), int(score.group(2)))
-                if home_pos < away_pos
-                else (int(score.group(2)), int(score.group(1)))
-            )
-        if not pair:
+        # A score must have both team names close to it. This rejects a score
+        # in a headline like "Como ... (2-3)" when "Real Betis" appears later
+        # elsewhere on the page. Evaluate every score and choose the strongest
+        # local match rather than taking the first pair of numbers in the page.
+        home_pos = min(home_mentions, key=lambda pos: abs(pos - score.start()))
+        away_pos = min(away_mentions, key=lambda pos: abs(pos - score.start()))
+        home_distance = abs(home_pos - score.start())
+        away_distance = abs(away_pos - score.start())
+        if home_distance > 100 or away_distance > 100:
             continue
-        match_date, _ = min(dates, key=lambda item: abs(item[1] - score.start()))
-        competition = "Amistoso" if re.search(
-            r"friendly|amistoso|amichevole|club friendlies", plain, re.IGNORECASE
-        ) else "Enfrentamiento directo"
-        row = make_match(
-            date_value=match_date, home=home_team, away=away_team,
-            gh=pair[0], ga=pair[1], competition=competition,
-            source=f"H2H público ({host})",
-        )
-        if row:
-            row["source_urls"] = [source_url]
-            row["source_checks"] = [host]
-            row["verification_level"] = "public H2H report · teams/date/score checked"
-            output.append(row)
-            break
-    return output
+        if abs(home_pos - away_pos) > 120:
+            continue
+
+        if home_pos < score.start() < away_pos:
+            pair = (int(score.group(1)), int(score.group(2)))
+        elif away_pos < score.start() < home_pos:
+            pair = (int(score.group(2)), int(score.group(1)))
+        elif home_pos < away_pos:
+            pair = (int(score.group(1)), int(score.group(2)))
+        else:
+            pair = (int(score.group(2)), int(score.group(1)))
+        candidates.append((
+            home_distance + away_distance,
+            abs(home_pos - away_pos),
+            score.start(),
+            pair,
+        ))
+
+    if not candidates:
+        return []
+    _, _, score_position, pair = min(candidates, key=lambda item: (item[0], item[1], item[2]))
+    match_date, _ = min(dates, key=lambda item: abs(item[1] - score_position))
+    competition = "Amistoso" if re.search(
+        r"friendly|amistoso|amichevole|club friendlies", plain, re.IGNORECASE
+    ) else "Enfrentamiento directo"
+    host = (urlparse(source_url).hostname or "").lower().removeprefix("www.")
+    row = make_match(
+        date_value=match_date, home=home_team, away=away_team,
+        gh=pair[0], ga=pair[1], competition=competition,
+        source=f"H2H público ({host})",
+    )
+    if not row:
+        return []
+    row["source_urls"] = [source_url]
+    row["source_checks"] = [host]
+    row["verification_level"] = "public H2H report · teams/date/score checked"
+    return [row]
 
 
 async def load_general_public_h2h(
