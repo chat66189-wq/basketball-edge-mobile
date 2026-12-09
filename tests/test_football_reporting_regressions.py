@@ -639,7 +639,7 @@ class FootballH2HDateAlignmentTests(unittest.TestCase):
         self.assertIn("2026-12-07", by_date)
         self.assertIn("2026-12-04", by_date)
         self.assertEqual((by_date["2026-12-07"]["cards_home"], by_date["2026-12-07"]["cards_away"]), (3, 6))
-        self.assertEqual((by_date["2026-10-25"]["corners_home"], by_date["2026-10-25"]["corners_away"]), (8, 3))
+        self.assertEqual((by_date["2026-10-24"]["corners_home"], by_date["2026-10-24"]["corners_away"]), (8, 3))
 
 
 
