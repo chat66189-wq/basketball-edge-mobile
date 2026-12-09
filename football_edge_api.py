@@ -2266,6 +2266,43 @@ def extract_aiscore_pair_around_label(
     return first_value, second_value
 
 
+def extract_aiscore_final_score(
+    page_text: str,
+    fixture: dict[str, Any],
+    source_url: str,
+) -> tuple[int, int] | None:
+    """Require an explicit full-time score and determine the displayed home/away order."""
+    raw = re.sub(r"\s+", " ", str(page_text or ""))
+    labelled = re.search(
+        r"\b(?:FT|full\s*time|fulltime|final\s*score)\b\s*[:\-]?\s*(\d{1,2})\s*[-–:]\s*(\d{1,2})",
+        raw,
+        re.IGNORECASE,
+    )
+    if not labelled:
+        return None
+
+    home = str(fixture.get("home") or "")
+    away = str(fixture.get("away") or "")
+    path = unquote(urlparse(source_url).path).casefold()
+    home_positions = [path.find(slug.casefold()) for slug in aiscore_team_slug_options(home) if slug and slug.casefold() in path]
+    away_positions = [path.find(slug.casefold()) for slug in aiscore_team_slug_options(away) if slug and slug.casefold() in path]
+
+    home_first = None
+    if home_positions and away_positions:
+        home_first = min(home_positions) < min(away_positions)
+    else:
+        title = raw[:1200]
+        home_match = re.search(flexible_team_pattern(home), title, re.IGNORECASE)
+        away_match = re.search(flexible_team_pattern(away), title, re.IGNORECASE)
+        if home_match and away_match:
+            home_first = home_match.start() < away_match.start()
+
+    if home_first is None:
+        return None
+    first, second = int(labelled.group(1)), int(labelled.group(2))
+    return (first, second) if home_first else (second, first)
+
+
 def parse_aiscore_match_stats_page(
     fixture: dict[str, Any],
     page: str,
@@ -2282,7 +2319,7 @@ def parse_aiscore_match_stats_page(
     if not date_mentioned(plain, fixture.get("date", "")):
         return None
 
-    score = extract_oriented_score(plain, fixture["home"], fixture["away"])
+    score = extract_aiscore_final_score(plain, fixture, source_url)
     expected = (fixture.get("home_goals"), fixture.get("away_goals"))
     if score != expected:
         return None
