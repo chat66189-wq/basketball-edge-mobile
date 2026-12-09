@@ -2245,6 +2245,98 @@ def team_mentioned_in_text(team: str, text_value: str) -> bool:
     return bool(pattern and re.search(pattern, text_value or "", re.IGNORECASE))
 
 
+def extract_aiscore_pair_around_label(
+    text_value: str,
+    labels: tuple[str, ...],
+) -> tuple[int, int] | None:
+    """Read AiScore's documented 'home value · label · away value' layout."""
+    raw = re.sub(r"\\s+", " ", str(text_value or ""))
+    matches = []
+    for priority, label in enumerate(labels):
+        pattern = re.compile(
+            rf"(?<!\\d)(\\d{{1,3}})\\s+(?:{label})\\s+(\\d{{1,3}})(?!\\d)",
+            re.IGNORECASE,
+        )
+        found = pattern.search(raw)
+        if found:
+            matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
+    if not matches:
+        # Some language variants display the label before both values.
+        return extract_labelled_stat_pair(raw, labels)
+    _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
+    return first_value, second_value
+
+
+def parse_aiscore_match_stats_page(
+    fixture: dict[str, Any],
+    page: str,
+    source_url: str,
+) -> dict[str, Any] | None:
+    """Parse AiScore match facts only after exact team/date/final-score verification."""
+    plain = public_match_page_text(page or "")
+    if not plain:
+        return None
+    if not team_mentioned_in_text(fixture.get("home", ""), plain):
+        return None
+    if not team_mentioned_in_text(fixture.get("away", ""), plain):
+        return None
+    if not date_mentioned(plain, fixture.get("date", "")):
+        return None
+
+    score = extract_oriented_score(plain, fixture["home"], fixture["away"])
+    expected = (fixture.get("home_goals"), fixture.get("away_goals"))
+    if score != expected:
+        return None
+
+    pairs = {
+        "shots": extract_aiscore_pair_around_label(plain, (
+            r"total\\s+shots?", r"shots?\\s+total", r"total\\s+remates?", r"tiros\\s+totales?",
+        )),
+        "sot": extract_aiscore_pair_around_label(plain, (
+            r"shots?\\s+on\\s+target", r"shots?\\s+on\\s+goal",
+            r"remates?\\s+a\\s+puerta", r"tiros\\s+a\\s+puerta",
+        )),
+        "corners": extract_aiscore_pair_around_label(plain, (
+            r"corner\\s+kicks?", r"corners?", r"saques?\\s+de\\s+esquina",
+        )),
+        "yellow": extract_aiscore_pair_around_label(plain, (
+            r"yellow\\s+cards?", r"tarjetas\\s+amarillas?",
+        )),
+        "red": extract_aiscore_pair_around_label(plain, (
+            r"red\\s+cards?", r"tarjetas\\s+rojas?",
+        )),
+    }
+    if not any(value is not None for value in pairs.values()):
+        return None
+
+    host = (urlparse(source_url).hostname or "aiscore.com").lower().removeprefix("www.")
+    row = make_match(
+        date_value=fixture["date"],
+        home=fixture["home"],
+        away=fixture["away"],
+        gh=fixture["home_goals"],
+        ga=fixture["away_goals"],
+        competition=fixture.get("competition") or "Enfrentamiento directo",
+        source=f"estadísticas públicas de partido ({host})",
+        shots_h=pairs["shots"][0] if pairs["shots"] else None,
+        shots_a=pairs["shots"][1] if pairs["shots"] else None,
+        sot_h=pairs["sot"][0] if pairs["sot"] else None,
+        sot_a=pairs["sot"][1] if pairs["sot"] else None,
+        corners_h=pairs["corners"][0] if pairs["corners"] else None,
+        corners_a=pairs["corners"][1] if pairs["corners"] else None,
+        yellow_h=pairs["yellow"][0] if pairs["yellow"] else None,
+        yellow_a=pairs["yellow"][1] if pairs["yellow"] else None,
+        red_h=pairs["red"][0] if pairs["red"] else None,
+        red_a=pairs["red"][1] if pairs["red"] else None,
+    )
+    if not row:
+        return None
+    row["source_urls"] = [source_url]
+    row["source_checks"] = [host]
+    row["verification_level"] = "AiScore match report · teams/date/score checked"
+    return row
+
+
 def parse_public_match_stats_page(
     fixture: dict[str, Any],
     page: str,
@@ -2324,7 +2416,7 @@ MATCH_STATS_DOMAINS = {
     "playmakerstats.com", "soccerzz.com", "orcascore.com",
     "totalcorner.com", "iddaakolik.com", "nb-bet.com",
     "soccerway.com", "worldfootball.net", "flashscore.com", "sofascore.com",
-    "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
+    "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com", "aiscore.com",
 }
 
 
