@@ -93,6 +93,39 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
         self.assertIsNone(row["yellow_home"])
         self.assertIsNone(row["red_home"])
 
+    def test_aiscore_parser_uses_actual_home_away_order_when_fixture_is_reversed(self):
+        fixture = {
+            "date": "2026-08-07", "home": "Urawa Reds", "away": "Gamba Osaka",
+            "home_goals": 3, "away_goals": 4,
+        }
+        page = """
+        <h1>Urawa Red Diamonds vs Gamba Osaka</h1>
+        <p>Urawa Red Diamonds 3 HT 1 - 2 4 Gamba Osaka</p>
+        <p>7 August 2026</p><p>FT 3 - 4</p>
+        <p>6 Shots on target 9</p>
+        """
+        row = parse_aiscore_match_stats_page(
+            fixture, page,
+            "https://www.aiscore.com/match-urawa-red-diamonds-gamba-osaka/example",
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["home_goals"], row["away_goals"]), (3, 4))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (6, 9))
+
+    def test_aiscore_stats_parser_rejects_half_time_only_without_explicit_full_time(self):
+        fixture = {
+            "date": "2026-08-07", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 4, "away_goals": 3,
+        }
+        page = """
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>Gamba Osaka 4 HT 2 - 1 3 Urawa Red Diamonds</p>
+        <p>7 August 2026</p><p>9 Shots on target 6</p>
+        """
+        self.assertIsNone(parse_aiscore_match_stats_page(
+            fixture, page, "https://www.aiscore.com/match-gamba-osaka-urawa-red-diamonds/example"
+        ))
+
     def test_aiscore_stats_parser_rejects_wrong_date_or_wrong_final_score(self):
         fixture = {
             "date": "2026-08-07", "home": "Gamba Osaka", "away": "Urawa Reds",
@@ -150,7 +183,8 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
         page = """
         <html><body>
         <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
-        <p>Fri 7 August 2026</p><p>Full Time 4 - 3</p>
+        <p>Gamba Osaka 4 HT 2 - 1 3 Urawa Red Diamonds</p>
+        <p>Fri 7 August 2026</p><p>FT 4 - 3</p>
         <p>12 Total shots 19</p>
         <p>9 Shots on target 6</p>
         <p>5 Corners 6</p>
