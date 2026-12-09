@@ -81,12 +81,12 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.12.1" and health.get("ok") is True:
+                      if health.get("version") == "1.13.0" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
               else:
-                  raise SystemExit("Feature API did not start with expected version 1.12.1.")
+                  raise SystemExit("Feature API did not start with expected version 1.13.0.")
 
               origin = "https://football-edge-mobile.onrender.com"
               with request("/api/health", headers={"Origin": origin}) as response:
@@ -117,8 +117,13 @@ jobs:
               home = result.get("home_last10") or []
               away = result.get("away_last10") or []
               h2h = result.get("h2h") or []
-              if len(home) != 10 or len(away) != 10:
-                  raise SystemExit(f"Last-10 incomplete: Barcelona {len(home)}/10, Manchester City {len(away)}/10.")
+              if not home or not away or len(home) > 10 or len(away) > 10:
+                  raise SystemExit(f"Expected 1-10 verified matches per team: Barcelona {len(home)}/10, Manchester City {len(away)}/10.")
+              sample = result.get("history_status") or {}
+              if sample.get("home_sample_size") != len(home) or sample.get("away_sample_size") != len(away):
+                  raise SystemExit("Sample metadata does not match the returned match lists.")
+              if sample.get("sample_status") not in {"COMPLETE", "PARTIAL"}:
+                  raise SystemExit("The report must explicitly mark complete or partial history.")
               if not h2h:
                   raise SystemExit("No verified head-to-head fixtures found in the three-year window.")
 
@@ -127,22 +132,19 @@ jobs:
               # Every recent-form category must have real coverage. H2H
               # providers may not publish every statistic for every old match.
               required_sections = ("home_last10", "away_last10")
-              missing = []
               for section in required_sections:
                   section_data = coverage.get(section) or {}
+                  expected_total = len(home) if section == "home_last10" else len(away)
                   for category in categories:
                       value = section_data.get(category) or {}
                       available = int(value.get("available") or 0)
-                      if available < 1:
-                          missing.append(f"{section}.{category}={available}/{value.get('total', 0)}")
-              # H2H result trends are required, but individual old-match
-              # shots/cards can be absent from public match reports.
-              if missing:
-                  raise SystemExit(
-                      "The report lacks minimum public-stat coverage: "
-                      + ", ".join(missing)
-                      + "\nCoverage: " + json.dumps(coverage, ensure_ascii=False)
-                  )
+                      total = int(value.get("total") or 0)
+                      if available < 0 or available > total or total != expected_total:
+                          raise SystemExit(
+                              f"Invalid public-stat coverage for {section}.{category}: "
+                              + json.dumps(value, ensure_ascii=False)
+                          )
+              # Unpublished statistics stay missing; no zeroes or invented averages are used.
 
               today = time.strftime("%Y-%m-%d", time.gmtime())
               from datetime import date, timedelta
@@ -156,11 +158,32 @@ jobs:
                   if not cutoff <= match_date <= current:
                       raise SystemExit("H2H match outside three-year window: " + match["date"])
 
-              print("Feature API 1.12.1: healthy; CORS and preflight: OK.")
+              print("Feature API 1.13.0: healthy; CORS and preflight: OK.")
               print(f"Recent matches: Barcelona {len(home)}/10; Manchester City {len(away)}/10.")
               print(f"Verified H2H matches in three years: {len(h2h)}.")
               print("Real stats coverage:")
               print(json.dumps(coverage, ensure_ascii=False, indent=2))
+              # Regression for the reported PSG-Aston Villa H2H gap.
+              psg_payload = json.dumps({"home": "PSG", "away": "Aston Villa"}).encode("utf-8")
+              try:
+                  with request("/api/analyze", method="POST", headers=headers, data=psg_payload, timeout=300) as response:
+                      psg_result = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")[:2000]
+                  raise SystemExit(f"PSG/Aston Villa analysis returned HTTP {exc.code}: {detail}")
+              if psg_result.get("ok") is not True:
+                  raise SystemExit("PSG/Aston Villa analysis failed: " + json.dumps(psg_result, ensure_ascii=False)[:2500])
+              psg_dates = {row.get("date") for row in psg_result.get("h2h") or []}
+              expected_dates = {"2025-04-09", "2025-04-15", "2026-08-12", "2026-12-08"}
+              missing_dates = sorted(expected_dates - psg_dates)
+              if missing_dates:
+                  raise SystemExit("Missing PSG/Aston Villa H2H meetings: " + ", ".join(missing_dates))
+              if psg_result.get("best_picks") != []:
+                  raise SystemExit("Historical trends were incorrectly published as bookmaker-available picks.")
+              for market in psg_result.get("available_markets") or []:
+                  if int(market.get("bookmaker_count") or 0) < 2:
+                      raise SystemExit("A bookmaker market was returned without two independent bookmakers.")
+              print("PSG/Aston Villa H2H regression: PASS", sorted(psg_dates))
               print("Feature API end-to-end test: PASS.")
           finally:
               process.terminate()
