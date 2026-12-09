@@ -4510,15 +4510,27 @@ async def load_available_bookmaker_markets(
                     outcomes[key] = value
             # The provider normalizer only emits complete two-sided market pairs.
             # Re-check that this bookmaker has both canonical outcomes.
-            expected = {
-                "over": {"over", "under"},
-                "under": {"over", "under"},
-                "home": {"home", "away"},
-                "yes": {"yes", "no"},
-                "1x": {"1x", "12", "x2"},
+            expected_by_family = {
+                "total": {"over", "under"},
+                "asian_total": {"over", "under"},
+                "team_total_home": {"over", "under"},
+                "team_total_away": {"over", "under"},
+                "stat_total": {"over", "under"},
+                "one_x_two": {"home", "draw", "away"},
+                "double_chance": {"1x", "12", "x2"},
+                "btts": {"yes", "no"},
+                "clean_sheet_home": {"yes", "no"},
+                "clean_sheet_away": {"yes", "no"},
+                "win_to_nil_home": {"yes", "no"},
+                "win_to_nil_away": {"yes", "no"},
+                "draw_no_bet": {"home", "away"},
+                "asian_handicap": {"home", "away"},
+                "three_way_handicap": {"home", "draw", "away"},
             }
-            required = next((sides for side, sides in expected.items() if side in outcomes), None)
-            if not required or not required.issubset(outcomes):
+            required = expected_by_family.get(family)
+            if required and not required.issubset(outcomes):
+                continue
+            if not required and len(outcomes) < 2:
                 continue
             bookmakers.append({"name": str(bookmaker), "outcomes": outcomes})
             seen_identities.add(identity)
