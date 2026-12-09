@@ -270,6 +270,25 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
         return asyncio.run(load_general_public_h2h(home, away, cutoff, end_date))
 
 
+class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_target_sportsbooks_never_falls_back_to_other_books(self):
+        feed = {
+            "games": [],
+            "count": 0,
+            "provider_status": "target_bookmakers_not_available",
+            "provider_warning": "No están incluidas GanamosVIP y Azar247.",
+        }
+        with (
+            patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
+            patch("football_odds_provider.games", return_value=feed),
+        ):
+            status, markets = await load_available_bookmaker_markets("Como", "Real Betis", [])
+        self.assertEqual(markets, [])
+        self.assertEqual(status["status"], "target_bookmakers_not_available")
+        self.assertIn("GanamosVIP", status["message"])
+        self.assertIn("Azar247", status["message"])
+
+
 class FootballOddsVerifiedPickTests(unittest.TestCase):
     def setUp(self):
         from datetime import date, timedelta, datetime, timezone
