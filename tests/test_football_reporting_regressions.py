@@ -234,12 +234,12 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
         }
         page = """
         <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
-        <p>8 August 2026</p><p>Full Time 4 - 3</p><p>9 Shots on target 6</p>
+        <p>10 August 2026</p><p>Full Time 4 - 3</p><p>9 Shots on target 6</p>
         """
         self.assertIsNone(parse_aiscore_match_stats_page(
             fixture, page, "https://www.aiscore.com/match/example"
         ))
-        wrong_score = page.replace("8 August 2026", "7 August 2026").replace("4 - 3", "3 - 4")
+        wrong_score = page.replace("10 August 2026", "7 August 2026").replace("4 - 3", "3 - 4")
         self.assertIsNone(parse_aiscore_match_stats_page(
             fixture, wrong_score, "https://www.aiscore.com/match/example"
         ))
