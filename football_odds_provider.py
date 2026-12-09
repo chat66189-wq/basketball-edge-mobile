@@ -187,7 +187,7 @@ def _family(row: dict) -> str | None:
     return None
 
 def _catalogue() -> dict[str, dict]:
-    rows = _get("markets", {"language": "en"}, ttl=86400)
+    rows = _get("markets", {"language": "en"}, ttl=86400, market_sport_id=SPORT_ID_FOOTBALL)
     if not isinstance(rows, list):
         raise OddsPapiError("OddsPapi devolvió un catálogo de mercados inesperado.")
     result: dict[str, dict] = {}
@@ -584,7 +584,9 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             payload = _get(
                 "odds-by-tournaments",
                 {"tournamentIds": ",".join(group), "bookmaker": bookmaker, "language": "en", "verbosity": 3},
-                ttl=30,
+                # Bulk odds payloads can be large. Avoid retaining every
+                # bookmaker/tournament response in the shared cache.
+                ttl=0,
             )
             requests_made += 1
             odds_calls_made += 1
