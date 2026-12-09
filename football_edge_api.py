@@ -3704,7 +3704,9 @@ def parse_statarea_h2h_page(
             scores = re.findall(r"(?<!\d)(\d{1,2})(?!\d)", score_text)
             if len(scores) < 2:
                 continue
-            score = (int(scores[-2]), int(scores[-1]))
+            # The score segment may contain trailing numeric detail metadata.
+            # The final result is the first two goals immediately after the home club.
+            score = (int(scores[0]), int(scores[1]))
             if max(score) > 30:
                 continue
             key = (match_date, canonical_team_key(actual_home), canonical_team_key(actual_away))
