@@ -3635,33 +3635,25 @@ async def load_totalcorner_h2h(
         for home_slug in home_slugs:
             urls.append(f"https://www.totalcorner.com/h2h/{away_slug}-vs-{home_slug}")
     urls = list(dict.fromkeys(urls))[:12]
-    semaphore = asyncio.Semaphore(4)
+    errors: list[str] = []
+    collected: list[dict[str, Any]] = []
 
     async def fetch_page(url: str, source_label: str):
-        async with semaphore:
-            try:
-                page = await get_text(url, ttl_hours=8)
-            except Exception as exc:
-                return [], f"{source_label} {url}: {type(exc).__name__}"
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"{source_label} {url}: {type(exc).__name__}")
+            return
         rows = parse_totalcorner_h2h_page(
             home_team, away_team, page, url, cutoff, end_date
         )
         if rows:
-            return rows, None
-        return [], f"{source_label} {url}: no se encontró una tabla H2H verificable para ambos equipos."
+            collected.extend(rows)
+        else:
+            errors.append(f"{source_label} {url}: no se encontró una tabla H2H verificable para ambos equipos.")
 
-    async def collect(urls_to_fetch: list[str], source_label: str):
-        results = await asyncio.gather(*(
-            fetch_page(url, source_label) for url in urls_to_fetch
-        ))
-        rows, errors = [], []
-        for parsed, error in results:
-            rows.extend(parsed)
-            if error:
-                errors.append(error)
-        return rows, errors
-
-    collected, errors = await collect(urls, "TotalCorner")
+    for url in urls:
+        await fetch_page(url, "TotalCorner")
 
     # Search the public index as well when known slugs returned no result or
     # only a partial history; this can recover alternative club-name variants.
@@ -3670,11 +3662,9 @@ async def load_totalcorner_h2h(
             home_team, away_team, "totalcorner.com", "h2h"
         )
         errors.extend(search_errors)
-        additional = [url for url in discovered if url not in urls]
-        if additional:
-            extra_rows, extra_errors = await collect(additional, "TotalCorner H2H descubierto")
-            collected.extend(extra_rows)
-            errors.extend(extra_errors)
+        for url in discovered:
+            if url not in urls:
+                await fetch_page(url, "TotalCorner H2H descubierto")
 
     merged = merge_matches([collected]) if collected else []
     return merged, errors
