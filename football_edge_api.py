@@ -2935,7 +2935,7 @@ def extract_h2h_dates(
         if metadata_date:
             value = parse_date(metadata_date.group(1))
             if value and cutoff <= value <= end_date:
-                return [(value, max(0, raw.find("today"))]
+                return [(value, 0)]
     return []
 
 
