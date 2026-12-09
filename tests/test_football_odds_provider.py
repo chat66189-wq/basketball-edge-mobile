@@ -8,7 +8,7 @@ from football_odds_provider import (
     _family,
     _outcome_key,
     _period_is_fulltime,
-    _target_bookmakers,
+    _subscribed_bookmakers,
 )
 
 
@@ -29,21 +29,17 @@ def market(market_id, name, market_type, length, outcomes, handicap=None, sport_
     }
 
 
-class TargetBookmakerCoverageTests(unittest.TestCase):
-    def test_does_not_substitute_other_bookmakers_for_missing_targets(self):
-        selected, missing = _target_bookmakers(["bet365", "pinnacle", "betano"])
-        self.assertEqual(selected, [])
-        self.assertEqual(missing, ["GanamosVIP", "Azar247"])
+class DynamicBookmakerCoverageTests(unittest.TestCase):
+    def test_any_subscribed_bookmakers_can_be_selected_without_brand_allowlist(self):
+        available = ["bet365.bet.ar", "pinnacle", "betano", "williamhill"]
+        selected = _subscribed_bookmakers(available)
+        self.assertGreaterEqual(len(selected), 2)
+        self.assertLessEqual(len(selected), 3)
+        self.assertTrue(set(selected).issubset(set(available)))
 
-    def test_matches_only_the_two_exact_requested_brands(self):
-        selected, missing = _target_bookmakers(["azar247.com", "ganamosvip"])
-        self.assertEqual(selected, ["ganamosvip", "azar247.com"])
-        self.assertEqual(missing, [])
-
-    def test_one_target_is_not_treated_as_two_bookmakers(self):
-        selected, missing = _target_bookmakers(["ganamosvip", "bet365"])
-        self.assertEqual(selected, ["ganamosvip"])
-        self.assertEqual(missing, ["Azar247"])
+    def test_regional_aliases_are_not_independent_operators(self):
+        from oddspapi_provider import _bookmaker_identity
+        self.assertEqual(_bookmaker_identity("bet365"), _bookmaker_identity("bet365.bet.ar"))
 
 
 class FootballOddsCatalogueTests(unittest.TestCase):
