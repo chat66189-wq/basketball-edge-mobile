@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.14.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -5456,6 +5456,9 @@ async def analyze(body: AnalyzeRequest):
             "open_matchday_rows": len(open_matchday_rows),
             "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
+            "aiscore_h2h_rows": len(aiscore_h2h_rows),
+            "verified_h2h_matches": len(h2h),
+            "team_history_only_matches_not_counted_as_h2h": len(team_history_only_h2h),
             "general_public_h2h_rows": len(general_public_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
