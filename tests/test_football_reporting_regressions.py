@@ -282,7 +282,9 @@ class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
             patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
             patch("football_odds_provider.games", return_value=feed),
         ):
-            status, markets = await load_available_bookmaker_markets("Como", "Real Betis", [])
+            status, markets = await load_available_bookmaker_markets(
+                "Como", "Real Betis", [{"competition": "Serie A"}]
+            )
         self.assertEqual(markets, [])
         self.assertEqual(status["status"], "target_bookmakers_not_available")
         self.assertIn("GanamosVIP", status["message"])
