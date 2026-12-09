@@ -27,7 +27,7 @@ jobs:
         run: python -m compileall -q football_edge_api.py
 
       - name: Detect undefined backend names
-        run: ruff check --select F821 football_edge_api.py tests/test_football_backend.py
+        run: ruff check --select F821 football_edge_api.py tests
 
       - name: Run unit and public-source integration tests
         run: python -m unittest discover -s tests -p "test_football_*.py" -v
