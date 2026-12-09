@@ -37,7 +37,7 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn("selection_label", self.html)
         self.assertIn("bookmaker_count", self.html)
         self.assertIn("cuotas capturadas:", self.html)
-        self.assertIn("No hay picks apostables verificados", self.html)
+        self.assertIn("No hay cuotas actuales verificadas", self.html)
         self.assertNotIn("markets.map", self.html)
         self.assertIn("model_picks", self.html)
         self.assertIn("Candidatos estadísticos del modelo", self.html)
