@@ -189,6 +189,7 @@ class FootballPartialAnalysisTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_futbol24_h2h", new=AsyncMock(return_value=([], []))),
+            patch("football_edge_api.load_aiscore_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_general_public_h2h", new=AsyncMock(return_value=([], [], {"matches": 0}))),
             patch("football_edge_api.enrich_public_match_stats", new=AsyncMock(return_value=([], []))),
             patch(
@@ -353,6 +354,21 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
 
 
 class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_monthly_quota_exhaustion_is_reported_as_safe_abstention(self):
+        with (
+            patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
+            patch(
+                "football_odds_provider.games",
+                side_effect=RuntimeError("Se agotó la cuota mensual de OddsPapi."),
+            ),
+        ):
+            status, markets = await load_available_bookmaker_markets(
+                "Gamba Osaka", "Urawa Reds", [{"competition": "JPN J1"}]
+            )
+        self.assertEqual(status["status"], "monthly_quota_exhausted")
+        self.assertIn("No se inventaron", status["message"])
+        self.assertEqual(markets, [])
+
     async def test_uses_any_subscribed_bookmakers_and_reports_actual_names(self):
         from datetime import datetime, timezone
         captured = datetime.now(timezone.utc).isoformat()
