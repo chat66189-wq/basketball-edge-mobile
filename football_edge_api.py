@@ -4535,8 +4535,13 @@ async def load_available_bookmaker_markets(
             bookmakers.append({"name": str(bookmaker), "outcomes": outcomes})
             seen_identities.add(identity)
 
-        # Two names are not enough if they are regional aliases of one operator.
-        if len(bookmakers) >= 2:
+        # Different slugs can expose the same mirrored board. Require distinct
+        # full outcome-price tuples as well as distinct operator identities.
+        price_signatures = {
+            tuple(sorted((key, round(float(value), 4)) for key, value in book["outcomes"].items()))
+            for book in bookmakers
+        }
+        if len(bookmakers) >= 2 and len(price_signatures) >= 2:
             available.append({
                 "market": str(market.get("market_label") or market.get("market") or ""),
                 "family": family,
@@ -4544,6 +4549,7 @@ async def load_available_bookmaker_markets(
                 "metric": metric,
                 "period": str(market.get("period") or "full_time"),
                 "bookmaker_count": len(bookmakers),
+                "independent_price_count": len(price_signatures),
                 "bookmakers": bookmakers,
                 "captured_at": market.get("captured_at"),
                 "market_identities": len(seen_identities),
@@ -4681,6 +4687,27 @@ def build_verified_bookmaker_picks(
             if not name or not identity or identity in bookmaker_quotes:
                 continue
             bookmaker_quotes[identity] = {"name": name, "outcomes": outcomes}
+
+        # OddsPapi may expose multiple slugs mirroring one feed. Deduplicate
+        # complete price tuples; two names with the same full board do not count
+        # as independent bookmaker evidence.
+        unique_quotes = {}
+        seen_price_signatures = set()
+        for identity, bookmaker in bookmaker_quotes.items():
+            try:
+                signature = tuple(sorted(
+                    (str(key), round(float(value), 4))
+                    for key, value in (bookmaker["outcomes"] or {}).items()
+                ))
+            except (TypeError, ValueError):
+                continue
+            if not signature or signature in seen_price_signatures:
+                continue
+            seen_price_signatures.add(signature)
+            unique_quotes[identity] = bookmaker
+        bookmaker_quotes = unique_quotes
+        if len(bookmaker_quotes) < 2:
+            continue
 
         if family not in {"total", "asian_total", "team_total_home", "team_total_away", "stat_total"} or line is None:
             continue
