@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.13.0"
+APP_VERSION = "1.14.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -184,6 +184,8 @@ ALIASES = [
     {"brighton and hove albion", "brighton"},
     {"nottingham forest", "nott'm forest"},
     {"paris saint germain", "paris sg", "psg"},
+    {"como", "como 1907", "como 1907 fc"},
+    {"real betis", "betis", "real betis balompie", "real betis balompie fc"},
     {"aston villa", "aston villa fc", "aston villa football club"},
     {"atletico madrid", "atletico de madrid", "atletico"},
     {"inter", "inter milan", "internazionale"},
@@ -2038,6 +2040,7 @@ def date_mentioned(text: str, date_value: str) -> bool:
 
 
 def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] | None:
+    """Resolve score in team-score-team and ordered-team-team-score page layouts."""
     raw = re.sub(r"\s+", " ", html_text(text))
     if not raw:
         return None
@@ -2045,11 +2048,25 @@ def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] |
     a = flexible_team_pattern(away)
     score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", raw))
     for score in score_matches:
-        left = raw[max(0, score.start() - 160):score.start()]
-        right = raw[score.end():min(len(raw), score.end() + 160)]
-        if re.search(h, left, re.IGNORECASE) and re.search(a, right, re.IGNORECASE):
+        left = raw[max(0, score.start() - 180):score.start()]
+        right = raw[score.end():min(len(raw), score.end() + 180)]
+        home_left = list(re.finditer(h, left, re.IGNORECASE))
+        away_left = list(re.finditer(a, left, re.IGNORECASE))
+        home_right = list(re.finditer(h, right, re.IGNORECASE))
+        away_right = list(re.finditer(a, right, re.IGNORECASE))
+        if home_left and away_right:
             return int(score.group(1)), int(score.group(2))
-        if re.search(a, left, re.IGNORECASE) and re.search(h, right, re.IGNORECASE):
+        if away_left and home_right:
+            return int(score.group(2)), int(score.group(1))
+        # Official reports often put both teams before the score:
+        # "Real Betis - Como 1907 2-3". Use their order only close to the score.
+        if home_left and away_left:
+            if home_left[-1].start() < away_left[-1].start():
+                return int(score.group(1)), int(score.group(2))
+            return int(score.group(2)), int(score.group(1))
+        if home_right and away_right:
+            if home_right[0].start() < away_right[0].start():
+                return int(score.group(1)), int(score.group(2))
             return int(score.group(2)), int(score.group(1))
     labelled = re.search(
         r"(?:full\s*time|fulltime|final\s*score|match\s*finished|finished\s*result|result)\s*[:\-]?\s*"
@@ -2878,6 +2895,190 @@ async def load_futbol24_h2h(
     merged = merge_matches([collected]) if collected else []
     return merged, errors
 
+
+
+
+
+def extract_h2h_dates(text: str, cutoff: str, end_date: str) -> list[tuple[str, int]]:
+    """Find explicit calendar dates on match pages; relative publication dates are ignored."""
+    raw = re.sub(r"\s+", " ", str(text or ""))
+    pattern = re.compile(
+        r"(?<!\d)(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
+        r"\d{1,2}\s+[A-Za-zÀ-ÿ]{3,12}\s+\d{4}|[A-Za-zÀ-ÿ]{3,12}\s+\d{1,2},?\s+\d{4})(?!\d)",
+        re.IGNORECASE,
+    )
+    found: dict[str, int] = {}
+    for item in pattern.finditer(raw):
+        value = parse_date(item.group(0))
+        if value and cutoff <= value <= end_date:
+            found[value] = min(found.get(value, item.start()), item.start())
+    return sorted(((day, pos) for day, pos in found.items()), key=lambda item: item[1])
+
+
+def parse_public_h2h_result_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Parse a match report only when both clubs, a dated score and orientation agree."""
+    plain = public_match_page_text(page or "")
+    if not plain or not team_mentioned_in_text(home_team, plain) or not team_mentioned_in_text(away_team, plain):
+        return []
+    dates = extract_h2h_dates(plain, cutoff, end_date)
+    if not dates:
+        return []
+    home_pattern = flexible_team_pattern(home_team)
+    away_pattern = flexible_team_pattern(away_team)
+    scores = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", plain))
+    if not scores:
+        return []
+    output = []
+    host = (urlparse(source_url).hostname or "").lower().removeprefix("www.")
+    for score in scores:
+        left = plain[max(0, score.start() - 220):score.start()]
+        right = plain[score.end():min(len(plain), score.end() + 220)]
+        home_left = list(re.finditer(home_pattern, left, re.IGNORECASE))
+        away_left = list(re.finditer(away_pattern, left, re.IGNORECASE))
+        home_right = list(re.finditer(home_pattern, right, re.IGNORECASE))
+        away_right = list(re.finditer(away_pattern, right, re.IGNORECASE))
+        pair = None
+        if home_left and away_right:
+            pair = (int(score.group(1)), int(score.group(2)))
+        elif away_left and home_right:
+            pair = (int(score.group(2)), int(score.group(1)))
+        elif home_left and away_left:
+            pair = (
+                (int(score.group(1)), int(score.group(2)))
+                if home_left[-1].start() < away_left[-1].start()
+                else (int(score.group(2)), int(score.group(1)))
+            )
+        elif home_right and away_right:
+            pair = (
+                (int(score.group(1)), int(score.group(2)))
+                if home_right[0].start() < away_right[0].start()
+                else (int(score.group(2)), int(score.group(1)))
+            )
+        if not pair:
+            continue
+        match_date, _ = min(dates, key=lambda item: abs(item[1] - score.start()))
+        competition = "Amistoso" if re.search(
+            r"friendly|amistoso|amichevole|club friendlies", plain, re.IGNORECASE
+        ) else "Enfrentamiento directo"
+        row = make_match(
+            date_value=match_date, home=home_team, away=away_team,
+            gh=pair[0], ga=pair[1], competition=competition,
+            source=f"H2H público ({host})",
+        )
+        if row:
+            row["source_urls"] = [source_url]
+            row["source_checks"] = [host]
+            row["verification_level"] = "public H2H report · teams/date/score checked"
+            output.append(row)
+            break
+    return output
+
+
+async def load_general_public_h2h(
+    home_team: str,
+    away_team: str,
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+    """Search broad public match reports and keep only results confirmed by independent domains."""
+    queries = (
+        f'"{home_team}" "{away_team}" football head to head results',
+        f'"{home_team}" "{away_team}" friendly OR amistoso OR amichevole result score',
+        f'"{home_team}" "{away_team}" match report final score',
+    )
+    search_urls = []
+    for query in queries:
+        encoded = quote_plus(query)
+        search_urls.extend([
+            "https://www.bing.com/search?q=" + encoded + "&count=10",
+            "https://html.duckduckgo.com/html/?q=" + encoded,
+        ])
+    semaphore = asyncio.Semaphore(4)
+
+    async def fetch_search(url: str):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=6), None
+            except Exception as exc:
+                return url, None, type(exc).__name__
+
+    search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
+    errors: list[str] = []
+    entries: dict[str, dict[str, str]] = {}
+    successful_searches = 0
+    for search_url, page, error in search_results:
+        if not page:
+            errors.append(f"buscador H2H {urlparse(search_url).hostname}: {error or 'sin respuesta'}")
+            continue
+        successful_searches += 1
+        for entry in parse_search_results(page) + extract_public_search_links(page):
+            url = unwrap_search_url(str(entry.get("url") or ""))
+            parsed = urlparse(url)
+            host = (parsed.hostname or "").lower().removeprefix("www.")
+            if parsed.scheme not in {"http", "https"} or not host:
+                continue
+            if any(part in host for part in ("bing.com", "duckduckgo.com", "google.com", "statz.ai")):
+                continue
+            if url not in entries:
+                entries[url] = {
+                    "url": url,
+                    "title": str(entry.get("title") or ""),
+                    "snippet": str(entry.get("snippet") or ""),
+                }
+    candidates = list(entries.values())[:16]
+
+    async def fetch_candidate(entry: dict[str, str]):
+        async with semaphore:
+            try:
+                return entry, await get_text(entry["url"], ttl_hours=8), None
+            except Exception as exc:
+                return entry, None, type(exc).__name__
+
+    fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
+    parsed_rows: list[dict[str, Any]] = []
+    for entry, page, error in fetched:
+        if not page:
+            continue
+        parsed_rows.extend(parse_public_h2h_result_page(
+            home_team, away_team, page, entry["url"], cutoff, end_date
+        ))
+
+    grouped: dict[tuple[str, int, int], dict[str, Any]] = {}
+    for row in parsed_rows:
+        host = (urlparse((row.get("source_urls") or [""])[0]).hostname or "").lower().removeprefix("www.")
+        parts = host.split(".")
+        independent_domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
+        key = (row["date"], row["home_goals"], row["away_goals"])
+        bucket = grouped.setdefault(key, {"domains": set(), "urls": set(), "row": row})
+        bucket["domains"].add(independent_domain)
+        bucket["urls"].update(row.get("source_urls") or [])
+    verified = []
+    for bucket in grouped.values():
+        if len(bucket["domains"]) < 2:
+            continue
+        row = dict(bucket["row"])
+        row["sources"] = [f"H2H público ({domain})" for domain in sorted(bucket["domains"])]
+        row["source_checks"] = sorted(bucket["domains"])
+        row["source_urls"] = sorted(bucket["urls"])
+        row["verification_level"] = "two-independent-public-domains"
+        verified.append(row)
+    verified = merge_matches([verified]) if verified else []
+    details = {
+        "matches": len(verified),
+        "candidate_pages": len(candidates),
+        "parsed_pages": len(parsed_rows),
+        "independent_domains_required": 2,
+        "searches_succeeded": successful_searches,
+        "errors": errors,
+    }
+    return verified, errors, details
 
 
 TOTALCORNER_TEAM_SLUGS = {
