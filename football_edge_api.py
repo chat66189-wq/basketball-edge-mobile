@@ -4690,7 +4690,7 @@ def build_verified_bookmaker_picks(
                 ("Últimos partidos de " + home_name, values(home_views, "total_goals")),
                 ("Últimos partidos de " + away_name, values(away_views, "total_goals")),
             ]
-            if len(h2h_home) >= 2:
+            if len(h2h_home) >= 5:
                 groups.append(("Enfrentamientos directos", values(h2h_home, "total_goals")))
             selection_base = "goles totales"
         elif family in {"team_total_home", "team_total_away"}:
@@ -4703,7 +4703,7 @@ def build_verified_bookmaker_picks(
                 ("Ataque de " + own_name, values(own_rows, "team_goals")),
                 ("Goles que concede " + rival_name, values(rival_rows, "opponent_goals")),
             ]
-            if len(own_h2h) >= 2:
+            if len(own_h2h) >= 5:
                 groups.append(("Enfrentamientos directos de " + own_name, values(own_h2h, "team_goals")))
             selection_base = "goles de " + own_name
         else:
@@ -4724,7 +4724,7 @@ def build_verified_bookmaker_picks(
                 ]
                 h2h_groups = h2h_home
                 selection_base = base.replace("_", " ") + " de " + home_name
-                if len(h2h_groups) >= 2:
+                if len(h2h_groups) >= 5:
                     groups.append(("H2H de " + home_name, values(h2h_groups, own_key)))
             elif side == "away":
                 groups = [
@@ -4733,7 +4733,7 @@ def build_verified_bookmaker_picks(
                 ]
                 h2h_groups = h2h_away
                 selection_base = base.replace("_", " ") + " de " + away_name
-                if len(h2h_groups) >= 2:
+                if len(h2h_groups) >= 5:
                     groups.append(("H2H de " + away_name, values(h2h_groups, own_key)))
             else:
                 groups = [
