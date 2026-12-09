@@ -184,6 +184,39 @@ jobs:
                   if int(market.get("bookmaker_count") or 0) < 2:
                       raise SystemExit("A bookmaker market was returned without two independent bookmakers.")
               print("PSG/Aston Villa H2H regression: PASS", sorted(psg_dates))
+
+              # Regression for the reported Real Betis–Como friendly from 2025-08-06.
+              como_payload = json.dumps({"home": "Real Betis", "away": "Como"}).encode("utf-8")
+              try:
+                  with request("/api/analyze", method="POST", headers=headers, data=como_payload, timeout=300) as response:
+                      como_result = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")[:2000]
+                  raise SystemExit(f"Real Betis/Como analysis returned HTTP {exc.code}: {detail}")
+              if como_result.get("ok") is not True:
+                  raise SystemExit("Real Betis/Como analysis failed: " + json.dumps(como_result, ensure_ascii=False)[:2500])
+              friendly = [
+                  row for row in (como_result.get("h2h") or [])
+                  if row.get("date") == "2025-08-06"
+                  and row.get("home_goals") == 2
+                  and row.get("away_goals") == 3
+                  and "real betis" in str(row.get("home") or "").casefold()
+                  and "como" in str(row.get("away") or "").casefold()
+              ]
+              if not friendly:
+                  observed = [
+                      {key: row.get(key) for key in ("date", "home", "away", "home_goals", "away_goals", "competition", "sources", "source_urls")}
+                      for row in (como_result.get("h2h") or [])
+                  ]
+                  raise SystemExit("Missing Real Betis–Como friendly from 2025-08-06 (expected 2-3): " + json.dumps(observed, ensure_ascii=False)[:3500])
+              friendly_row = friendly[0]
+              hosts = {
+                  (urllib.request.urlparse(url).hostname or "").lower().removeprefix("www.")
+                  for url in (friendly_row.get("source_urls") or [])
+              }
+              if len(hosts) < 2:
+                  raise SystemExit("Real Betis–Como friendly does not retain two independent source URLs: " + json.dumps(friendly_row, ensure_ascii=False)[:2500])
+              print("Real Betis/Como friendly H2H regression: PASS", friendly_row["date"], friendly_row["home_goals"], friendly_row["away_goals"], sorted(hosts))
               print("Feature API end-to-end test: PASS.")
           finally:
               process.terminate()
