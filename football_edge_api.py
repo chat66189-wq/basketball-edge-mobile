@@ -4511,7 +4511,7 @@ async def load_available_bookmaker_markets(
             "provider": "OddsPapi",
             "configured": True,
             "status": provider_status,
-            "message": str(feed.get("provider_warning") or "No hay cobertura confirmada para las casas objetivo."),
+            "message": str(feed.get("provider_warning") or "No hay cobertura confirmada de al menos dos casas habilitadas en OddsPapi."),
         }, []
 
     matching = []
@@ -4631,10 +4631,10 @@ async def load_available_bookmaker_markets(
         "market_count": len(available),
         "bookmakers": distinct_bookmakers,
         "message": (
-            "Cuotas observadas para la misma línea y el mismo lado en ambas casas objetivo configuradas. "
+            "Cuotas observadas para la misma línea y el mismo lado en las casas independientes indicadas. "
             "La disponibilidad puede cambiar después de la hora de captura."
             if available else
-            "El partido aparece en OddsPapi, pero no hay líneas compatibles ofrecidas por ambas casas objetivo."
+            "El partido aparece en OddsPapi, pero no hay líneas compatibles cotizadas por al menos dos casas habilitadas."
         ),
     }
     return status, available
@@ -5246,7 +5246,7 @@ async def analyze(body: AnalyzeRequest):
         "pick_method": (
             "Se compara el rendimiento reciente del equipo con la resistencia del rival. "
             "Solo se muestra una selección Más/Menos cuando el mismo mercado, línea y lado tienen "
-            "cuota capturada en las dos casas objetivo configuradas."
+            "cuota capturada por al menos dos casas independientes habilitadas en OddsPapi."
         ),
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],
