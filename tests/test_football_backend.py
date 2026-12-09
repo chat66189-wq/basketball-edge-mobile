@@ -1203,6 +1203,7 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             "corners": {"available": 1, "total": 1},
             "yellow_cards": {"available": 1, "total": 1},
             "red_cards": {"available": 1, "total": 1},
+            "total_cards": {"available": 1, "total": 1},
         }
         self.assertEqual(result["stats_coverage"]["h2h_home"], expected)
         self.assertEqual(result["stats_coverage"]["h2h_away"], expected)
