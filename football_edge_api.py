@@ -2289,21 +2289,24 @@ def parse_aiscore_match_stats_page(
 
     pairs = {
         "shots": extract_aiscore_pair_around_label(plain, (
-            r"total\s+shots?", r"shots?\s+total", r"total\s+remates?", r"tiros\s+totales?",
+            r"total\s+shots?", r"shots?\s+total", r"total\s+remates?", r"remates?",
+            r"tiros\s+totales?", r"tiros",
         )),
         "sot": extract_aiscore_pair_around_label(plain, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
-            r"remates?\s+a\s+puerta", r"tiros\s+a\s+puerta",
+            r"remates?\s+a\s+puerta", r"tiros?\s+a\s+(?:puerta|gol|porter[ií]a)",
         )),
         "corners": extract_aiscore_pair_around_label(plain, (
             r"corner\s+kicks?", r"corners?", r"saques?\s+de\s+esquina",
+            r"c[oó]rners?", r"tiros?\s+de\s+esquina",
         )),
         "yellow": extract_aiscore_pair_around_label(plain, (
-            r"yellow\s+cards?", r"tarjetas\s+amarillas?",
+            r"yellow\s+cards?", r"tarjetas?\s+amarillas?", r"amarillas?",
         )),
         "red": extract_aiscore_pair_around_label(plain, (
-            r"red\s+cards?", r"tarjetas\s+rojas?",
+            r"red\s+cards?", r"tarjetas?\s+rojas?", r"rojas?",
         )),
+
     }
     if not any(value is not None for value in pairs.values()):
         return None
