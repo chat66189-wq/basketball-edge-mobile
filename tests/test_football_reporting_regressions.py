@@ -456,7 +456,7 @@ class FootballStatareaH2HRegressionTests(unittest.TestCase):
             },
         )
 
-    def test_statarea_keeps_full_time_score_before_penalty_shootout_numbers(self):
+    def test_statarea_rejects_ambiguous_score_rows_with_penalty_numbers(self):
         page = """
         <table><tr><th>Date</th><th>Match</th></tr>
         <tr><td>08/11/2025</td><td>Guadalajara-Chivas 4 2 (5 4) Monterrey</td></tr>
@@ -467,8 +467,7 @@ class FootballStatareaH2HRegressionTests(unittest.TestCase):
             "https://old.statarea.com/results.php",
             "2023-12-09", "2026-12-09",
         )
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (4, 2))
+        self.assertEqual(rows, [])
 
     def test_statarea_loader_checks_both_home_away_orders(self):
         page_a = """
@@ -654,6 +653,25 @@ class FootballH2HDateAlignmentTests(unittest.TestCase):
         self.assertIn("2026-12-04", by_date)
         self.assertEqual((by_date["2026-12-07"]["cards_home"], by_date["2026-12-07"]["cards_away"]), (3, 6))
         self.assertEqual((by_date["2026-10-24"]["corners_home"], by_date["2026-10-24"]["corners_away"]), (8, 3))
+
+    def test_same_fixture_wrong_score_is_dropped_instead_of_added_as_h2h(self):
+        verified = make_match(
+            date_value="2024-09-28", home="Guadalajara", away="Monterrey",
+            gh=1, ga=1, corners_h=8, corners_a=1, cards_h=8, cards_a=1,
+            source="ScoutPicks",
+        )
+        bad_provider_row = make_match(
+            date_value="2024-09-29", home="Guadalajara", away="Monterrey",
+            gh=11, ga=2, source="Statarea",
+        )
+        merged = align_public_h2h_rows(
+            [verified, bad_provider_row], []
+        )
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["date"], "2024-09-28")
+        self.assertEqual((merged[0]["home_goals"], merged[0]["away_goals"]), (1, 1))
+        self.assertEqual((merged[0]["corners_home"], merged[0]["corners_away"]), (8, 1))
+
 
 
 
