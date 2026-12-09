@@ -2556,24 +2556,45 @@ async def fetch_sporting_life_match_stats(
 async def find_public_match_stats(
     fixture: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Finds a public match report; accepts stats only after score/team/date checks."""
+    """Finds public match stats; accepts only pages matching teams, date and score."""
     try:
         d = date.fromisoformat(fixture["date"])
     except (KeyError, ValueError):
         return [], ["Estadísticas de partido: fecha inválida."]
+
+    source_errors: list[str] = []
+    aiscore_rows: list[dict[str, Any]] = []
+    match_report_url = str(fixture.get("match_report_url") or "").strip()
+    if match_report_url:
+        parsed_url = urlparse(match_report_url)
+        if (parsed_url.hostname or "").lower().endswith("aiscore.com"):
+            try:
+                page = await get_text(match_report_url, ttl_hours=24)
+                row = parse_aiscore_match_stats_page(fixture, page, match_report_url)
+                if row:
+                    aiscore_rows.append(row)
+                else:
+                    source_errors.append(
+                        f"AiScore {match_report_url}: ficha recibida pero no validó equipos, fecha, marcador o estadísticas."
+                    )
+            except Exception as exc:
+                source_errors.append(f"AiScore {match_report_url}: {type(exc).__name__}")
+
+    # First use the date-indexed Sporting Life match centre, which exposes
+    # detailed tables for many competitions with numeric-only report IDs.
+    resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
+    source_errors.extend(resolved_errors)
+    if resolved_rows:
+        aiscore_rows.extend(resolved_rows)
+        combined = merge_matches([aiscore_rows])
+        if not public_match_stats_needed(combined[0]):
+            return combined, source_errors
 
     date_labels = [
         f"{d.day} {d.strftime('%B %Y')}",
         f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
     ]
     names = f'{fixture["home"]} {fixture["away"]}'
-    # First use the date-indexed Sporting Life match centre; this avoids relying
-    # on search engines for matches whose report pages have numeric-only IDs.
-    resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
-    if resolved_rows:
-        return merge_matches([resolved_rows]), resolved_errors
-    # Use a small set of high-recall searches. The previous 27-request fan-out
-    # per fixture could keep the Render Free instance busy for several minutes.
     score_label = f'{fixture["home_goals"]}-{fixture["away_goals"]}'
     query_templates = (
         (
@@ -2586,7 +2607,7 @@ async def find_public_match_stats(
         ),
         (
             f'{names} "{date_labels[0]}" ("match report" OR "match stats" OR "game statistics") '
-            f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer)'
+            f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer OR AiScore)'
         ),
     )
     search_urls = []
@@ -2607,7 +2628,7 @@ async def find_public_match_stats(
                 return url, None, type(exc).__name__
 
     search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
-    errors = []
+    errors = list(source_errors)
     entries = []
     engines_ok = 0
     for search_url, page, error in search_results:
@@ -2634,13 +2655,10 @@ async def find_public_match_stats(
             continue
         seen.add(url)
 
-        # Sporting Life stores the detailed statistics on a /stats sub-page.
         if host == "sportinglife.com" and not parsed.path.rstrip("/").endswith("/stats"):
             url = parsed._replace(path=parsed.path.rstrip("/") + "/stats").geturl()
         candidates.append({"url": url, "title": entry.get("title", ""), "snippet": entry.get("snippet", "")})
 
-    # Prefer Sporting Life and Tribuna candidates, which expose the complete
-    # statistics table in server-rendered HTML.
     candidates.sort(key=lambda item: (
         0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
         1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
@@ -2652,17 +2670,22 @@ async def find_public_match_stats(
             page = await get_text(item["url"], ttl_hours=24)
         except Exception as exc:
             return None, f'{urlparse(item["url"]).hostname}: {type(exc).__name__}'
-        row = parse_public_match_stats_page(fixture, page, item["url"])
-        return row, None if row else f'{urlparse(item["url"]).hostname}: página recibida pero no validada'
+        host = (urlparse(item["url"]).hostname or "").lower().removeprefix("www.")
+        row = (
+            parse_aiscore_match_stats_page(fixture, page, item["url"])
+            if host.endswith("aiscore.com")
+            else parse_public_match_stats_page(fixture, page, item["url"])
+        )
+        return row, None if row else f'{host}: página recibida pero no validada'
 
     fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
     rows = [row for row, _ in fetched if row]
     errors.extend(error for _, error in fetched if error)
-    if not rows:
+    all_rows = merge_matches([aiscore_rows, rows]) if (aiscore_rows or rows) else []
+    if not all_rows:
         search_hosts = sorted({
             (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
-            for item in entries
-            if item.get("url", "").startswith("http")
+            for item in entries if item.get("url", "").startswith("http")
         })
         errors.append(
             f'Estadísticas públicas no verificadas para {fixture["home"]} vs {fixture["away"]} '
@@ -2671,7 +2694,7 @@ async def find_public_match_stats(
             f'{", ".join(search_hosts[:12]) or "ninguno"}, candidatos válidos {len(candidates)}. '
             "No se inventaron valores."
         )
-    return merge_matches([rows]) if rows else [], errors
+    return all_rows, errors
 
 
 async def enrich_public_match_stats(
