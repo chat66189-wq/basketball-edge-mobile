@@ -19,7 +19,7 @@ from oddspapi_provider import (
 SPORT_ID_FOOTBALL = 10
 MAX_FIXTURE_WINDOW_DAYS = 7
 MAX_BOOKMAKERS_PER_SCAN = 5
-MAX_ODDS_FIXTURES_PER_SCAN = 10
+MAX_ODDS_FIXTURES_PER_SCAN = 1
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 
@@ -29,6 +29,56 @@ MAX_QUOTE_AGE_SECONDS = 15 * 60
 
 def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+FOOTBALL_TEAM_KEY_ALIASES = {
+    "urawareds": "urawareddiamonds",
+    "urawareddiamondsfc": "urawareddiamonds",
+    "urawa": "urawareddiamonds",
+    "gambaosakafc": "gambaosaka",
+    "fcbarcelona": "barcelona",
+    "manchesterunited": "manutd",
+    "manchesterutd": "manutd",
+    "manutd": "manutd",
+    "manchestercity": "mancity",
+    "mancity": "mancity",
+}
+
+
+def _team_key(value: Any) -> str:
+    key = _key(value)
+    return FOOTBALL_TEAM_KEY_ALIASES.get(key, key)
+
+
+def _fixture_matches_target(
+    fixture: dict,
+    target_home: str | None,
+    target_away: str | None,
+) -> bool:
+    """Keep only the exact upcoming matchup selected by the user, in either orientation."""
+    if not target_home or not target_away:
+        return True
+    fixture_home = str(
+        fixture.get("participant1Name")
+        or fixture.get("home_team")
+        or fixture.get("homeTeamName")
+        or ""
+    ).strip()
+    fixture_away = str(
+        fixture.get("participant2Name")
+        or fixture.get("away_team")
+        or fixture.get("awayTeamName")
+        or ""
+    ).strip()
+    home_key, away_key = _team_key(fixture_home), _team_key(fixture_away)
+    wanted_home, wanted_away = _team_key(target_home), _team_key(target_away)
+    return bool(
+        home_key and away_key and wanted_home and wanted_away
+        and (
+            (home_key == wanted_home and away_key == wanted_away)
+            or (home_key == wanted_away and away_key == wanted_home)
+        )
+    )
 
 
 def _subscribed_bookmakers(available_bookmakers: list[str]) -> list[str]:
@@ -454,7 +504,13 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
     }
 
 
-def games(window_start: datetime, window_end: datetime, preferred_competitions: list[str]) -> dict:
+def games(
+    window_start: datetime,
+    window_end: datetime,
+    preferred_competitions: list[str],
+    target_home: str | None = None,
+    target_away: str | None = None,
+) -> dict:
     if window_end <= window_start:
         raise OddsPapiError("La ventana de fútbol debe tener un final posterior al inicio.", 422)
     if window_end - window_start > timedelta(days=MAX_FIXTURE_WINDOW_DAYS):
@@ -515,6 +571,8 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             label = _fixture_competition(fixture)
             if not _competition_match(label, known):
                 continue
+            if not _fixture_matches_target(fixture, target_home, target_away):
+                continue
             fixtures_by_id[fixture_id] = fixture
         cursor = chunk_end
 
@@ -533,9 +591,8 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "provider_warning": "No hay partidos de las competiciones con historial local dentro de esa ventana y con cuotas en OddsPapi.",
         }
 
-    # Query odds per fixture. The /odds endpoint returns multiple selected
-    # bookmakers for one match; tournament-wide responses can exceed Render's
-    # memory/response limits and can include many irrelevant fixtures.
+    # Request live odds only for the exact matchup entered by the user.
+    # One /odds call returns all selected independent bookmakers for that fixture.
     selected_fixtures = matching[:MAX_ODDS_FIXTURES_PER_SCAN]
     skipped_fixture_count = max(0, len(matching) - len(selected_fixtures))
     refreshed = account_status(force_refresh=True)
