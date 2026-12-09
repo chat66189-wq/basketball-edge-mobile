@@ -2335,7 +2335,7 @@ def parse_aiscore_match_stats_page(
         return None
     row["source_urls"] = [source_url]
     row["source_checks"] = [host]
-    row["verification_level"] = "AiScore match report · teams/date/score checked"
+    row["verification_level"] = "public match report · teams/date/score checked"
     return row
 
 
