@@ -2048,8 +2048,8 @@ def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] |
     a = flexible_team_pattern(away)
     score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", raw))
     for score in score_matches:
-        left = raw[max(0, score.start() - 180):score.start()]
-        right = raw[score.end():min(len(raw), score.end() + 180)]
+        left = raw[max(0, score.start() - 120):score.start()]
+        right = raw[score.end():min(len(raw), score.end() + 120)]
         home_left = list(re.finditer(h, left, re.IGNORECASE))
         away_left = list(re.finditer(a, left, re.IGNORECASE))
         home_right = list(re.finditer(h, right, re.IGNORECASE))
@@ -2962,8 +2962,8 @@ def parse_public_h2h_result_page(
     output = []
     host = (urlparse(source_url).hostname or "").lower().removeprefix("www.")
     for score in scores:
-        left = plain[max(0, score.start() - 220):score.start()]
-        right = plain[score.end():min(len(plain), score.end() + 220)]
+        left = plain[max(0, score.start() - 120):score.start()]
+        right = plain[score.end():min(len(plain), score.end() + 120)]
         home_left = list(re.finditer(home_pattern, left, re.IGNORECASE))
         away_left = list(re.finditer(away_pattern, left, re.IGNORECASE))
         home_right = list(re.finditer(home_pattern, right, re.IGNORECASE))
@@ -2974,15 +2974,21 @@ def parse_public_h2h_result_page(
         elif away_left and home_right:
             pair = (int(score.group(2)), int(score.group(1)))
         elif home_left and away_left:
+            home_pos, away_pos = home_left[-1].start(), away_left[-1].start()
+            if abs(home_pos - away_pos) > 120:
+                continue
             pair = (
                 (int(score.group(1)), int(score.group(2)))
-                if home_left[-1].start() < away_left[-1].start()
+                if home_pos < away_pos
                 else (int(score.group(2)), int(score.group(1)))
             )
         elif home_right and away_right:
+            home_pos, away_pos = home_right[0].start(), away_right[0].start()
+            if abs(home_pos - away_pos) > 120:
+                continue
             pair = (
                 (int(score.group(1)), int(score.group(2)))
-                if home_right[0].start() < away_right[0].start()
+                if home_pos < away_pos
                 else (int(score.group(2)), int(score.group(1)))
             )
         if not pair:
