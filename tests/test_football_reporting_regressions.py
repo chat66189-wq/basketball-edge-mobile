@@ -227,6 +227,25 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
         self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 3))
         self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
 
+    def test_spanish_shots_on_target_and_corners_are_not_misread_as_total_shots(self):
+        fixture = {
+            "date": "2025-09-13", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 1, "away_goals": 0,
+        }
+        page = """
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>13 September 2025</p><p>Final 1 - 0</p>
+        <p>4 Tiros a gol 4</p><p>7 Tiros de esquina 6</p>
+        """
+        row = parse_aiscore_match_stats_page(
+            fixture, page, "https://www.tribuna.com/es/match/gamba-vs-urawa/"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["sot_home"], row["sot_away"]), (4, 4))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (7, 6))
+        self.assertIsNone(row["shots_home"])
+        self.assertIsNone(row["shots_away"])
+
     def test_aiscore_stats_are_not_accepted_without_exact_date_and_score(self):
         fixture = {
             "date": "2026-08-07", "home": "Gamba Osaka", "away": "Urawa Reds",
