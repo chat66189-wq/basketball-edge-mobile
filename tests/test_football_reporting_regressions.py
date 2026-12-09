@@ -326,9 +326,37 @@ class FootballH2HCollectionTests(unittest.IsolatedAsyncioTestCase):
             rows, errors = await load_aiscore_h2h(
                 "Gamba Osaka", "Urawa Reds", "2023-12-09", "2026-12-09"
             )
-        self.assertGreaterEqual(fetch.await_count, 2)
+        self.assertEqual(fetch.await_count, 1)
         self.assertEqual(len(rows), 5, msg=repr(errors))
         self.assertEqual(rows[0]["date"], "2026-08-07")
+
+    async def test_aiscore_loader_uses_reverse_orientation_only_for_partial_results(self):
+        first_page = """
+        <html><body><h2>Past H2H Results</h2>
+        JPN J1 2026/08/07 Gamba Osaka 4 - 3 Urawa Red Diamonds 2 - 1 W O
+        JPN J1 2025/09/13 Gamba Osaka 1 - 0 Urawa Red Diamonds 0 - 0 W U
+        JPN J1 2025/05/06 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U
+        </body></html>
+        """
+        reverse_page = """
+        <html><body><h2>Past H2H Results</h2>
+        JPN J1 2026/08/07 Gamba Osaka 4 - 3 Urawa Red Diamonds 2 - 1 W O
+        JPN J1 2025/09/13 Gamba Osaka 1 - 0 Urawa Red Diamonds 0 - 0 W U
+        JPN J1 2025/05/06 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U
+        JPN J1 2024/09/14 Gamba Osaka 0 - 1 Urawa Red Diamonds 0 - 0 L U
+        JPN J1 2024/04/20 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U
+        </body></html>
+        """
+        with patch(
+            "football_edge_api.get_text",
+            new=AsyncMock(side_effect=[first_page, reverse_page]),
+        ) as fetch:
+            rows, errors = await load_aiscore_h2h(
+                "Gamba Osaka", "Urawa Reds", "2023-12-09", "2026-12-09"
+            )
+        self.assertEqual(fetch.await_count, 2)
+        self.assertEqual(len(rows), 5, msg=repr(errors))
+
 
     async def test_totalcorner_collects_complementary_slug_pages(self):
         def page(day, home, score, away):
