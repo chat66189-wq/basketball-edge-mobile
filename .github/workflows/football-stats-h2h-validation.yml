@@ -313,6 +313,22 @@ jobs:
                   if available < 0 or available > len(gamba_h2h):
                       raise SystemExit(f"Gamba/Urawa H2H coverage value is invalid for {category}: {item}")
 
+              print("Gamba/Urawa H2H statistics coverage:", json.dumps(h2h_coverage, ensure_ascii=False))
+              print("Gamba/Urawa per-match statistics:", json.dumps([
+                  {
+                      "date": row.get("date"),
+                      "home": row.get("home"),
+                      "away": row.get("away"),
+                      "score": [row.get("home_goals"), row.get("away_goals")],
+                      "shots": [row.get("shots_home"), row.get("shots_away")],
+                      "shots_on_target": [row.get("sot_home"), row.get("sot_away")],
+                      "corners": [row.get("corners_home"), row.get("corners_away")],
+                      "yellow_cards": [row.get("yellow_home"), row.get("yellow_away")],
+                      "red_cards": [row.get("red_home"), row.get("red_away")],
+                      "stat_conflicts": row.get("stat_conflicts") or [],
+                  }
+                  for row in gamba_h2h
+              ], ensure_ascii=False))
               print(
                   "Gamba/Urawa H2H regression: PASS; direct fixtures:",
                   len(gamba_h2h),
