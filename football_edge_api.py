@@ -2906,6 +2906,164 @@ async def load_futbol24_h2h(
 
 
 
+AISCORE_TEAM_SLUGS = {
+    "gamba osaka": ("gamba-osaka",),
+    "gamba": ("gamba-osaka",),
+    "urawa reds": ("urawa-red-diamonds",),
+    "urawa red diamonds": ("urawa-red-diamonds",),
+    "urawa": ("urawa-red-diamonds",),
+}
+
+
+def aiscore_team_slug_options(team: str) -> tuple[str, ...]:
+    """Resolve common Japanese club display names to AiScore's stable slugs."""
+    known = AISCORE_TEAM_SLUGS.get(norm(team))
+    if known:
+        return known
+    tokens = [token for token in norm(team).split() if token not in {"fc", "club"}]
+    slug = "-".join(tokens)
+    return (slug,) if slug else ()
+
+
+def parse_aiscore_h2h_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Parse AiScore's Past H2H Results section with actual historical home/away order."""
+    plain = public_match_page_text(page or "")
+    start = re.search(r"past\s+h2h\s+results", plain, re.IGNORECASE)
+    if not start:
+        return []
+    section = plain[start.end():]
+    stop_patterns = (
+        r"\b(?:gamba\s+osaka|urawa\s+(?:red\s+diamonds|reds))\s+(?:fixture|fixtures|schedule|results)\b",
+        r"\bhead\s+to\s+head\s+statistics\b",
+        r"\bteam\s+statistics\b",
+    )
+    stop_positions = [
+        match.start()
+        for pattern in stop_patterns
+        if (match := re.search(pattern, section, re.IGNORECASE))
+    ]
+    if stop_positions:
+        section = section[:min(stop_positions)]
+
+    date_matches = list(re.finditer(r"(?<!\d)(20\d{2}/\d{2}/\d{2})(?!\d)", section))
+    home_pattern = re.compile(flexible_team_pattern(home_team), re.IGNORECASE)
+    away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
+    output: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for index, date_match in enumerate(date_matches):
+        match_date = parse_date(date_match.group(1))
+        if not match_date or not cutoff <= match_date <= end_date:
+            continue
+        record_end = date_matches[index + 1].start() if index + 1 < len(date_matches) else len(section)
+        record = section[date_match.end():record_end]
+        home_found = home_pattern.search(record)
+        away_found = away_pattern.search(record)
+        if not home_found or not away_found:
+            continue
+
+        # AiScore's result rows are ordered: historical home, final score,
+        # historical away. The score must sit between the two club names.
+        if home_found.start() < away_found.start():
+            score_text = record[home_found.end():away_found.start()]
+            actual_home, actual_away = home_team, away_team
+            away_end = away_found.end()
+        else:
+            score_text = record[away_found.end():home_found.start()]
+            actual_home, actual_away = away_team, home_team
+            away_end = home_found.end()
+        score = parse_numeric_pair(score_text)
+        if score is None:
+            continue
+
+        halftime = parse_numeric_pair(record[away_end:])
+        result = make_match(
+            date_value=match_date,
+            home=actual_home,
+            away=actual_away,
+            gh=score[0],
+            ga=score[1],
+            hth=halftime[0] if halftime else None,
+            hta=halftime[1] if halftime else None,
+            competition="AiScore · H2H",
+            source="AiScore · historial H2H público",
+        )
+        if not result:
+            continue
+        key = match_key(result)
+        if key in seen:
+            continue
+        seen.add(key)
+        result["source_urls"] = [source_url]
+        result["source_checks"] = ["AiScore H2H · equipos, fecha y marcador"]
+        result["verification_level"] = "public H2H comparison page"
+        output.append(result)
+
+    return sorted(output, key=lambda row: row.get("date") or "", reverse=True)
+
+
+async def load_aiscore_h2h(
+    home_team: str,
+    away_team: str,
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Load the two AiScore H2H page orientations and preserve every dated result."""
+    home_slugs = aiscore_team_slug_options(home_team)
+    away_slugs = aiscore_team_slug_options(away_team)
+    urls = []
+    for home_slug in home_slugs:
+        for away_slug in away_slugs:
+            urls.append(
+                f"https://www.aiscore.com/head-to-head/soccer-{home_slug}-vs-{away_slug}"
+            )
+    for away_slug in away_slugs:
+        for home_slug in home_slugs:
+            urls.append(
+                f"https://www.aiscore.com/head-to-head/soccer-{away_slug}-vs-{home_slug}"
+            )
+    urls = list(dict.fromkeys(urls))[:8]
+    errors: list[str] = []
+    collected: list[dict[str, Any]] = []
+
+    async def fetch_page(url: str):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"AiScore H2H {url}: {type(exc).__name__}")
+            return
+        rows = parse_aiscore_h2h_page(
+            home_team, away_team, page, url, cutoff, end_date
+        )
+        if rows:
+            collected.extend(rows)
+        else:
+            errors.append(f"AiScore H2H {url}: página recibida sin resultados verificables en el período.")
+
+    for url in urls:
+        await fetch_page(url)
+
+    if len(collected) < 3:
+        discovered, search_errors = await discover_public_h2h_urls(
+            home_team, away_team, "aiscore.com", "head-to-head"
+        )
+        errors.extend(search_errors)
+        for url in discovered:
+            if url not in urls:
+                await fetch_page(url)
+
+    return merge_matches([collected]) if collected else [], errors
+
+
+
+
 def extract_h2h_dates(
     text: str,
     cutoff: str,
