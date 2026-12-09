@@ -9,8 +9,10 @@ from oddspapi_provider import _read_market_array_for_sport
 from football_odds_provider import (
     SPORT_ID_FOOTBALL,
     _catalogue,
+    OddsPapiError,
     _competition_match,
     _family,
+    _fixture_matches_target,
     _outcome_key,
     _period_is_fulltime,
     _subscribed_bookmakers,
@@ -159,11 +161,42 @@ class FootballOddsCatalogueTests(unittest.TestCase):
         self.assertEqual(result["14"]["metric"], "red_cards")
         self.assertEqual(result["10"]["family"], "stat_total")
 
+    def test_target_fixture_filter_accepts_reverse_orientation_and_team_aliases(self):
+        fixture = {
+            "participant1Name": "Urawa Red Diamonds",
+            "participant2Name": "Gamba Osaka",
+        }
+        self.assertTrue(_fixture_matches_target(fixture, "Gamba Osaka", "Urawa Reds"))
+        self.assertTrue(_fixture_matches_target(fixture, "Urawa Reds", "Gamba Osaka"))
+        self.assertFalse(_fixture_matches_target(fixture, "Gamba Osaka", "Kawasaki Frontale"))
+
+
     def test_safe_competition_aliases(self):
         self.assertTrue(_competition_match("English Premier League", {"premierleague"}))
         self.assertTrue(_competition_match("Spain La Liga", {"laliga"}))
         self.assertFalse(_competition_match("Premier League 2", {"premierleague"}))
 
+
+
+class OddsQuotaPreflightTests(unittest.TestCase):
+    def test_does_not_query_fixtures_when_only_reserved_monthly_quota_remains(self):
+        now = datetime.now(timezone.utc)
+        with (
+            patch("football_odds_provider.account_status", return_value={
+                "football_included": True,
+                "bookmakers_available_in_plan": ["pinnacle", "bet365.bet.ar"],
+                "requests_remaining": 2,
+            }),
+            patch("football_odds_provider._subscribed_bookmakers", return_value=["pinnacle", "bet365.bet.ar"]),
+            patch("football_odds_provider._cache_is_fresh", return_value=False),
+            patch("football_odds_provider._get") as request,
+        ):
+            with self.assertRaises(OddsPapiError):
+                fetch_football_games(
+                    now, now + timedelta(days=7), ["Premier League"],
+                    target_home="Liverpool", target_away="Manchester United",
+                )
+        request.assert_not_called()
 
 
 class PerFixtureOddsFetchTests(unittest.TestCase):
@@ -217,9 +250,19 @@ class PerFixtureOddsFetchTests(unittest.TestCase):
             }
         }
 
+        unrelated_fixture = {
+            "fixtureId": "id-unrelated-456",
+            "sportId": SPORT_ID_FOOTBALL,
+            "tournamentId": "17",
+            "tournamentName": "Premier League",
+            "startTime": (now + timedelta(hours=2)).isoformat(),
+            "participant1Name": "Chelsea",
+            "participant2Name": "Arsenal",
+        }
+
         def fake_get(path, params=None, **kwargs):
             if path == "fixtures":
-                return [fixture]
+                return [unrelated_fixture, fixture]
             if path == "odds":
                 self.assertEqual(params["fixtureId"], "id-fixture-123")
                 self.assertEqual(params["bookmakers"], ",".join(selected))
@@ -234,7 +277,7 @@ class PerFixtureOddsFetchTests(unittest.TestCase):
             patch("football_odds_provider._get", side_effect=fake_get) as mocked_get,
             patch("football_odds_provider.time.sleep"),
         ):
-            result = fetch_football_games(now, now + timedelta(hours=24), ["Premier League"])
+            result = fetch_football_games(now, now + timedelta(days=7), ["Premier League"], target_home="Liverpool", target_away="Manchester United")
 
         self.assertEqual([call.args[0] for call in mocked_get.call_args_list], ["fixtures", "odds"])
         self.assertEqual(result["fixture_odds_requests_made"], 1)

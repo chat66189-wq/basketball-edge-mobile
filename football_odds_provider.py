@@ -19,7 +19,7 @@ from oddspapi_provider import (
 SPORT_ID_FOOTBALL = 10
 MAX_FIXTURE_WINDOW_DAYS = 7
 MAX_BOOKMAKERS_PER_SCAN = 5
-MAX_ODDS_FIXTURES_PER_SCAN = 10
+MAX_ODDS_FIXTURES_PER_SCAN = 1
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 
@@ -29,6 +29,56 @@ MAX_QUOTE_AGE_SECONDS = 15 * 60
 
 def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+FOOTBALL_TEAM_KEY_ALIASES = {
+    "urawareds": "urawareddiamonds",
+    "urawareddiamondsfc": "urawareddiamonds",
+    "urawa": "urawareddiamonds",
+    "gambaosakafc": "gambaosaka",
+    "fcbarcelona": "barcelona",
+    "manchesterunited": "manutd",
+    "manchesterutd": "manutd",
+    "manutd": "manutd",
+    "manchestercity": "mancity",
+    "mancity": "mancity",
+}
+
+
+def _team_key(value: Any) -> str:
+    key = _key(value)
+    return FOOTBALL_TEAM_KEY_ALIASES.get(key, key)
+
+
+def _fixture_matches_target(
+    fixture: dict,
+    target_home: str | None,
+    target_away: str | None,
+) -> bool:
+    """Keep only the exact upcoming matchup selected by the user, in either orientation."""
+    if not target_home or not target_away:
+        return True
+    fixture_home = str(
+        fixture.get("participant1Name")
+        or fixture.get("home_team")
+        or fixture.get("homeTeamName")
+        or ""
+    ).strip()
+    fixture_away = str(
+        fixture.get("participant2Name")
+        or fixture.get("away_team")
+        or fixture.get("awayTeamName")
+        or ""
+    ).strip()
+    home_key, away_key = _team_key(fixture_home), _team_key(fixture_away)
+    wanted_home, wanted_away = _team_key(target_home), _team_key(target_away)
+    return bool(
+        home_key and away_key and wanted_home and wanted_away
+        and (
+            (home_key == wanted_home and away_key == wanted_away)
+            or (home_key == wanted_away and away_key == wanted_home)
+        )
+    )
 
 
 def _subscribed_bookmakers(available_bookmakers: list[str]) -> list[str]:
@@ -454,7 +504,13 @@ def _normalise_fixture(fixture: dict, boards: dict, catalogue: dict[str, dict], 
     }
 
 
-def games(window_start: datetime, window_end: datetime, preferred_competitions: list[str]) -> dict:
+def games(
+    window_start: datetime,
+    window_end: datetime,
+    preferred_competitions: list[str],
+    target_home: str | None = None,
+    target_away: str | None = None,
+) -> dict:
     if window_end <= window_start:
         raise OddsPapiError("La ventana de fútbol debe tener un final posterior al inicio.", 422)
     if window_end - window_start > timedelta(days=MAX_FIXTURE_WINDOW_DAYS):
@@ -485,13 +541,37 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "bookmakers_available_in_plan": available,
         }
 
-    # GET /fixtures with sportId alone accepts short date ranges. Query in <=24h chunks
-    # so a 7-day user window stays within the provider's documented range.
+    # One target event is enough: filter home/away in the fixture response
+    # before requesting odds. Keep monthly quota for the catalogue and that
+    # exact event instead of pricing unrelated games in the same leagues.
+    catalogue_request_cost = 0 if _cache_is_fresh(
+        "markets", {"language": "en"}, market_sport_id=SPORT_ID_FOOTBALL
+    ) else 1
+    remaining_estimated = int(account.get("requests_remaining") or 0)
+    reserved_for_odds = catalogue_request_cost + 1
+    if remaining_estimated <= reserved_for_odds:
+        raise OddsPapiError(
+            f"Cuota mensual de OddsPapi insuficiente para comprobar el partido seleccionado: "
+            f"quedan {remaining_estimated} llamadas y se deben reservar {reserved_for_odds} "
+            "para el catálogo y las cuotas del encuentro. No se consultaron fixtures.",
+            429,
+        )
+
+    # GET /fixtures supports at most 24 hours per request. Search chronologically
+    # and stop on the first day that contains the exact selected fixture.
     fixtures_by_id: dict[str, dict] = {}
     cursor = window_start.astimezone(timezone.utc)
+    window_end_utc = window_end.astimezone(timezone.utc)
     fixture_calls = 0
-    while cursor < window_end.astimezone(timezone.utc):
-        chunk_end = min(cursor + timedelta(hours=24), window_end.astimezone(timezone.utc))
+    while cursor < window_end_utc:
+        if remaining_estimated <= reserved_for_odds:
+            raise OddsPapiError(
+                f"Cuota mensual de OddsPapi insuficiente para terminar de localizar el partido: "
+                f"quedan {remaining_estimated} llamadas y se reservan {reserved_for_odds} "
+                "para el catálogo y la cuota del encuentro.",
+                429,
+            )
+        chunk_end = min(cursor + timedelta(hours=24), window_end_utc)
         params = {
             "sportId": SPORT_ID_FOOTBALL,
             "from": cursor.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
@@ -503,20 +583,23 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         }
         result = _get("fixtures", params, ttl=90)
         fixture_calls += 1
+        remaining_estimated -= 1
         for fixture in _fixture_rows(result):
             if fixture.get("sportId") is not None and str(fixture.get("sportId")) != str(SPORT_ID_FOOTBALL):
                 continue
             fixture_id = str(fixture.get("fixtureId") or "").strip()
             if not fixture_id:
                 continue
-            start_raw = str(fixture.get("startTime") or "")
-            if not start_raw:
+            if not fixture.get("startTime"):
                 continue
-            label = _fixture_competition(fixture)
-            if not _competition_match(label, known):
+            if not _competition_match(_fixture_competition(fixture), known):
+                continue
+            if not _fixture_matches_target(fixture, target_home, target_away):
                 continue
             fixtures_by_id[fixture_id] = fixture
         cursor = chunk_end
+        if fixtures_by_id:
+            break
 
     matching = list(fixtures_by_id.values())
     matching.sort(key=lambda x: str(x.get("startTime") or ""))
@@ -533,14 +616,11 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "provider_warning": "No hay partidos de las competiciones con historial local dentro de esa ventana y con cuotas en OddsPapi.",
         }
 
-    # Query odds per fixture. The /odds endpoint returns multiple selected
-    # bookmakers for one match; tournament-wide responses can exceed Render's
-    # memory/response limits and can include many irrelevant fixtures.
+    # Request live odds only for the exact matchup entered by the user.
+    # One /odds call returns all selected independent bookmakers for that fixture.
     selected_fixtures = matching[:MAX_ODDS_FIXTURES_PER_SCAN]
     skipped_fixture_count = max(0, len(matching) - len(selected_fixtures))
-    refreshed = account_status(force_refresh=True)
-    remaining = int(refreshed.get("requests_remaining") or 0)
-    catalogue_request_cost = 0 if _cache_is_fresh("markets", {"language": "en"}, market_sport_id=SPORT_ID_FOOTBALL) else 1
+    remaining = remaining_estimated
     required_calls = catalogue_request_cost + len(selected_fixtures)
     if remaining < required_calls:
         raise OddsPapiError(

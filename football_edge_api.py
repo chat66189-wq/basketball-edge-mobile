@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.14.0"
+APP_VERSION = "1.14.1"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -195,6 +195,8 @@ ALIASES = [
     {"real sociedad", "sociedad"},
     {"athletic club", "athletic bilbao"},
     {"barcelona", "fc barcelona", "barca", "barça", "fc barca", "barcelona fc"},
+    {"gamba osaka", "gamba osaka fc", "gamba"},
+    {"urawa reds", "urawa red diamonds", "urawa red diamonds fc", "urawa"},
     {"river plate", "river"},
     {"boca juniors", "boca"},
     {"sevilla", "sevilla fc", "sevilla futbol club", "sevilla futbol club s a d"},
@@ -472,6 +474,9 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                 for value in incoming.get(list_field) or []:
                     if value not in values:
                         values.append(value)
+
+            if not current.get("match_report_url") and incoming.get("match_report_url"):
+                current["match_report_url"] = incoming["match_report_url"]
 
             if current.get("verification_level") in (None, "", "single-public-source") and incoming.get("verification_level"):
                 current["verification_level"] = incoming["verification_level"]
@@ -2240,6 +2245,199 @@ def team_mentioned_in_text(team: str, text_value: str) -> bool:
     return bool(pattern and re.search(pattern, text_value or "", re.IGNORECASE))
 
 
+def extract_aiscore_pair_around_label(
+    text_value: str,
+    labels: tuple[str, ...],
+) -> tuple[int, int] | None:
+    """Read AiScore's 'home value · label · away value' layout."""
+    raw = re.sub(r"\s+", " ", str(text_value or ""))
+    matches = []
+    for priority, label in enumerate(labels):
+        pattern = re.compile(
+            rf"(?<!\d)(\d{{1,3}})\s*(?:\|\s*)?(?:{label})(?:\s*\|\s*|\s+)(\d{{1,3}})(?!\d)",
+            re.IGNORECASE,
+        )
+        found = pattern.search(raw)
+        if found:
+            matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
+    if not matches:
+        return extract_labelled_stat_pair(raw, labels)
+    _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
+    return first_value, second_value
+
+
+def extract_aiscore_final_score(
+    page_text: str,
+    fixture: dict[str, Any],
+    source_url: str,
+) -> tuple[int, int] | None:
+    """Require an explicit full-time score and determine the displayed home/away order."""
+    raw = re.sub(r"\s+", " ", str(page_text or ""))
+    labelled = re.search(
+        r"\b(?:FT|full\s*time|fulltime|final(?:\s*score)?)\b\s*[:\-]?\s*(\d{1,2})\s*[-–:]\s*(\d{1,2})",
+        raw,
+        re.IGNORECASE,
+    )
+    if not labelled:
+        return None
+
+    home = str(fixture.get("home") or "")
+    away = str(fixture.get("away") or "")
+    path = unquote(urlparse(source_url).path).casefold()
+    home_positions = [path.find(slug.casefold()) for slug in aiscore_team_slug_options(home) if slug and slug.casefold() in path]
+    away_positions = [path.find(slug.casefold()) for slug in aiscore_team_slug_options(away) if slug and slug.casefold() in path]
+
+    home_first = None
+    if home_positions and away_positions:
+        home_first = min(home_positions) < min(away_positions)
+    else:
+        title = raw[:1200]
+        home_match = re.search(flexible_team_pattern(home), title, re.IGNORECASE)
+        away_match = re.search(flexible_team_pattern(away), title, re.IGNORECASE)
+        if home_match and away_match:
+            home_first = home_match.start() < away_match.start()
+
+    if home_first is None:
+        return None
+    first, second = int(labelled.group(1)), int(labelled.group(2))
+    return (first, second) if home_first else (second, first)
+
+
+def parse_aiscore_match_stats_page(
+    fixture: dict[str, Any],
+    page: str,
+    source_url: str,
+) -> dict[str, Any] | None:
+    """Parse AiScore match facts only after exact team, date and score verification."""
+    plain = public_match_page_text(page or "")
+    if not plain:
+        return None
+    if not team_mentioned_in_text(fixture.get("home", ""), plain):
+        return None
+    if not team_mentioned_in_text(fixture.get("away", ""), plain):
+        return None
+    if not date_mentioned(plain, fixture.get("date", "")):
+        return None
+
+    score = extract_aiscore_final_score(plain, fixture, source_url)
+    expected = (fixture.get("home_goals"), fixture.get("away_goals"))
+    if score != expected:
+        return None
+
+    pairs = {
+        "shots": extract_public_stat_pair(page, (
+            r"total\s+shots?", r"shots?\s+total",
+            r"total\s+remates?", r"remates?\s+totales?",
+            r"tiros\s+totales?", r"disparos\s+totales?",
+            r"tiros(?!\s+(?:a\s+(?:puerta|gol|porter[ií]a)|de\s+esquina|desviados?|bloqueados?|fuera))",
+            r"remates?(?!\s+(?:a\s+(?:puerta|porter[ií]a)|desviados?|bloqueados?|fuera))",
+        )),
+        "sot": extract_public_stat_pair(page, (
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal",
+            r"remates?\s+a\s+puerta", r"tiros?\s+a\s+(?:puerta|gol|porter[ií]a)",
+        )),
+        "corners": extract_public_stat_pair(page, (
+            r"corner\s+kicks?", r"corners?", r"saques?\s+de\s+esquina",
+            r"c[oó]rners?", r"tiros?\s+de\s+esquina",
+        )),
+        "yellow": extract_public_stat_pair(page, (
+            r"yellow\s+cards?", r"tarjetas?\s+amarillas?", r"amarillas?",
+        )),
+        "red": extract_public_stat_pair(page, (
+            r"red\s+cards?", r"tarjetas?\s+rojas?", r"rojas?",
+        )),
+
+    }
+    if not any(value is not None for value in pairs.values()):
+        return None
+
+    host = (urlparse(source_url).hostname or "aiscore.com").lower().removeprefix("www.")
+    row = make_match(
+        date_value=fixture["date"],
+        home=fixture["home"],
+        away=fixture["away"],
+        gh=fixture["home_goals"],
+        ga=fixture["away_goals"],
+        competition=fixture.get("competition") or "Enfrentamiento directo",
+        source=f"estadísticas públicas de partido ({host})",
+        shots_h=pairs["shots"][0] if pairs["shots"] else None,
+        shots_a=pairs["shots"][1] if pairs["shots"] else None,
+        sot_h=pairs["sot"][0] if pairs["sot"] else None,
+        sot_a=pairs["sot"][1] if pairs["sot"] else None,
+        corners_h=pairs["corners"][0] if pairs["corners"] else None,
+        corners_a=pairs["corners"][1] if pairs["corners"] else None,
+        yellow_h=pairs["yellow"][0] if pairs["yellow"] else None,
+        yellow_a=pairs["yellow"][1] if pairs["yellow"] else None,
+        red_h=pairs["red"][0] if pairs["red"] else None,
+        red_a=pairs["red"][1] if pairs["red"] else None,
+    )
+    if not row:
+        return None
+    row["source_urls"] = [source_url]
+    row["source_checks"] = [host]
+    row["verification_level"] = "public match report · teams/date/score checked"
+    return row
+
+
+class PublicMatchStatBlockCollector(HTMLParser):
+    """Collect text rows separately so adjacent statistics can never be merged."""
+    BLOCK_TAGS = {"p", "tr", "li", "dt", "dd", "div", "article", "section"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack: list[dict[str, Any]] = []
+        self.blocks: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        if tag in self.BLOCK_TAGS:
+            self.stack.append({"tag": tag, "parts": []})
+
+    def handle_startendtag(self, tag, attrs):
+        if tag.lower() in self.BLOCK_TAGS:
+            self.blocks.append("")
+
+    def handle_data(self, data):
+        for block in self.stack:
+            block["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index]["tag"] == tag:
+                closed = self.stack[index:]
+                self.stack = self.stack[:index]
+                for block in closed:
+                    value = re.sub(r"\\s+", " ", " ".join(block["parts"])).strip()
+                    if value:
+                        self.blocks.append(value)
+                return
+
+
+def public_match_stat_blocks(page: str) -> list[str]:
+    parser = PublicMatchStatBlockCollector()
+    try:
+        parser.feed(page or "")
+    except Exception:
+        return []
+    # Smallest rows are preferred over enclosing cards/containers. This also
+    # prevents the last number in one statistic from becoming the first number
+    # of the next statistic.
+    return sorted(set(parser.blocks), key=lambda value: (len(value), value))
+
+
+def extract_public_stat_pair(page: str, labels: tuple[str, ...]) -> tuple[int, int] | None:
+    """Extract one bilateral statistic from a single HTML row only."""
+    for block in public_match_stat_blocks(page):
+        pair = extract_labelled_stat_pair(block, labels)
+        if pair is not None:
+            return pair
+        pair = extract_aiscore_pair_around_label(block, labels)
+        if pair is not None:
+            return pair
+    return None
+
+
 def parse_public_match_stats_page(
     fixture: dict[str, Any],
     page: str,
@@ -2262,24 +2460,24 @@ def parse_public_match_stats_page(
         return None
 
     pairs = {
-        "shots": extract_labelled_stat_pair(plain, (
+        "shots": extract_public_stat_pair(page, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
         )),
-        "sot": extract_labelled_stat_pair(plain, (
+        "sot": extract_public_stat_pair(page, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"shots?\s+on\s+target", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
             r"tembakan\s+tepat\s+sasaran",
         )),
-        "corners": extract_labelled_stat_pair(plain, (
+        "corners": extract_public_stat_pair(page, (
             r"corners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
-        "yellow": extract_labelled_stat_pair(plain, (
+        "yellow": extract_public_stat_pair(page, (
             r"yellow\s+cards?", r"yellow\s+card", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
         )),
-        "red": extract_labelled_stat_pair(plain, (
+        "red": extract_public_stat_pair(page, (
             r"red\s+cards?", r"red\s+card", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
         )),
     }
@@ -2320,6 +2518,9 @@ MATCH_STATS_DOMAINS = {
     "totalcorner.com", "iddaakolik.com", "nb-bet.com",
     "soccerway.com", "worldfootball.net", "flashscore.com", "sofascore.com",
     "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
+    "aiscore.com", "uniquescores.com", "ruzeta.com", "kickingdata.com", "telefootball.net",
+    "vjstats.com", "scoutingstats.ai", "offsidescores.com", "sportscore.com",
+    "worldsoccerdata.com", "live-result.com",
 }
 
 
@@ -2460,24 +2661,45 @@ async def fetch_sporting_life_match_stats(
 async def find_public_match_stats(
     fixture: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Finds a public match report; accepts stats only after score/team/date checks."""
+    """Finds public match stats; accepts only pages matching teams, date and score."""
     try:
         d = date.fromisoformat(fixture["date"])
     except (KeyError, ValueError):
         return [], ["Estadísticas de partido: fecha inválida."]
+
+    source_errors: list[str] = []
+    aiscore_rows: list[dict[str, Any]] = []
+    match_report_url = str(fixture.get("match_report_url") or "").strip()
+    if match_report_url:
+        parsed_url = urlparse(match_report_url)
+        if (parsed_url.hostname or "").lower().endswith("aiscore.com"):
+            try:
+                page = await get_text(match_report_url, ttl_hours=24)
+                row = parse_aiscore_match_stats_page(fixture, page, match_report_url)
+                if row:
+                    aiscore_rows.append(row)
+                else:
+                    source_errors.append(
+                        f"AiScore {match_report_url}: ficha recibida pero no validó equipos, fecha, marcador o estadísticas."
+                    )
+            except Exception as exc:
+                source_errors.append(f"AiScore {match_report_url}: {type(exc).__name__}")
+
+    # First use the date-indexed Sporting Life match centre, which exposes
+    # detailed tables for many competitions with numeric-only report IDs.
+    resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
+    source_errors.extend(resolved_errors)
+    if resolved_rows:
+        aiscore_rows.extend(resolved_rows)
+        combined = merge_matches([aiscore_rows])
+        if not public_match_stats_needed(combined[0]):
+            return combined, source_errors
 
     date_labels = [
         f"{d.day} {d.strftime('%B %Y')}",
         f"{(d + timedelta(days=1)).day} {(d + timedelta(days=1)).strftime('%B %Y')}",
     ]
     names = f'{fixture["home"]} {fixture["away"]}'
-    # First use the date-indexed Sporting Life match centre; this avoids relying
-    # on search engines for matches whose report pages have numeric-only IDs.
-    resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
-    if resolved_rows:
-        return merge_matches([resolved_rows]), resolved_errors
-    # Use a small set of high-recall searches. The previous 27-request fan-out
-    # per fixture could keep the Render Free instance busy for several minutes.
     score_label = f'{fixture["home_goals"]}-{fixture["away_goals"]}'
     query_templates = (
         (
@@ -2490,7 +2712,16 @@ async def find_public_match_stats(
         ),
         (
             f'{names} "{date_labels[0]}" ("match report" OR "match stats" OR "game statistics") '
-            f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer)'
+            f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer OR AiScore)'
+        ),
+        (
+            f'site:offsidescores.com/football/match "{fixture["home"]}" "{fixture["away"]}" '
+            f'"{date_labels[0]}" "{score_label}" "Total Shots"'
+        ),
+        (
+            f'("{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}") '
+            f'(site:sportscore.com/football/match OR site:worldsoccerdata.com/stats/ OR '
+            f'site:kickingdata.com/match OR site:telefootball.net) statistics shots corners cards'
         ),
     )
     search_urls = []
@@ -2511,7 +2742,7 @@ async def find_public_match_stats(
                 return url, None, type(exc).__name__
 
     search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
-    errors = []
+    errors = list(source_errors)
     entries = []
     engines_ok = 0
     for search_url, page, error in search_results:
@@ -2538,13 +2769,10 @@ async def find_public_match_stats(
             continue
         seen.add(url)
 
-        # Sporting Life stores the detailed statistics on a /stats sub-page.
         if host == "sportinglife.com" and not parsed.path.rstrip("/").endswith("/stats"):
             url = parsed._replace(path=parsed.path.rstrip("/") + "/stats").geturl()
         candidates.append({"url": url, "title": entry.get("title", ""), "snippet": entry.get("snippet", "")})
 
-    # Prefer Sporting Life and Tribuna candidates, which expose the complete
-    # statistics table in server-rendered HTML.
     candidates.sort(key=lambda item: (
         0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
         1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
@@ -2556,17 +2784,27 @@ async def find_public_match_stats(
             page = await get_text(item["url"], ttl_hours=24)
         except Exception as exc:
             return None, f'{urlparse(item["url"]).hostname}: {type(exc).__name__}'
+        host = (urlparse(item["url"]).hostname or "").lower().removeprefix("www.")
+        # Try the conservative label-first parser, then the source layout where
+        # the two home/away values flank the statistic label. Both parsers require
+        # exact teams, date and full-time score before accepting any stat.
         row = parse_public_match_stats_page(fixture, page, item["url"])
-        return row, None if row else f'{urlparse(item["url"]).hostname}: página recibida pero no validada'
+        alternate = parse_aiscore_match_stats_page(fixture, page, item["url"])
+        if row and alternate:
+            accepted = merge_matches([[row], [alternate]])
+            row = accepted[0] if accepted else None
+        else:
+            row = row or alternate
+        return row, None if row else f'{host}: página recibida pero no validada'
 
     fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
     rows = [row for row, _ in fetched if row]
     errors.extend(error for _, error in fetched if error)
-    if not rows:
+    all_rows = merge_matches([aiscore_rows, rows]) if (aiscore_rows or rows) else []
+    if not all_rows:
         search_hosts = sorted({
             (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
-            for item in entries
-            if item.get("url", "").startswith("http")
+            for item in entries if item.get("url", "").startswith("http")
         })
         errors.append(
             f'Estadísticas públicas no verificadas para {fixture["home"]} vs {fixture["away"]} '
@@ -2575,7 +2813,7 @@ async def find_public_match_stats(
             f'{", ".join(search_hosts[:12]) or "ninguno"}, candidatos válidos {len(candidates)}. '
             "No se inventaron valores."
         )
-    return merge_matches([rows]) if rows else [], errors
+    return all_rows, errors
 
 
 async def enrich_public_match_stats(
@@ -2675,6 +2913,8 @@ def infer_futbol24_country(team: str, rows: list[dict[str, Any]]) -> str | None:
         "atletico madrid": "Spain", "atletico": "Spain",
         "bayern munich": "Germany", "borussia dortmund": "Germany",
         "inter milan": "Italy", "ac milan": "Italy", "juventus": "Italy",
+        "gamba osaka": "Japan", "urawa reds": "Japan",
+        "urawa red diamonds": "Japan", "urawa red diamonds fc": "Japan",
     }
     aliases = ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)}))
     return next((country_hints[key] for key in aliases if key in country_hints), None)
@@ -2716,6 +2956,9 @@ def futbol24_slug(team: str) -> str:
         "tottenham hotspur": "Tottenham Hotspur",
         "west ham": "West Ham United",
         "west ham united": "West Ham United",
+        "gamba osaka": "Gamba Osaka", "gamba": "Gamba Osaka",
+        "urawa reds": "Urawa Red Diamonds", "urawa red diamonds": "Urawa Red Diamonds",
+        "urawa": "Urawa Red Diamonds",
     }
     display = aliases.get(norm(team), str(team or "").strip())
     value = unicodedata.normalize("NFKD", display)
@@ -2899,6 +3142,234 @@ async def load_futbol24_h2h(
 
 
 
+AISCORE_TEAM_SLUGS = {
+    "gamba osaka": ("gamba-osaka",),
+    "gamba": ("gamba-osaka",),
+    "urawa reds": ("urawa-red-diamonds",),
+    "urawa red diamonds": ("urawa-red-diamonds",),
+    "urawa": ("urawa-red-diamonds",),
+}
+
+
+def aiscore_team_slug_options(team: str) -> tuple[str, ...]:
+    """Resolve common Japanese club display names to AiScore's stable slugs."""
+    known = AISCORE_TEAM_SLUGS.get(norm(team))
+    if known:
+        return known
+    tokens = [token for token in norm(team).split() if token not in {"fc", "club"}]
+    slug = "-".join(tokens)
+    return (slug,) if slug else ()
+
+
+class AiScoreMatchLinkCollector(HTMLParser):
+    """Collect linked score cards for the exact two clubs from AiScore H2H HTML."""
+    def __init__(self, home_slugs: tuple[str, ...], away_slugs: tuple[str, ...]):
+        super().__init__(convert_charrefs=True)
+        self.home_slugs = tuple(value.casefold() for value in home_slugs if value)
+        self.away_slugs = tuple(value.casefold() for value in away_slugs if value)
+        self.current = None
+        self.matches: list[tuple[tuple[int, int], str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "a" or self.current is not None:
+            return
+        href = dict(attrs).get("href") or ""
+        lowered = unquote(href).casefold()
+        is_match_link = "/match-" in lowered or "/match/" in lowered
+        has_home = any(slug in lowered for slug in self.home_slugs)
+        has_away = any(slug in lowered for slug in self.away_slugs)
+        if is_match_link and has_home and has_away:
+            self.current = {"href": href, "parts": []}
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() != "a" or self.current is None:
+            return
+        label = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
+        score = parse_numeric_pair(label)
+        if score is not None:
+            self.matches.append((score, self.current["href"]))
+        self.current = None
+
+
+def extract_aiscore_match_report_links(
+    page: str,
+    source_url: str,
+    home_team: str,
+    away_team: str,
+) -> dict[tuple[int, int], list[str]]:
+    parser = AiScoreMatchLinkCollector(
+        aiscore_team_slug_options(home_team),
+        aiscore_team_slug_options(away_team),
+    )
+    try:
+        parser.feed(page or "")
+    except Exception:
+        return {}
+    result: dict[tuple[int, int], list[str]] = defaultdict(list)
+    for score, href in parser.matches:
+        result[score].append(urljoin(source_url, href))
+    return result
+
+
+def parse_aiscore_h2h_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Parse AiScore's Past H2H Results section with actual historical home/away order."""
+    plain = public_match_page_text(page or "")
+    start = re.search(r"past\s+h2h\s+results", plain, re.IGNORECASE)
+    if not start:
+        return []
+    section = plain[start.end():]
+    stop_patterns = (
+        rf"(?:{flexible_team_pattern(home_team)}|{flexible_team_pattern(away_team)})\s+(?:fixture|fixtures|schedule|results)\b",
+        r"\bhead\s+to\s+head\s+statistics\b",
+        r"\bteam\s+statistics\b",
+    )
+    stop_positions = [
+        match.start()
+        for pattern in stop_patterns
+        if (match := re.search(pattern, section, re.IGNORECASE))
+    ]
+    if stop_positions:
+        section = section[:min(stop_positions)]
+
+    date_matches = list(re.finditer(r"(?<!\d)(20\d{2}/\d{2}/\d{2})(?!\d)", section))
+    home_pattern = re.compile(flexible_team_pattern(home_team), re.IGNORECASE)
+    away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
+    output: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for index, date_match in enumerate(date_matches):
+        match_date = parse_date(date_match.group(1))
+        if not match_date or not cutoff <= match_date <= end_date:
+            continue
+        record_end = date_matches[index + 1].start() if index + 1 < len(date_matches) else len(section)
+        record = section[date_match.end():record_end]
+        home_found = home_pattern.search(record)
+        away_found = away_pattern.search(record)
+        if not home_found or not away_found:
+            continue
+
+        # AiScore's result rows are ordered: historical home, final score,
+        # historical away. The score must sit between the two club names.
+        if home_found.start() < away_found.start():
+            score_text = record[home_found.end():away_found.start()]
+            actual_home, actual_away = home_team, away_team
+            away_end = away_found.end()
+        else:
+            score_text = record[away_found.end():home_found.start()]
+            actual_home, actual_away = away_team, home_team
+            away_end = home_found.end()
+        score = parse_numeric_pair(score_text)
+        if score is None:
+            continue
+
+        halftime = parse_numeric_pair(record[away_end:])
+        result = make_match(
+            date_value=match_date,
+            home=actual_home,
+            away=actual_away,
+            gh=score[0],
+            ga=score[1],
+            hth=halftime[0] if halftime else None,
+            hta=halftime[1] if halftime else None,
+            competition="AiScore · H2H",
+            source="AiScore · historial H2H público",
+        )
+        if not result:
+            continue
+        key = match_key(result)
+        if key in seen:
+            continue
+        seen.add(key)
+        result["source_urls"] = [source_url]
+        result["source_checks"] = ["AiScore H2H · equipos, fecha y marcador"]
+        result["verification_level"] = "public H2H comparison page"
+        output.append(result)
+
+    match_links = extract_aiscore_match_report_links(
+        page, source_url, home_team, away_team
+    )
+    used_links: Counter = Counter()
+    for row in sorted(output, key=lambda item: item.get("date") or "", reverse=True):
+        score_key = (row.get("home_goals"), row.get("away_goals"))
+        candidates = match_links.get(score_key) or []
+        position = used_links[score_key]
+        if position < len(candidates):
+            row["match_report_url"] = candidates[position]
+            used_links[score_key] += 1
+    return sorted(output, key=lambda row: row.get("date") or "", reverse=True)
+
+
+async def load_aiscore_h2h(
+    home_team: str,
+    away_team: str,
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Load the two AiScore H2H page orientations and preserve every dated result."""
+    home_slugs = aiscore_team_slug_options(home_team)
+    away_slugs = aiscore_team_slug_options(away_team)
+    urls = []
+    for home_slug in home_slugs:
+        for away_slug in away_slugs:
+            urls.append(
+                f"https://www.aiscore.com/head-to-head/soccer-{home_slug}-vs-{away_slug}"
+            )
+    for away_slug in away_slugs:
+        for home_slug in home_slugs:
+            urls.append(
+                f"https://www.aiscore.com/head-to-head/soccer-{away_slug}-vs-{home_slug}"
+            )
+    urls = list(dict.fromkeys(urls))[:8]
+    errors: list[str] = []
+    collected: list[dict[str, Any]] = []
+
+    async def fetch_page(url: str):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            errors.append(f"AiScore H2H {url}: {type(exc).__name__}")
+            return
+        rows = parse_aiscore_h2h_page(
+            home_team, away_team, page, url, cutoff, end_date
+        )
+        if rows:
+            collected.extend(rows)
+        else:
+            errors.append(f"AiScore H2H {url}: página recibida sin resultados verificables en el período.")
+
+    for url in urls:
+        await fetch_page(url)
+        # The first orientation normally contains the full comparison table.
+        # If it already returns five or more verified rows, avoid a redundant
+        # mirror request for the same H2H page.
+        if len(merge_matches([collected])) >= 5:
+            break
+
+    if len(collected) < 3:
+        discovered, search_errors = await discover_public_h2h_urls(
+            home_team, away_team, "aiscore.com", "head-to-head"
+        )
+        errors.extend(search_errors)
+        for url in discovered:
+            if url not in urls:
+                await fetch_page(url)
+
+    return merge_matches([collected]) if collected else [], errors
+
+
+
+
 def extract_h2h_dates(
     text: str,
     cutoff: str,
@@ -2972,57 +3443,54 @@ def parse_public_h2h_result_page(
         away_left = [left_start + m.start() for m in re.finditer(away_pattern, left, re.IGNORECASE)]
         home_right = [score_end + m.start() for m in re.finditer(home_pattern, right, re.IGNORECASE)]
         away_right = [score_end + m.start() for m in re.finditer(away_pattern, right, re.IGNORECASE)]
-        pair = None
+        pair = (int(score.group(1)), int(score.group(2)))
+        actual_home = actual_away = None
         priority = 99
         distance = 9999
 
-        # Prefer a compact team-team-score or score-team-team sequence; do not
-        # let a headline with only one club near its score override the actual
-        # match-result sentence elsewhere on the same page.
-        if home_left and away_left:
+        # A score between the two club names gives the historical home/away
+        # order directly. Never rewrite the fixture into the upcoming match's
+        # requested order: that swaps away-team statistics in H2H summaries.
+        if home_left and away_right:
+            actual_home, actual_away = home_team, away_team
+            priority = 0
+            distance = score_start - home_left[-1] + away_right[0] - score_end
+        elif away_left and home_right:
+            actual_home, actual_away = away_team, home_team
+            priority = 0
+            distance = score_start - away_left[-1] + home_right[0] - score_end
+        elif home_left and away_left:
             hpos, apos = home_left[-1], away_left[-1]
             if abs(hpos - apos) <= 120:
-                pair = (
-                    (int(score.group(1)), int(score.group(2)))
-                    if hpos < apos else (int(score.group(2)), int(score.group(1)))
+                actual_home, actual_away = (
+                    (home_team, away_team) if hpos < apos else (away_team, home_team)
                 )
-                priority = 0
+                priority = 1
                 distance = score_start - min(hpos, apos)
         elif home_right and away_right:
             hpos, apos = home_right[0], away_right[0]
             if abs(hpos - apos) <= 120:
-                pair = (
-                    (int(score.group(1)), int(score.group(2)))
-                    if hpos < apos else (int(score.group(2)), int(score.group(1)))
+                actual_home, actual_away = (
+                    (home_team, away_team) if hpos < apos else (away_team, home_team)
                 )
-                priority = 0
+                priority = 1
                 distance = max(hpos, apos) - score_end
-        elif home_left and away_right:
-            hpos, apos = home_left[-1], away_right[0]
-            if score_start - hpos <= 100 and apos - score_end <= 100:
-                pair = (int(score.group(1)), int(score.group(2)))
-                priority = 1
-                distance = score_start - hpos + apos - score_end
-        elif away_left and home_right:
-            apos, hpos = away_left[-1], home_right[0]
-            if score_start - apos <= 100 and hpos - score_end <= 100:
-                pair = (int(score.group(2)), int(score.group(1)))
-                priority = 1
-                distance = score_start - apos + hpos - score_end
 
-        if pair:
-            candidates.append((priority, distance, score_start, pair))
+        if actual_home and actual_away:
+            candidates.append((priority, distance, score_start, actual_home, actual_away, pair))
 
     if not candidates:
         return []
-    _, _, score_position, pair = min(candidates, key=lambda item: (item[0], item[1], item[2]))
+    _, _, score_position, actual_home, actual_away, pair = min(
+        candidates, key=lambda item: (item[0], item[1], item[2])
+    )
     match_date, _ = min(dates, key=lambda item: abs(item[1] - score_position))
     competition = "Amistoso" if re.search(
         r"friendly|amistoso|amichevole|club friendlies", plain, re.IGNORECASE
     ) else "Enfrentamiento directo"
     host = (urlparse(source_url).hostname or "").lower().removeprefix("www.")
     row = make_match(
-        date_value=match_date, home=home_team, away=away_team,
+        date_value=match_date, home=actual_home, away=actual_away,
         gh=pair[0], ga=pair[1], competition=competition,
         source=f"H2H público ({host})",
     )
@@ -3108,7 +3576,7 @@ async def load_general_public_h2h(
         host = (urlparse((row.get("source_urls") or [""])[0]).hostname or "").lower().removeprefix("www.")
         parts = host.split(".")
         independent_domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
-        key = (row["date"], row["home_goals"], row["away_goals"])
+        key = (row["date"], canonical_team_key(row["home"]), canonical_team_key(row["away"]), row["home_goals"], row["away_goals"])
         bucket = grouped.setdefault(key, {"domains": set(), "urls": set(), "row": row})
         bucket["domains"].add(independent_domain)
         bucket["urls"].update(row.get("source_urls") or [])
@@ -3156,6 +3624,10 @@ TOTALCORNER_TEAM_SLUGS = {
     "tottenham hotspur": ("tottenham", "tottenham-hotspur"),
     "west ham": ("west-ham", "west-ham-united"),
     "west ham united": ("west-ham", "west-ham-united"),
+    "gamba osaka": ("gamba-osaka",),
+    "gamba": ("gamba-osaka",),
+    "urawa reds": ("urawa-reds", "urawa-red-diamonds"),
+    "urawa red diamonds": ("urawa-red-diamonds", "urawa-reds"),
 }
 
 
@@ -4496,13 +4968,29 @@ async def load_available_bookmaker_markets(
         from football_odds_provider import games as fetch_football_odds
         from oddspapi_provider import _bookmaker_identity
         feed = await asyncio.to_thread(
-            fetch_football_odds, now, window_end, sorted(competition_names)
+            fetch_football_odds,
+            now,
+            window_end,
+            sorted(competition_names),
+            target_home=home_team,
+            target_away=away_team,
         )
     except Exception as exc:
         message = str(exc).strip() or type(exc).__name__
+        quota_exhausted = any(
+            token in message.casefold()
+            for token in ("cuota mensual", "monthly quota", "quota exhausted", "requests remaining")
+        )
+        if quota_exhausted:
+            message = (
+                "Se agotó la cuota mensual de OddsPapi. No se inventaron ni se reutilizaron cuotas "
+                "como si fueran actuales. Consultá /api/oddspapi/status; la búsqueda se reanudará "
+                "cuando la cuenta vuelva a tener solicitudes disponibles. " + message
+            )
         return {
             "provider": "OddsPapi", "configured": True,
-            "status": "odds_provider_error", "message": message[:420],
+            "status": "monthly_quota_exhausted" if quota_exhausted else "odds_provider_error",
+            "message": message[:420],
         }, []
 
     provider_status = str(feed.get("provider_status") or "").strip()
@@ -5076,13 +5564,16 @@ async def analyze(body: AnalyzeRequest):
         cutoff_for_h2h = today.replace(year=today.year - 3)
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
-    totalcorner_result, futbol24_result, general_h2h_result = await asyncio.gather(
+    totalcorner_result, futbol24_result, aiscore_result, general_h2h_result = await asyncio.gather(
         load_totalcorner_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
         load_futbol24_h2h(
             home_name, away_name, statz_home_rows + statz_away_rows + open_matchday_rows,
             cutoff_for_h2h.isoformat(), today.isoformat()
+        ),
+        load_aiscore_h2h(
+            home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
         load_general_public_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
@@ -5101,7 +5592,13 @@ async def analyze(body: AnalyzeRequest):
         ]
     else:
         futbol24_h2h_rows, futbol24_h2h_errors = futbol24_result
-    source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors)
+    if isinstance(aiscore_result, Exception):
+        aiscore_h2h_rows, aiscore_h2h_errors = [], [
+            f"AiScore H2H: {type(aiscore_result).__name__}"
+        ]
+    else:
+        aiscore_h2h_rows, aiscore_h2h_errors = aiscore_result
+    source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors + aiscore_h2h_errors)
 
     if isinstance(general_h2h_result, Exception):
         general_public_h2h_rows, general_h2h_errors, general_h2h_details = [], [
@@ -5114,7 +5611,8 @@ async def analyze(body: AnalyzeRequest):
     # TotalCorner and Futbol24 are combined with a wider independent web search.
     # The wider search only contributes a fixture after two domains agree.
     public_h2h_rows = merge_matches([
-        totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
+        totalcorner_h2h_rows, futbol24_h2h_rows, aiscore_h2h_rows,
+        general_public_h2h_rows,
     ])
 
     # Align a public H2H result to an already-known date if another result feed
@@ -5152,15 +5650,30 @@ async def analyze(body: AnalyzeRequest):
     except ValueError:
         cutoff_date = today.replace(year=today.year - 3, day=28)
     cutoff = cutoff_date.isoformat()
-    h2h_pool = merge_matches([all_rows, public_h2h_rows])
+    # Only rows recovered by dedicated H2H sources belong in the direct sample.
+    # Team-season histories enrich statistics but are never relabelled as H2H.
     h2h = [
-        r for r in h2h_pool
-        if r["date"] >= cutoff and r["date"] <= today.isoformat()
-        and not r.get("data_conflict", False)
-        and ((same_team(r["home"], home_name) and same_team(r["away"], away_name))
-             or (same_team(r["home"], away_name) and same_team(r["away"], home_name)))
+        row for row in aligned_h2h_rows
+        if cutoff <= row.get("date", "") <= today.isoformat()
+        and not row.get("data_conflict", False)
+        and (
+            (same_team(row.get("home"), home_name) and same_team(row.get("away"), away_name))
+            or (same_team(row.get("home"), away_name) and same_team(row.get("away"), home_name))
+        )
     ]
+    h2h = merge_matches([h2h]) if h2h else []
     h2h = enrich_matches_from_pool(h2h, stats_pool)
+    verified_h2h_keys = {match_key(row) for row in h2h}
+    team_history_only_h2h = [
+        row for row in all_rows
+        if cutoff <= row.get("date", "") <= today.isoformat()
+        and not row.get("data_conflict", False)
+        and (
+            (same_team(row.get("home"), home_name) and same_team(row.get("away"), away_name))
+            or (same_team(row.get("home"), away_name) and same_team(row.get("away"), home_name))
+        )
+        and match_key(row) not in verified_h2h_keys
+    ]
 
     # Public HTML reports supplement stats not found in the CSVs. Keep the
     # complete H2H result list, but cap external report lookups to a predictable
@@ -5235,9 +5748,11 @@ async def analyze(body: AnalyzeRequest):
             "to": today.isoformat(),
             "totalcorner": {"matches": len(totalcorner_h2h_rows), "errors": totalcorner_h2h_errors},
             "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
+            "aiscore": {"matches": len(aiscore_h2h_rows), "errors": aiscore_h2h_errors},
             "general_public": general_h2h_details,
             "merged_verified_matches": len(public_h2h_rows),
             "final_h2h_matches": len(h2h),
+            "team_history_only_matches_not_counted_as_h2h": len(team_history_only_h2h),
         },
         "h2h_trends": build_h2h_summary(home_name, away_name, h2h),
         "best_picks": verified_picks,
@@ -5263,6 +5778,9 @@ async def analyze(body: AnalyzeRequest):
             "open_matchday_rows": len(open_matchday_rows),
             "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
+            "aiscore_h2h_rows": len(aiscore_h2h_rows),
+            "verified_h2h_matches": len(h2h),
+            "team_history_only_matches_not_counted_as_h2h": len(team_history_only_h2h),
             "general_public_h2h_rows": len(general_public_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
@@ -5276,11 +5794,11 @@ async def analyze(body: AnalyzeRequest):
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, TotalCorner y Futbol24. "
+            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, TotalCorner, Futbol24 y AiScore. "
             "Cuando una fuente devuelve menos de diez partidos, se conservan y combinan las filas verificadas disponibles; el informe no se bloquea "
             "por una muestra parcial. Los partidos sin marcador final verificable no se inventan y se identifican como faltantes. "
             "Las estadísticas se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como N/D. "
-            "El H2H reúne resultados públicos de TotalCorner, Futbol24 y búsquedas web independientes; "
+            "El H2H se calcula solo con resultados publicados por TotalCorner, Futbol24, AiScore y búsquedas web independientes verificadas; los partidos que solo aparezcan en historiales individuales no se presentan como enfrentamientos directos. "
             "estas últimas exigen dos dominios coincidentes. Se incluyen amistosos si su fecha y marcador "
             "se pueden verificar. "
             "Los picks apostables no se generan por frecuencia histórica: solo se muestran mercados y líneas si una fuente de cuotas los confirma "
