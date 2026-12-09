@@ -8,6 +8,7 @@ from football_odds_provider import (
     _family,
     _outcome_key,
     _period_is_fulltime,
+    _target_bookmakers,
 )
 
 
@@ -26,6 +27,23 @@ def market(market_id, name, market_type, length, outcomes, handicap=None, sport_
             for index, label in enumerate(outcomes, start=1)
         ],
     }
+
+
+class TargetBookmakerCoverageTests(unittest.TestCase):
+    def test_does_not_substitute_other_bookmakers_for_missing_targets(self):
+        selected, missing = _target_bookmakers(["bet365", "pinnacle", "betano"])
+        self.assertEqual(selected, [])
+        self.assertEqual(missing, ["GanamosVIP", "Azar247"])
+
+    def test_matches_only_the_two_exact_requested_brands(self):
+        selected, missing = _target_bookmakers(["azar247.com", "ganamosvip"])
+        self.assertEqual(selected, ["ganamosvip", "azar247.com"])
+        self.assertEqual(missing, [])
+
+    def test_one_target_is_not_treated_as_two_bookmakers(self):
+        selected, missing = _target_bookmakers(["ganamosvip", "bet365"])
+        self.assertEqual(selected, ["ganamosvip"])
+        self.assertEqual(missing, ["Azar247"])
 
 
 class FootballOddsCatalogueTests(unittest.TestCase):
