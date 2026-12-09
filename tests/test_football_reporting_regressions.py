@@ -12,6 +12,7 @@ from football_edge_api import (
     load_totalcorner_h2h,
     make_match,
     parse_aiscore_h2h_page,
+    parse_public_match_stats_page,
     parse_aiscore_match_stats_page,
     extract_aiscore_pair_around_label,
     parse_aiscore_match_stats_page,
@@ -65,6 +66,58 @@ class FootballH2HAliasRegressionTests(unittest.TestCase):
 
 
 class AiScoreMatchStatisticsTests(unittest.TestCase):
+    def test_offsidescores_table_layout_extracts_total_shots_sot_corners_and_cards(self):
+        fixture = {
+            "date": "2026-08-07",
+            "home": "Gamba Osaka",
+            "away": "Urawa Reds",
+            "home_goals": 4,
+            "away_goals": 3,
+            "competition": "JPN J1",
+        }
+        page = """
+        <html><body>
+        <h1>Gamba Osaka 4 - 3 Urawa Red Diamonds</h1>
+        <p>Friday, 7 August 2026</p>
+        <h2>Match summary</h2>
+        <p>Gamba Osaka Urawa Red Diamonds</p>
+        <p>12 | Total Shots | 19</p>
+        <p>9 | Shots on target | 6</p>
+        <p>5 | Corners | 6</p>
+        <p>0 | Yellow cards | 4</p>
+        <p>0 | Red cards | 1</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            fixture, page, "https://offsidescores.com/football/match/gamba-urawa-20260807/example/detail"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (12, 19))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (9, 6))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (5, 6))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (0, 4))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 1))
+
+    def test_public_stats_pair_parser_handles_kickingdata_and_telefootball_layouts(self):
+        fixture = {
+            "date": "2024-09-14", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 0, "away_goals": 1,
+        }
+        page = """
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>14 September 2024</p><p>Full Time 0 - 1</p>
+        <p>3 Shots on Goal 2</p><p>17 Total Shots 7</p>
+        <p>4 Corner Kicks 3</p><p>1 Yellow Cards 0</p>
+        """
+        row = parse_public_match_stats_page(
+            fixture, page, "https://www.telefootball.net/SG/Gamba-Osaka-Urawa-Red-Diamonds-2024-09-14-534528.html"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (17, 7))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (3, 2))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (4, 3))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 0))
+
     def test_aiscore_stats_parser_accepts_only_exact_match_and_keeps_missing_as_none(self):
         fixture = {
             "date": "2026-08-07",
