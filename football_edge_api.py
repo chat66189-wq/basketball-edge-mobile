@@ -3624,6 +3624,140 @@ async def load_statarea_h2h(
     return merge_matches([rows]) if rows else [], errors
 
 
+
+def parse_spanish_public_date(value: Any) -> str | None:
+    raw = re.sub(r"\s+", " ", str(value or "").strip().lower())
+    months = {
+        "ene": 1, "enero": 1, "feb": 2, "febrero": 2, "mar": 3, "marzo": 3,
+        "abr": 4, "abril": 4, "may": 5, "mayo": 5, "jun": 6, "junio": 6,
+        "jul": 7, "julio": 7, "ago": 8, "agosto": 8, "sept": 9, "sep": 9,
+        "set": 9, "septiembre": 9, "setiembre": 9, "oct": 10, "octubre": 10,
+        "nov": 11, "noviembre": 11, "dic": 12, "diciembre": 12,
+    }
+    match = re.search(r"(?<!\d)(\d{1,2})\s+([a-z.]+)\s+(20\d{2})(?!\d)", raw)
+    if not match:
+        return parse_date(value)
+    month_name = match.group(2).rstrip(".")
+    month = months.get(month_name) or months.get(month_name[:4]) or months.get(month_name[:3])
+    if not month:
+        return None
+    try:
+        return date(int(match.group(3)), month, int(match.group(1))).isoformat()
+    except ValueError:
+        return None
+
+
+def scoutpicks_team_slug(team: str) -> str:
+    aliases = {
+        "guadalajara": "guadalajara", "guadalajara chivas": "guadalajara",
+        "chivas": "guadalajara", "monterrey": "monterrey", "cf monterrey": "monterrey",
+    }
+    normalized = norm(team)
+    return aliases.get(normalized, "-".join(normalized.split()))
+
+
+def scoutpicks_competition_slug(rows: list[dict[str, Any]]) -> str | None:
+    labels = [norm(row.get("competition")) for row in rows or []]
+    if any("liga mx" in label or re.search(r"\bmex\s+1\b", label) for label in labels):
+        return "liga-mx"
+    return None
+
+
+def parse_scoutpicks_h2h_page(
+    home_team: str, away_team: str, page: str, source_url: str,
+    cutoff: str, end_date: str,
+) -> list[dict[str, Any]]:
+    """Parse the public H2H table; aggregated cards stay distinct from yellow cards."""
+    output, seen = [], set()
+    home_pattern = re.compile(flexible_team_pattern(home_team), re.IGNORECASE)
+    away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
+    for table in extract_html_tables(page or ""):
+        header_index, indexes = None, {}
+        for idx, row in enumerate(table[:10]):
+            heads = [norm(cell) for cell in row]
+            date_idx = next((i for i, value in enumerate(heads) if value in {"fecha", "date"}), None)
+            match_idx = next((i for i, value in enumerate(heads) if "partido" in value or value in {"match", "fixture"}), None)
+            corners_idx = next((i for i, value in enumerate(heads) if "corner" in value), None)
+            cards_idx = next((i for i, value in enumerate(heads) if "tarjeta" in value or "card" in value), None)
+            if date_idx is not None and match_idx is not None:
+                header_index = idx
+                indexes = {
+                    "date": date_idx, "match": match_idx, "corners": corners_idx, "cards": cards_idx,
+                    "competition": next((i for i, value in enumerate(heads) if "torneo" in value or "competition" in value), None),
+                }
+                break
+        if header_index is None:
+            continue
+        for row in table[header_index + 1:]:
+            if max(indexes["date"], indexes["match"]) >= len(row):
+                continue
+            match_date = parse_spanish_public_date(row[indexes["date"]])
+            if not match_date or not cutoff <= match_date <= end_date:
+                continue
+            match_text = str(row[indexes["match"]] or "")
+            home_found, away_found = home_pattern.search(match_text), away_pattern.search(match_text)
+            if not home_found or not away_found:
+                continue
+            if home_found.start() < away_found.start():
+                actual_home, actual_away = home_team, away_team
+            else:
+                actual_home, actual_away = away_team, home_team
+            score = parse_numeric_pair(match_text)
+            if not score:
+                continue
+            corners = parse_numeric_pair(row[indexes["corners"]]) if indexes["corners"] is not None and indexes["corners"] < len(row) else None
+            cards = parse_numeric_pair(row[indexes["cards"]]) if indexes["cards"] is not None and indexes["cards"] < len(row) else None
+            competition = row[indexes["competition"]] if indexes["competition"] is not None and indexes["competition"] < len(row) else "Liga MX"
+            key = (match_date, canonical_team_key(actual_home), canonical_team_key(actual_away))
+            if key in seen:
+                continue
+            seen.add(key)
+            result = make_match(
+                date_value=match_date, home=actual_home, away=actual_away,
+                gh=score[0], ga=score[1], competition=competition,
+                source="ScoutPicks · historial H2H público",
+                corners_h=corners[0] if corners else None,
+                corners_a=corners[1] if corners else None,
+                cards_h=cards[0] if cards else None,
+                cards_a=cards[1] if cards else None,
+            )
+            if result:
+                result["source_urls"] = [source_url]
+                result["source_checks"] = ["ScoutPicks · fecha, equipos, marcador y estadísticas publicadas"]
+                result["verification_level"] = "public H2H table with corners and total cards"
+                output.append(result)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def load_scoutpicks_h2h(
+    home_team: str, away_team: str, recent_rows: list[dict[str, Any]],
+    cutoff: str, end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fetch the competition-specific ScoutPicks H2H archive."""
+    competition_slug = scoutpicks_competition_slug(recent_rows)
+    if not competition_slug:
+        return [], ["ScoutPicks H2H: no se identificó una competición compatible."]
+    h, a = scoutpicks_team_slug(home_team), scoutpicks_team_slug(away_team)
+    urls = [
+        f"https://scoutpicks.app/es/enfrentamientos/{competition_slug}/{h}-vs-{a}",
+        f"https://scoutpicks.app/es/enfrentamientos/{competition_slug}/{a}-vs-{h}",
+    ]
+    async def fetch(url):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            return [], f"ScoutPicks H2H: {type(exc).__name__}"
+        rows = parse_scoutpicks_h2h_page(home_team, away_team, page, url, cutoff, end_date)
+        return rows, None if rows else "ScoutPicks H2H: no se encontraron filas verificables."
+    results = await asyncio.gather(*(fetch(url) for url in urls))
+    output, errors = [], []
+    for rows, error in results:
+        output.extend(rows)
+        if error:
+            errors.append(error)
+    return merge_matches([output]) if output else [], errors
+
+
 def fixture_is_finished(fixture: dict[str, Any]) -> bool:
     match_date = fixture.get("date")
     if not match_date:
@@ -5376,11 +5510,12 @@ async def analyze(body: AnalyzeRequest):
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
     h2h_recent_rows = statz_home_rows + statz_away_rows + open_matchday_rows + history_rows + football_data_rows
-    totalcorner_result, futbol24_result, general_h2h_result, statarea_result = await asyncio.gather(
+    totalcorner_result, futbol24_result, general_h2h_result, statarea_result, scoutpicks_result = await asyncio.gather(
         load_totalcorner_h2h(home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_futbol24_h2h(home_name, away_name, h2h_recent_rows, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_general_public_h2h(home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_statarea_h2h(home_name, away_name, h2h_recent_rows, cutoff_for_h2h.isoformat(), today.isoformat()),
+        load_scoutpicks_h2h(home_name, away_name, h2h_recent_rows, cutoff_for_h2h.isoformat(), today.isoformat()),
         return_exceptions=True,
     )
     if isinstance(totalcorner_result, Exception):
@@ -5401,6 +5536,11 @@ async def analyze(body: AnalyzeRequest):
     else:
         statarea_h2h_rows, statarea_h2h_errors = statarea_result
     source_errors.extend(statarea_h2h_errors)
+    if isinstance(scoutpicks_result, Exception):
+        scoutpicks_h2h_rows, scoutpicks_h2h_errors = [], [f"ScoutPicks H2H: {type(scoutpicks_result).__name__}"]
+    else:
+        scoutpicks_h2h_rows, scoutpicks_h2h_errors = scoutpicks_result
+    source_errors.extend(scoutpicks_h2h_errors)
 
     if isinstance(general_h2h_result, Exception):
         general_public_h2h_rows, general_h2h_errors, general_h2h_details = [], [
@@ -5413,7 +5553,7 @@ async def analyze(body: AnalyzeRequest):
     # TotalCorner and Futbol24 are combined with a wider independent web search.
     # The wider search only contributes a fixture after two domains agree.
     public_h2h_rows = merge_matches([
-        statarea_h2h_rows, totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
+        scoutpicks_h2h_rows, statarea_h2h_rows, totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
     ])
 
     # Align a public H2H result to an already-known date if another result feed
@@ -5421,8 +5561,9 @@ async def analyze(body: AnalyzeRequest):
     existing_results = history_rows + football_data_rows + open_matchday_rows + statz_home_rows + statz_away_rows
     aligned_h2h_rows = []
     for h2h_row in public_h2h_rows:
+        comparison_rows = existing_results + aligned_h2h_rows
         matches = [
-            row for row in existing_results
+            row for row in comparison_rows
             if not row.get("data_conflict", False)
             and same_fixture_result(h2h_row, row, max_days=1)
         ]
@@ -5548,6 +5689,7 @@ async def analyze(body: AnalyzeRequest):
             "totalcorner": {"matches": len(totalcorner_h2h_rows), "errors": totalcorner_h2h_errors},
             "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
             "statarea": {"matches": len(statarea_h2h_rows), "errors": statarea_h2h_errors},
+            "scoutpicks": {"matches": len(scoutpicks_h2h_rows), "errors": scoutpicks_h2h_errors},
             "general_public": general_h2h_details,
             "merged_verified_matches": len(public_h2h_rows),
             "final_h2h_matches": len(h2h),
@@ -5578,6 +5720,7 @@ async def analyze(body: AnalyzeRequest):
             "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
             "statarea_h2h_rows": len(statarea_h2h_rows),
+            "scoutpicks_h2h_rows": len(scoutpicks_h2h_rows),
             "general_public_h2h_rows": len(general_public_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
@@ -5593,11 +5736,11 @@ async def analyze(body: AnalyzeRequest):
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, ESPN, Statarea, TotalCorner y Futbol24. "
+            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, ESPN, Statarea, ScoutPicks, TotalCorner y Futbol24. "
             "Cuando una fuente devuelve menos de diez partidos, se conservan y combinan las filas verificadas disponibles; el informe no se bloquea "
             "por una muestra parcial. Los partidos sin marcador final verificable no se inventan y se identifican como faltantes. "
             "Las estadísticas de ESPN se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como N/D. "
-            "El H2H reúne resultados públicos de Statarea, TotalCorner, Futbol24 y búsquedas web independientes; "
+            "El H2H reúne resultados públicos de ScoutPicks, Statarea, TotalCorner, Futbol24 y búsquedas web independientes; "
             "estas últimas exigen dos dominios coincidentes. Se incluyen amistosos si su fecha y marcador "
             "se pueden verificar. "
             "Los picks apostables no se generan por frecuencia histórica: solo se muestran mercados y líneas si una fuente de cuotas los confirma "
