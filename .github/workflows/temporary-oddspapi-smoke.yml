@@ -16,12 +16,30 @@ jobs:
         run: |
           python - <<'PY'
           import json
+          import time
+          import urllib.error
           import urllib.request
 
           url = "https://football-edge-odds-check.onrender.com/api/internal/odds-smoke-6f83c1d5e9b8"
           request = urllib.request.Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
-          with urllib.request.urlopen(request, timeout=180) as response:
-              payload = json.loads(response.read().decode("utf-8"))
+          payload = None
+          last_error = None
+          for attempt in range(18):
+              try:
+                  with urllib.request.urlopen(request, timeout=180) as response:
+                      payload = json.loads(response.read().decode("utf-8"))
+                  break
+              except urllib.error.HTTPError as exc:
+                  last_error = exc
+                  if exc.code not in {404, 502, 503, 504} or attempt == 17:
+                      raise
+              except urllib.error.URLError as exc:
+                  last_error = exc
+                  if attempt == 17:
+                      raise
+              time.sleep(10)
+          if payload is None:
+              raise SystemExit(f"Temporary Render service did not become ready: {last_error}")
 
           print("Provider:", payload.get("provider"))
           print("Error:", payload.get("error"))
@@ -30,7 +48,7 @@ jobs:
           print("Matching fixtures checked:", payload.get("fixture_count_checked"))
           print("Fixtures found with odds:", payload.get("fixture_count_with_odds"))
           print("Fixture requests:", payload.get("fixture_requests_made"))
-          print("Bulk odds requests:", payload.get("bulk_odds_requests_made"))
+          print("Per-fixture odds requests:", payload.get("fixture_odds_requests_made"))
           print("Tournaments queried:", payload.get("tournaments_queried"))
           print("Market catalogue size:", payload.get("market_catalogue_size"))
           print("Normalized markets:", payload.get("normalized_market_count"))
@@ -51,7 +69,7 @@ jobs:
 
           for fixture, market in markets[:5]:
               print(json.dumps({
-                  "fixture": fixture.get("home_team") + " vs " + fixture.get("away_team"),
+                  "fixture": str(fixture.get("home_team") or "?") + " vs " + str(fixture.get("away_team") or "?"),
                   "competition": fixture.get("competition"),
                   "start_time": fixture.get("start_time"),
                   "market": market.get("market"),
