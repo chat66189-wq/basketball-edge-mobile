@@ -24,6 +24,33 @@ MAX_TOURNAMENT_IDS_PER_CALL = 3
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 
+# The app's target betting operators are GanamosVIP and Azar247. Do not
+# substitute prices from unrelated sportsbooks: their lines may differ.
+TARGET_BOOKMAKER_TOKENS = {
+    "GanamosVIP": "ganamosvip",
+    "Azar247": "azar247",
+}
+
+
+def _target_bookmakers(available_bookmakers: list[str]) -> tuple[list[str], list[str]]:
+    available = [
+        str(value).strip()
+        for value in available_bookmakers or []
+        if str(value).strip()
+    ]
+    selected = []
+    missing = []
+    for display_name, token in TARGET_BOOKMAKER_TOKENS.items():
+        match = next((slug for slug in available if token in _key(slug)), None)
+        if match:
+            selected.append(match)
+        else:
+            missing.append(display_name)
+    return selected, missing
+
+
+
+
 
 def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
@@ -464,9 +491,30 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             422,
         )
     available = account.get("bookmakers_available_in_plan") or []
-    selected = _select_bookmakers(available)[:MAX_BOOKMAKERS_PER_SCAN]
+    target_bookmakers, missing_targets = _target_bookmakers(available)
+    if missing_targets:
+        return {
+            "games": [],
+            "count": 0,
+            "matching_fixture_count": 0,
+            "provider_status": "target_bookmakers_not_available",
+            "provider_warning": (
+                "No se publican picks porque OddsPapi no confirma en este plan las casas objetivo: "
+                + ", ".join(missing_targets) + ". No se reemplazan por cuotas de otras casas."
+            ),
+        }
+    selected = _select_bookmakers(target_bookmakers)[:MAX_BOOKMAKERS_PER_SCAN]
     if len(selected) < 2:
-        raise OddsPapiError("OddsPapi no ofrece al menos dos casas independientes para fútbol en este plan.", 422)
+        return {
+            "games": [],
+            "count": 0,
+            "matching_fixture_count": 0,
+            "provider_status": "target_bookmakers_not_available",
+            "provider_warning": (
+                "No se publican picks: no se pudieron resolver dos casas objetivo independientes "
+                "en la suscripción de OddsPapi."
+            ),
+        }
 
     # GET /fixtures with sportId alone accepts short date ranges. Query in <=24h chunks
     # so a 7-day user window stays within the provider's documented range.
