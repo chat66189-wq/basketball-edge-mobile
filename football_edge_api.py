@@ -5782,6 +5782,16 @@ async def analyze(body: AnalyzeRequest):
     # complete H2H result list, but cap external report lookups to a predictable
     # budget for Render Free: four newest H2H, two recent home-team matches,
     # and two recent away-team matches. Missing values stay N/D.
+    scoutpicks_team_rows, scoutpicks_team_errors, scoutpicks_team_meta = await load_scoutpicks_team_match_stats(
+        home_name, away_name, home_last, away_last, h2h
+    )
+    source_errors.extend(scoutpicks_team_errors)
+    if scoutpicks_team_rows:
+        home_last = enrich_matches_from_pool(home_last, scoutpicks_team_rows)
+        away_last = enrich_matches_from_pool(away_last, scoutpicks_team_rows)
+        h2h = enrich_matches_from_pool(h2h, scoutpicks_team_rows)
+        all_rows = merge_matches([all_rows, scoutpicks_team_rows])
+
     espn_targets = merge_matches([home_last, away_last, h2h])
     espn_stats_rows, espn_stats_errors, espn_stats_meta = await enrich_matches_from_espn(
         espn_targets, max_fixtures=32
@@ -5866,6 +5876,7 @@ async def analyze(body: AnalyzeRequest):
             "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
             "statarea": {"matches": len(statarea_h2h_rows), "errors": statarea_h2h_errors},
             "scoutpicks": {"matches": len(scoutpicks_h2h_rows), "errors": scoutpicks_h2h_errors},
+            "scoutpicks_team_stats": scoutpicks_team_meta,
             "general_public": general_h2h_details,
             "merged_verified_matches": len(public_h2h_rows),
             "final_h2h_matches": len(h2h),
@@ -5897,13 +5908,14 @@ async def analyze(body: AnalyzeRequest):
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
             "statarea_h2h_rows": len(statarea_h2h_rows),
             "scoutpicks_h2h_rows": len(scoutpicks_h2h_rows),
+            "scoutpicks_team_stats_rows": len(scoutpicks_team_rows),
             "general_public_h2h_rows": len(general_public_h2h_rows),
             "statz_rows": len(statz_rows),
             "public_match_stats_rows": len(public_stats_rows),
             "espn_stats_rows": len(espn_stats_rows),
             "espn_stats_lookup": espn_stats_meta,
             "public_stats_lookup_budget": public_stats_budget,
-            "public_stats_lookup_policy": "ESPN scoreboard + resumen de partido primero; informes web como respaldo limitado a 10 encuentros.",
+            "public_stats_lookup_policy": "ScoutPicks team archives, ESPN scoreboards/resúmenes e informes públicos verificados; cada métrica conserva su cobertura real.",
             "independent_public_result_rows": len(verified_new_rows),
             "merged_rows": len(all_rows),
             "open_matchday": open_matchday_meta,
