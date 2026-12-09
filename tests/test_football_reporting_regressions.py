@@ -116,6 +116,7 @@ class FootballPartialAnalysisTests(unittest.IsolatedAsyncioTestCase):
             patch("football_edge_api.load_scoutpicks_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_futbol24_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_general_public_h2h", new=AsyncMock(return_value=([], [], {"matches": 0}))),
+            patch("football_edge_api.enrich_matches_from_espn", new=AsyncMock(return_value=([], [], {"targets": 0, "scoreboards": 0, "summaries": 0}))),
             patch("football_edge_api.enrich_public_match_stats", new=AsyncMock(return_value=([], []))),
             patch(
                 "football_edge_api.load_available_bookmaker_markets",
