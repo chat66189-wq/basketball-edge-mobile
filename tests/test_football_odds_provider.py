@@ -1,5 +1,9 @@
+import io
+import json
 import unittest
 from unittest.mock import patch
+
+from oddspapi_provider import _read_market_array_for_sport
 
 from football_odds_provider import (
     SPORT_ID_FOOTBALL,
@@ -27,6 +31,20 @@ def market(market_id, name, market_type, length, outcomes, handicap=None, sport_
             for index, label in enumerate(outcomes, start=1)
         ],
     }
+
+
+class OddsPapiSportCatalogueReaderTests(unittest.TestCase):
+    def test_football_markets_are_preserved_by_sport_specific_catalogue_reader(self):
+        rows = [
+            market(100, "Full Time Result", "1x2", 3, ["1", "X", "2"]),
+            market(101, "Both Teams To Score", "btts", 2, ["Yes", "No"]),
+            market(102, "Full Game Total Points", "total", 2, ["Over", "Under"], 2.5,
+                   sport_id=11),
+        ]
+        stream = io.BytesIO(json.dumps(rows).encode("utf-8"))
+        parsed = _read_market_array_for_sport(stream, sport_id=SPORT_ID_FOOTBALL)
+        self.assertEqual({str(row["marketId"]) for row in parsed}, {"100", "101"})
+        self.assertTrue(all(str(row["sportId"]) == str(SPORT_ID_FOOTBALL) for row in parsed))
 
 
 class DynamicBookmakerCoverageTests(unittest.TestCase):
