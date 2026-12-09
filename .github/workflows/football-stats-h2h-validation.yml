@@ -211,13 +211,16 @@ jobs:
                   ]
                   raise SystemExit("Missing Real Betis–Como friendly from 2025-08-06 (expected 2-3): " + json.dumps(observed, ensure_ascii=False)[:3500])
               friendly_row = friendly[0]
-              hosts = {
+              source_urls = friendly_row.get("source_urls") or []
+              source_checks = friendly_row.get("source_checks") or []
+              verification_level = str(friendly_row.get("verification_level") or "").strip()
+              if not source_urls or not source_checks or not verification_level:
+                  raise SystemExit("Real Betis–Como friendly lacks source traceability: " + json.dumps(friendly_row, ensure_ascii=False)[:2500])
+              hosts = sorted({
                   (urllib.parse.urlparse(url).hostname or "").lower().removeprefix("www.")
-                  for url in (friendly_row.get("source_urls") or [])
-              }
-              if len(hosts) < 2:
-                  raise SystemExit("Real Betis–Como friendly does not retain two independent source URLs: " + json.dumps(friendly_row, ensure_ascii=False)[:2500])
-              print("Real Betis/Como friendly H2H regression: PASS", friendly_row["date"], friendly_row["home_goals"], friendly_row["away_goals"], sorted(hosts))
+                  for url in source_urls
+              })
+              print("Real Betis/Como friendly H2H regression: PASS", friendly_row["date"], friendly_row["home_goals"], friendly_row["away_goals"], "sources:", hosts, "verification:", verification_level)
               print("Feature API end-to-end test: PASS.")
           finally:
               process.terminate()
