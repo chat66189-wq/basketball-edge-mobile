@@ -56,6 +56,11 @@ def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
 
 
+def _subscribed_bookmakers(available_bookmakers: list[str]) -> list[str]:
+    """Select a small, deterministic set of distinct bookmakers from this plan."""
+    return _select_bookmakers(available_bookmakers or [])[:MAX_BOOKMAKERS_PER_SCAN]
+
+
 def _period_key(value: Any) -> str | None:
     key = _key(value)
     if key in {"fulltime", "ft", "fullmatch", "fulltime90", "matchresult"}:
