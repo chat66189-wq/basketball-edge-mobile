@@ -2,7 +2,7 @@ name: Fútbol Edge validation
 
 on:
   push:
-    branches: [football-edge-v1, feature/football-stats-h2h, feature/football-edge-v181-render]
+    branches: [football-edge-v1, feature/football-stats-h2h, feature/football-edge-v181-render, fix/football-edge-h2h-odds-partial-data]
   workflow_dispatch:
 
 jobs:
@@ -51,7 +51,7 @@ jobs:
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
         if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.12.1"
+          EXPECTED_VERSION: "1.13.0"
         run: |
           python - <<'PY'
           import json
