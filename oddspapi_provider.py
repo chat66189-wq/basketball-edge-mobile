@@ -199,6 +199,13 @@ def _read_market_array_for_sport(response, sport_id: int = SPORT_ID_BASKETBALL, 
     return selected
 
 
+def _read_basketball_market_array(response, max_bytes: int = 128 * 1024 * 1024) -> list[dict]:
+    """Backward-compatible reader retained for existing basketball callers/tests."""
+    return _read_market_array_for_sport(
+        response, sport_id=SPORT_ID_BASKETBALL, max_bytes=max_bytes
+    )
+
+
 def _get_once(path: str, params: dict | None = None, ttl: int = 0, unmetered: bool = False, market_sport_id: int = SPORT_ID_BASKETBALL):
     api_key = os.environ.get("ODDSPAPI_API_KEY", "").strip()
     if not api_key:
