@@ -2049,6 +2049,24 @@ def date_mentioned(text: str, date_value: str) -> bool:
             f"{candidate.month}/{candidate.day}/{candidate.year}",
             candidate.strftime("%Y/%m/%d"),
         ])
+    spanish_months = (
+        ("enero", "ene"), ("febrero", "feb"), ("marzo", "mar"),
+        ("abril", "abr"), ("mayo", "may"), ("junio", "jun"),
+        ("julio", "jul"), ("agosto", "ago"), ("septiembre", "sept"),
+        ("octubre", "oct"), ("noviembre", "nov"), ("diciembre", "dic"),
+    )
+    for offset in (-1, 0, 1):
+        candidate = d + timedelta(days=offset)
+        for full_name, short_name in spanish_months:
+            day, year = candidate.day, candidate.year
+            variants.extend([
+                f"{day} de {full_name} de {year}",
+                f"{day} {full_name} {year}",
+                f"{day} {short_name} {year}",
+                f"{day} de {full_name}",
+                f"{day} {short_name}",
+                f"{full_name} {day} de {year}",
+            ])
     ntext = norm(text)
     return any(norm(item) in ntext for item in variants)
 
@@ -2278,7 +2296,7 @@ def parse_public_match_stats_page(
     pairs = {
         "shots": extract_labelled_stat_pair(plain, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
-            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?",
+            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+a\s+puerta)",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
         )),
         "sot": extract_labelled_stat_pair(plain, (
@@ -3888,6 +3906,57 @@ def parse_scoutpicks_team_match_stats(
     return merge_matches([output]) if output else []
 
 
+
+def extract_scoutpicks_match_detail_urls(page: str, source_url: str) -> list[str]:
+    parser = SearchLinkCollector()
+    parser.feed(page or "")
+    urls = []
+    for item in parser.links:
+        raw = str(item.get("url") or "").strip()
+        if not raw:
+            continue
+        if raw.startswith("/"):
+            raw = "https://scoutpicks.app" + raw
+        elif raw.startswith("//"):
+            raw = "https:" + raw
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if host == "scoutpicks.app" and "/es/partidos/" in parsed.path and raw not in urls:
+            urls.append(raw)
+    return urls
+
+
+async def load_scoutpicks_match_detail_stats(
+    urls: list[str], fixtures: list[dict[str, Any]], max_pages: int = 16
+) -> tuple[list[dict[str, Any]], list[str], int]:
+    """Fetch linked ScoutPicks match reports; require exact teams/date/score."""
+    unique_urls = list(dict.fromkeys(urls or []))[:max(0, min(20, int(max_pages)))]
+    semaphore = asyncio.Semaphore(4)
+    async def fetch(url):
+        async with semaphore:
+            try:
+                return url, await get_text(url, ttl_hours=24), None
+            except Exception as exc:
+                return url, "", f"ScoutPicks match details {type(exc).__name__}"
+    responses = await asyncio.gather(*(fetch(url) for url in unique_urls))
+    output, errors = [], []
+    for url, page, error in responses:
+        if error:
+            errors.append(error)
+            continue
+        for fixture in fixtures or []:
+            row = parse_public_match_stats_page(fixture, page, url)
+            if not row:
+                continue
+            row["source_checks"] = list(row.get("source_checks") or []) + [
+                "ScoutPicks · fecha ±1 día, equipos y marcador exactos"
+            ]
+            row["verification_level"] = "ScoutPicks match detail · exact fixture matched"
+            output.append(row)
+            break
+    return merge_matches([output]) if output else [], errors, len(responses)
+
+
 async def load_scoutpicks_team_match_stats(
     home_name: str, away_name: str,
     home_rows: list[dict[str, Any]], away_rows: list[dict[str, Any]],
@@ -3901,10 +3970,14 @@ async def load_scoutpicks_team_match_stats(
         return [], ["ScoutPicks team stats: no se identificó una competición compatible."], {"pages": 0, "matches": 0}
     fixtures = merge_matches([home_rows or [], away_rows or [], h2h_rows or []])
     teams = [home_name, away_name]
-    urls = [
+    team_urls = [
         f"https://scoutpicks.app/es/equipos/{competition_slug}/{scoutpicks_team_slug(team)}"
         for team in teams
     ]
+    h2h_urls = [
+        f"https://scoutpicks.app/es/enfrentamientos/{competition_slug}/{scoutpicks_team_slug(home_name)}-vs-{scoutpicks_team_slug(away_name)}"
+    ]
+    urls = team_urls + h2h_urls
     async def fetch(url):
         try:
             return url, await get_text(url, ttl_hours=8), None
@@ -3912,16 +3985,26 @@ async def load_scoutpicks_team_match_stats(
             return url, "", f"ScoutPicks team stats {url}: {type(exc).__name__}"
     responses = await asyncio.gather(*(fetch(url) for url in urls))
     rows, errors = [], []
+    detail_urls = []
     for url, page, error in responses:
         if error:
             errors.append(error)
             continue
-        team_slug = url.rstrip("/").split("/")[-1]
-        team = home_name if team_slug == scoutpicks_team_slug(home_name) else away_name
-        rows.extend(parse_scoutpicks_team_match_stats(team, page, fixtures, url))
-    return merge_matches([rows]) if rows else [], errors, {
+        detail_urls.extend(extract_scoutpicks_match_detail_urls(page, url))
+        if url in team_urls:
+            team_slug = url.rstrip("/").split("/")[-1]
+            team = home_name if team_slug == scoutpicks_team_slug(home_name) else away_name
+            rows.extend(parse_scoutpicks_team_match_stats(team, page, fixtures, url))
+    detail_rows, detail_errors, detail_count = await load_scoutpicks_match_detail_stats(
+        detail_urls, fixtures, max_pages=16
+    )
+    errors.extend(detail_errors)
+    combined = merge_matches([rows, detail_rows]) if rows or detail_rows else []
+    return combined, errors, {
         "pages": sum(1 for _, page, error in responses if page and not error),
-        "matches": len(merge_matches([rows])) if rows else 0,
+        "detail_pages": detail_count,
+        "detail_urls": len(set(detail_urls)),
+        "matches": len(combined),
     }
 
 
