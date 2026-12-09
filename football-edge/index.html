@@ -136,23 +136,23 @@ th,td{text-align:left;padding:12px 14px;border-bottom:1px solid #26374b;font-siz
 <div class="field"><label for="home">EQUIPO 1 · LOCAL</label><input id="home" name="home" placeholder="Ej. River Plate" autocomplete="off" required minlength="2"></div>
 <div class="field"><label for="away">EQUIPO 2 · VISITANTE</label><input id="away" name="away" placeholder="Ej. Boca Juniors" autocomplete="off" required minlength="2"></div>
 <button id="analyzeBtn" type="submit">ANALIZAR PARTIDO</button></div>
-<p class="smallnote">No hace falta cargar partidos ni cuotas. El análisis contrasta los patrones ofensivos con la defensa rival y los cara a cara. Lo que ninguna fuente permita verificar permanece como N/D.</p></form>
+<p class="smallnote">No hace falta cargar partidos ni cuotas. El análisis contrasta los patrones ofensivos con la defensa rival y los cara a cara. Lo que ninguna fuente permita verificar permanece como Sin dato publicado.</p></form>
 <div id="loading" class="loading">Consultando resultados, estadísticas y enfrentamientos históricos…<div class="bar"><span></span></div></div></section>
 <section id="error" class="panel"></section>
 <div id="report" class="hidden">
 <div class="sectionhead"><div><h3>Resumen de los equipos</h3><p id="reportMeta">—</p></div><button class="secondary" id="printBtn" type="button">Imprimir informe</button></div>
 <div id="teamCards" class="grid2"></div>
 <div class="sectionhead"><div><h3>Coincidencias entre los dos equipos</h3><p>El sistema evalúa automáticamente los mercados y muestra las tendencias que se repiten en ambos equipos. Cada resultado indica aciertos y partidos con dato disponible.</p></div></div><div id="shared" class="shared"></div>
-<div class="sectionhead"><div><h3>Últimos 10 partidos · tiros, tiros a puerta, córners y tarjetas</h3><p>Comparación de promedios del equipo, del rival y totales, más frecuencias por línea. Cada promedio indica cuántos partidos tienen dato publicado; lo que falta se muestra como N/D, nunca como cero.</p></div></div>
+<div class="sectionhead"><div><h3>Últimos 10 partidos · tiros, tiros a puerta, córners y tarjetas</h3><p>Comparación de promedios del equipo, del rival y totales, más frecuencias por línea. Cada promedio indica cuántos partidos tienen dato publicado; lo que falta se muestra como Sin dato publicado, nunca como cero.</p></div></div>
 <div class="tablewrap"><table><thead><tr><th>Indicador</th><th id="team1Head">Equipo 1</th><th id="team2Head">Equipo 2</th></tr></thead><tbody id="teamMetrics"></tbody></table></div>
-<div class="sectionhead"><div><h3>Cara a cara · últimos tres años</h3><p>Se consultan TotalCorner y Futbol24 en paralelo y se combinan los partidos verificados de los últimos tres años. Se comparan resultados, goles, primer gol, primer tiempo, tarjetas, córners, tiros y tiros a puerta. N/D significa que las fuentes no permitieron verificar ese dato para el encuentro.</p><p id="h2hMeta">—</p></div></div>
+<div class="sectionhead"><div><h3>Cara a cara · últimos tres años</h3><p>Se combinan resultados verificados de Statarea, ScoutPicks, TotalCorner, Futbol24 y otras fuentes. Se comparan resultados, goles, primer gol, primer tiempo, tarjetas, córners, tiros y tiros a puerta. Cada estadística conserva su cobertura real; los datos no publicados se identifican como “Sin dato publicado”.</p><p id="h2hMeta">—</p></div></div>
 <div class="sectionhead"><div><h3>Rachas y tendencias de cara a cara</h3><p>Frecuencias reales y racha consecutiva desde el enfrentamiento más reciente. La racha se interrumpe ante un fallo o un dato no publicado.</p></div></div><div id="h2hTrends" class="h2h-trend-grid"></div>
 <div id="h2hMetrics" class="tablewrap"></div>
 <div class="sectionhead"><div><h3>Partidos directos encontrados</h3><p>Se muestran todos los enfrentamientos recuperados dentro del período.</p></div></div><div id="h2hMatches" class="panel matches" style="padding:0"></div>
 <div class="sectionhead"><div><h3>Últimos partidos de cada equipo</h3><p>Marcador, rival y métricas publicadas para cada encuentro.</p></div></div>
 <div class="grid2"><div><h4 id="homeMatchesTitle"></h4><div id="homeMatches" class="panel matches" style="padding:0"></div></div><div><h4 id="awayMatchesTitle"></h4><div id="awayMatches" class="panel matches" style="padding:0"></div></div></div>
 <div class="sectionhead"><div><h3>Fuentes y cobertura</h3><p>Auditoría de dónde salen los datos utilizados en este informe.</p></div></div><div id="sources" class="panel sourcebox"></div>
-<div class="sectionhead"><div><h3>Mercados apostables verificados</h3><p>Solo se muestran mercados y líneas que OddsPapi confirma en al menos dos casas de apuestas habilitadas en tu plan. Se indica el nombre de cada casa y su cuota. Se admiten Más de y Menos de; si no hay cotizaciones verificables, no se inventan picks.</p></div></div><div id="bestPicks" class="best-picks"></div>
+<div class="sectionhead"><div><h3>Selecciones del modelo y cuotas verificadas</h3><p>Se separan los candidatos estadísticos del modelo de las apuestas que además tienen una cuota vigente confirmada en dos casas independientes. No se inventan líneas, probabilidades ni cuotas.</p></div></div><div id="bestPicks" class="best-picks"></div>
 </div>
 <footer>Football Edge · Herramienta estadística descriptiva. Las frecuencias históricas no garantizan resultados futuros. Datos de terceros sujetos a su cobertura, actualización y condiciones de uso.</footer>
 </div>
@@ -203,8 +203,8 @@ const fmt=v=>v===null||v===undefined||Number.isNaN(Number(v))?"—":(Number(v)%1
 const avg=(arr,key)=>{const a=arr.map(x=>x[key]).filter(v=>v!==null&&v!==undefined&&Number.isFinite(Number(v))).map(Number);return {value:a.length?a.reduce((s,v)=>s+v,0)/a.length:null,n:a.length};};
 const count=(arr,fn)=>{const a=arr.map(fn).filter(v=>v!==null&&v!==undefined);return {hit:a.filter(Boolean).length,n:a.length};};
 const lineCount=(arr,key,line,dir)=>{const a=arr.map(x=>x[key]).filter(v=>v!==null&&v!==undefined&&Number.isFinite(Number(v))).map(Number);return {hit:a.filter(v=>dir==="over"?v>line:v<line).length,n:a.length};};
-const ratio=o=>o.n?o.hit+"/"+o.n:"N/D";
-const averageText=(o,total)=>o.n?fmt(o.value)+' <span class="sub">promedio con dato en '+o.n+'/'+total+' partidos analizados</span>':"N/D";
+const ratio=o=>o.n?o.hit+"/"+o.n:"Sin dato";
+const averageText=(o,total)=>o.n?fmt(o.value)+' <span class="sub">promedio con dato en '+o.n+'/'+total+' partidos analizados</span>':"Sin dato publicado";
 const displayCount=(o,total)=>ratio(o)+' <span class="sub">dato disponible en '+o.n+'/'+total+' partidos analizados</span>';
 const pct=o=>o.n?Math.round(o.hit/o.n*100):null;
 function dateText(d){if(!d)return "—";const p=d.split("-");return p.length===3?p[2]+"/"+p[1]+"/"+p[0]:d;}
@@ -227,7 +227,7 @@ return defs.map(d=>{let c;if(d[3]==="bool")c=count(list,m=>m[d[1]]);else if(d[3]
 }
 function metricSummary(list){
 const bools=[["Ambos equipos anotan","both_teams_scored"],["Portería a cero","clean_sheet"],["Recibió al menos un gol","conceded_goal"],["Marcó primero","team_first_to_score"],["Recibió el primer gol","team_first_to_concede"]];
-const means=[["Goles a favor · promedio","team_goals"],["Goles recibidos · promedio","opponent_goals"],["Goles totales · promedio","total_goals"],["Tiros del equipo · promedio","team_shots"],["Tiros del rival · promedio","opponent_shots"],["Tiros totales · promedio","total_shots"],["Tiros a puerta del equipo · promedio","team_sot"],["Tiros a puerta del rival · promedio","opponent_sot"],["Tiros a puerta totales · promedio","total_sot"],["Córners del equipo · promedio","team_corners"],["Córners del rival · promedio","opponent_corners"],["Córners totales · promedio","total_corners"],["Amarillas del equipo · promedio","team_yellow"],["Amarillas del rival · promedio","opponent_yellow"],["Amarillas totales · promedio","total_yellow"],["Rojas del equipo · promedio","team_red"],["Rojas del rival · promedio","opponent_red"],["Rojas totales · promedio","total_red"]];
+const means=[["Goles a favor · promedio","team_goals"],["Goles recibidos · promedio","opponent_goals"],["Goles totales · promedio","total_goals"],["Tarjetas totales · promedio","total_cards"],["Tiros del equipo · promedio","team_shots"],["Tiros del rival · promedio","opponent_shots"],["Tiros totales · promedio","total_shots"],["Tiros a puerta del equipo · promedio","team_sot"],["Tiros a puerta del rival · promedio","opponent_sot"],["Tiros a puerta totales · promedio","total_sot"],["Córners del equipo · promedio","team_corners"],["Córners del rival · promedio","opponent_corners"],["Córners totales · promedio","total_corners"],["Amarillas del equipo · promedio","team_yellow"],["Amarillas del rival · promedio","opponent_yellow"],["Amarillas totales · promedio","total_yellow"],["Rojas del equipo · promedio","team_red"],["Rojas del rival · promedio","opponent_red"],["Rojas totales · promedio","total_red"]];
 return {bools:bools.map(x=>({label:x[0],count:count(list,m=>m[x[1]])})),lines:marketRows(list),means:means.map(x=>({label:x[0],average:avg(list,x[1])}))};
 }
 function sharedPatterns(a,b){if(a.length<5||b.length<5)return [];const ma=marketRows(a),mb=marketRows(b),out=[];for(let i=0;i<ma.length;i++){const x=ma[i].count,y=mb[i].count,px=pct(x),py=pct(y);if(x.n>=5&&y.n>=5&&px>=60&&py>=60)out.push({label:ma[i].label,a:x,b:y,pa:px,pb:py,key:ma[i].key,line:ma[i].line,mode:ma[i].mode});}return out.sort((x,y)=>(y.pa+y.pb)-(x.pa+x.pb));}
@@ -247,16 +247,16 @@ function renderShared(d){
  $("shared").innerHTML=items.length?items.map(x=>'<article class="shareditem"><strong>'+esc(x.label)+'</strong><span>'+esc(d.home_name)+': '+ratio(x.a)+' ('+x.pa+'%) · '+esc(d.away_name)+': '+ratio(x.b)+' ('+x.pb+'%)</span><span class="sub">Dato disponible en '+x.a.n+'/'+a.length+' y '+x.b.n+'/'+b.length+' partidos'+(a.length<10||b.length<10?' · muestra parcial':'')+'</span>'+renderEvidence(d.home_name,a,x)+renderEvidence(d.away_name,b,x)+'</article>').join(''):'<div class="empty">No hay tendencias compartidas que superen el criterio mínimo de cinco datos verificables por equipo. Las muestras disponibles fueron '+a.length+'/10 y '+b.length+'/10; revisá los marcadores y estadísticas individuales.</div>';
 }
 
-function matchInfo(m){const p=[];if(m.total_goals!==null&&m.total_goals!==undefined){p.push(m.total_goals+" goles totales");p.push(m.total_goals>0?"Más de 0,5 goles: CUMPLE":"Más de 0,5 goles: NO CUMPLE");}if(m.team_shots!==null&&m.team_shots!==undefined)p.push(m.team_shots+" tiros equipo");if(m.opponent_shots!==null&&m.opponent_shots!==undefined)p.push(m.opponent_shots+" tiros rival");if(m.total_shots!==null&&m.total_shots!==undefined)p.push(m.total_shots+" tiros totales");if(m.team_sot!==null&&m.team_sot!==undefined)p.push(m.team_sot+" tiros a puerta equipo");if(m.opponent_sot!==null&&m.opponent_sot!==undefined)p.push(m.opponent_sot+" tiros a puerta rival");if(m.total_sot!==null&&m.total_sot!==undefined)p.push(m.total_sot+" tiros a puerta totales");if(m.team_corners!==null&&m.team_corners!==undefined)p.push(m.team_corners+" córners equipo");if(m.opponent_corners!==null&&m.opponent_corners!==undefined)p.push(m.opponent_corners+" córners rival");if(m.total_corners!==null&&m.total_corners!==undefined)p.push(m.total_corners+" córners totales");if(m.team_yellow!==null&&m.team_yellow!==undefined)p.push(m.team_yellow+" amarillas equipo");if(m.opponent_yellow!==null&&m.opponent_yellow!==undefined)p.push(m.opponent_yellow+" amarillas rival");if(m.total_yellow!==null&&m.total_yellow!==undefined)p.push(m.total_yellow+" amarillas totales");if(m.team_red!==null&&m.team_red!==undefined)p.push(m.team_red+" rojas equipo");if(m.opponent_red!==null&&m.opponent_red!==undefined)p.push(m.opponent_red+" rojas rival");if(m.total_red!==null&&m.total_red!==undefined)p.push(m.total_red+" rojas totales");return p.join(" · ")||"Estadísticas no publicadas";}
+function matchInfo(m){const p=[];if(m.total_goals!==null&&m.total_goals!==undefined){p.push(m.total_goals+" goles totales");p.push(m.total_goals>0?"Más de 0,5 goles: CUMPLE":"Más de 0,5 goles: NO CUMPLE");}if(m.team_shots!==null&&m.team_shots!==undefined)p.push(m.team_shots+" tiros equipo");if(m.opponent_shots!==null&&m.opponent_shots!==undefined)p.push(m.opponent_shots+" tiros rival");if(m.total_shots!==null&&m.total_shots!==undefined)p.push(m.total_shots+" tiros totales");if(m.team_sot!==null&&m.team_sot!==undefined)p.push(m.team_sot+" tiros a puerta equipo");if(m.opponent_sot!==null&&m.opponent_sot!==undefined)p.push(m.opponent_sot+" tiros a puerta rival");if(m.total_sot!==null&&m.total_sot!==undefined)p.push(m.total_sot+" tiros a puerta totales");if(m.team_corners!==null&&m.team_corners!==undefined)p.push(m.team_corners+" córners equipo");if(m.opponent_corners!==null&&m.opponent_corners!==undefined)p.push(m.opponent_corners+" córners rival");if(m.total_corners!==null&&m.total_corners!==undefined)p.push(m.total_corners+" córners totales");if(m.team_yellow!==null&&m.team_yellow!==undefined)p.push(m.team_yellow+" amarillas equipo");if(m.opponent_yellow!==null&&m.opponent_yellow!==undefined)p.push(m.opponent_yellow+" amarillas rival");if(m.total_yellow!==null&&m.total_yellow!==undefined)p.push(m.total_yellow+" amarillas totales");if(m.team_red!==null&&m.team_red!==undefined)p.push(m.team_red+" rojas equipo");if(m.opponent_red!==null&&m.opponent_red!==undefined)p.push(m.opponent_red+" rojas rival");if(m.total_red!==null&&m.total_red!==undefined)p.push(m.total_red+" rojas totales");if(m.total_cards!==null&&m.total_cards!==undefined)p.push(m.total_cards+" tarjetas totales");return p.join(" · ")||"Estadísticas no publicadas";}
 function renderMatchList(el,list){if(!list.length){el.innerHTML='<div class="empty">No se recuperaron partidos en las fuentes consultadas.</div>';return;}el.innerHTML=list.map(m=>{const nivel=m.verification_level==="two-source-consensus"?"CONSENSO · 2+ sitios":(m.source_checks||[]).length+" comprobaciones de página";const links=(m.source_urls||[]).map(u=>'<a href="'+esc(u)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");return '<div class="match"><div class="date">'+dateText(m.date)+'</div><div><div>'+esc(m.home)+' — '+esc(m.away)+'</div><div class="details">'+(m.team_side==="home"?"Local":"Visitante")+' · '+esc(m.competition||"")+' · '+esc(matchInfo(m))+' · '+esc(nivel)+' · '+esc((m.sources||[]).join(", ")||"no identificada")+(links?" · "+links:"")+'</div></div><div class="score">'+m.home_goals+'-'+m.away_goals+'</div></div>';}).join("");}
 function renderH2HTrends(d){
   const status=d.h2h_source_status||{};
   const pill=(label,entry)=>'<div class="source-pill"><span>'+esc(label)+'</span><b>'+esc(entry?.matches??0)+' partidos</b></div>';
-  const sourceSummary='<div class="h2h-source-status">'+pill("TotalCorner",status.totalcorner)+pill("Futbol24",status.futbol24)+pill("Búsqueda web independiente",status.general_public)+
+  const sourceSummary='<div class="h2h-source-status">'+pill("Statarea",status.statarea)+pill("ScoutPicks",status.scoutpicks)+pill("ScoutPicks · estadísticas recientes",status.scoutpicks_team_stats)+pill("TotalCorner",status.totalcorner)+pill("Futbol24",status.futbol24)+pill("Búsqueda web independiente",status.general_public)+
     '<div class="source-pill"><span>H2H combinados</span><b>'+esc(status.final_h2h_matches??d.h2h?.length??0)+' partidos</b></div></div>';
   const metrics=d.h2h_trends?.metrics||[];
   if(!d.h2h?.length){
-    const errors=[...(status.totalcorner?.errors||[]),...(status.futbol24?.errors||[]),...(status.general_public?.errors||[])];
+    const errors=[...(status.statarea?.errors||[]),...(status.scoutpicks?.errors||[]),...(status.scoutpicks_team_stats?.errors||[]),...(status.totalcorner?.errors||[]),...(status.futbol24?.errors||[]),...(status.general_public?.errors||[])];
     $("h2hTrends").innerHTML=sourceSummary+
       '<div class="empty"><b>No se encontraron enfrentamientos directos verificables en estos tres años.</b>'+
       '<p>Esto no significa que nunca hayan jugado. Las fuentes consultadas no permitieron recuperar y validar los resultados.</p>'+
@@ -288,9 +288,9 @@ function renderH2HTrends(d){
   $("h2hTrends").innerHTML=sourceSummary+[...grouped.entries()].map(([group,items])=>
     '<article class="h2h-trend-card"><h4>'+esc(group)+'</h4>'+
     items.map(item=>{
-      const ratio=item.available?item.hits+'/'+item.available:'N/D';
-      const percentage=item.percentage===null||item.percentage===undefined?'N/D':item.percentage+'%';
-      const streak=item.current_streak===null||item.current_streak===undefined?'N/D':item.current_streak+' partidos';
+      const ratio=item.available?item.hits+'/'+item.available:'Sin dato';
+      const percentage=item.percentage===null||item.percentage===undefined?'Sin dato':item.percentage+'%';
+      const streak=item.current_streak===null||item.current_streak===undefined?'No calculable':item.current_streak+' partidos';
       const width=Math.max(0,Math.min(100,Number(item.percentage||0)));
       return '<div class="h2h-trend-row"><span class="trend-label">'+esc(item.label)+
         '<span class="trend-detail">Aciertos: '+ratio+' ('+percentage+') · racha actual: '+streak+
@@ -301,37 +301,43 @@ function renderH2HTrends(d){
   ).join('')+averageHtml;
 }
 function renderBestPicks(d){
- const betting=d.betting_status||{},picks=Array.isArray(d.best_picks)?d.best_picks:[];
- if(!picks.length){
-   const message=betting.message||"No hay una selección que supere el análisis y tenga la misma línea y el mismo lado cotizados en al menos dos casas habilitadas.";
-   $("bestPicks").innerHTML='<div class="empty"><b>No hay picks apostables verificados.</b><p>'+esc(message)+'</p><p>Las estadísticas históricas se muestran por separado. No se convierten en una apuesta si la casa no ofrece esa línea y ese lado exactos.</p></div>';
-   return;
- }
- const cards=picks.map(p=>{
-   const period=p.period==="first_half"?"1er tiempo":p.period==="second_half"?"2º tiempo":"tiempo completo";
-   const books=(p.bookmakers||[]).map(book=>
-     '<div class="pick-component"><div class="component-head"><span>'+esc(book.name)+'</span><b>'+Number(book.price).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:3})+'</b></div></div>'
-   ).join('');
-   const evidence=(p.evidence||[]).map(item=>
-     '<span>'+esc(item.sample)+': <b>'+esc(item.hits)+'/'+esc(item.total)+'</b> ('+esc(item.observed_percent)+'%)</span>'
-   ).join(' · ');
-   const captured=p.captured_at?new Date(p.captured_at).toLocaleString('es-AR'):"hora de captura no informada";
-   return '<article class="pick-card"><div class="pick-card-top"><span class="pick-rank">PICK '+esc(p.rank)+'</span><span class="pick-quality">'+esc(p.bookmaker_count)+' casas</span></div>'+
-     '<h4>'+esc(p.selection_label)+'</h4><div class="component-list">'+books+'</div>'+
-     '<div class="pick-note"><b>Frecuencia histórica observada: '+esc(p.observed_percent)+'%</b> · muestra '+esc(p.sample_size)+' registros. '+esc(evidence)+
-     '<br>'+esc(period)+' · cuotas capturadas: '+esc(captured)+'.</div>'+
-     '<div class="pick-note">'+esc(p.explanation||"La línea y el lado se cotejaron con las cuotas publicadas.")+'</div></article>';
+ const betting=d.betting_status||{},picks=Array.isArray(d.best_picks)?d.best_picks:[],models=Array.isArray(d.model_picks)?d.model_picks:[];
+ const modelCards=models.map((p,i)=>{
+   const evidence=(p.supporting_evidence||[]).map(x=>'<span>'+esc(x)+'</span>').join(' · ');
+   const counter=(p.counter_evidence||[]).map(x=>'<span>'+esc(x)+'</span>').join(' · ');
+   return '<article class="pick-card"><div class="pick-card-top"><span class="pick-rank">CANDIDATO '+(i+1)+'</span><span class="pick-quality">'+esc(p.fit_label||p.evidence_quality||"")+'</span></div>'+
+     '<h4>'+esc(p.market)+'</h4><div class="pick-note"><b>Índice de evidencia: '+esc(p.fit_index_percent)+' / 100</b> · No es una probabilidad ni una cuota. Muestra reciente: '+esc(p.sample_size)+' partidos.</div>'+
+     '<div class="pick-note">A favor: '+(evidence||"Sin evidencia adicional.")+(counter?"<br>En contra: "+counter:"")+'</div>'+
+     '<div class="pick-note">'+esc(p.explanation||"")+'</div>'+
+     '<div class="pick-note"><b>Antes de apostar:</b> confirmar que tu casa ofrece exactamente este mercado, lado y línea y revisar su cuota.</div></article>';
  }).join('');
- $("bestPicks").innerHTML='<div class="empty" style="grid-column:1/-1">'+esc(betting.message||"Cada selección coincide con la línea y el lado cotizados por las casas independientes indicadas.")+'</div>'+cards;
+ const modelBlock=models.length
+   ? '<h4 class="subsection-title">Candidatos estadísticos del modelo · sin cuota actual confirmada</h4><p class="sub">Se ordenan por el ajuste entre ataque, defensa rival y H2H. El índice no representa una probabilidad de acierto ni sustituye una cuota real.</p>'+modelCards
+   : '<div class="empty">El modelo no encontró candidatos que superen los filtros mínimos de evidencia. No fuerza picks.</div>';
+ const liveBlock=picks.length?picks.map(p=>{
+    const period=p.period==="first_half"?"1er tiempo":p.period==="second_half"?"2º tiempo":"tiempo completo";
+    const books=(p.bookmakers||[]).map(book=>
+      '<div class="pick-component"><div class="component-head"><span>'+esc(book.name)+'</span><b>'+Number(book.price).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:3})+'</b></div></div>'
+    ).join('');
+    const evidence=(p.evidence||[]).map(item=>
+      '<span>'+esc(item.sample)+': <b>'+esc(item.hits)+'/'+esc(item.total)+'</b> ('+esc(item.observed_percent)+'%)</span>'
+    ).join(' · ');
+    const captured=p.captured_at?new Date(p.captured_at).toLocaleString('es-AR'):"hora de captura no informada";
+    return '<article class="pick-card"><div class="pick-card-top"><span class="pick-rank">PICK VERIFICADO '+esc(p.rank)+'</span><span class="pick-quality">'+esc(p.bookmaker_count)+' casas</span></div>'+
+      '<h4>'+esc(p.selection_label)+'</h4><div class="component-list">'+books+'</div>'+
+      '<div class="pick-note"><b>Frecuencia histórica observada: '+esc(p.observed_percent)+'%</b> · muestra '+esc(p.sample_size)+' registros. '+esc(evidence)+
+      '<br>'+esc(period)+' · cuotas capturadas: '+esc(captured)+'.</div>'+
+      '<div class="pick-note">'+esc(p.explanation||"La línea y el lado se cotejaron con las cuotas publicadas.")+'</div></article>';
+  }).join(''):'<div class="empty"><b>No hay cuotas actuales verificadas.</b><p>'+esc(betting.message||"La fuente de cuotas no entregó líneas vigentes para este partido.")+'</p></div>';
+ $("bestPicks").innerHTML='<h4 class="subsection-title">Apuestas con cuota verificada</h4>'+liveBlock+modelBlock;
 }
-
 function renderH2H(d){
   renderH2HTrends(d);
   const coverage=d.stats_coverage?.h2h_home||{};
-  const names={shots:"tiros",shots_on_target:"tiros a puerta",corners:"córners",yellow_cards:"amarillas",red_cards:"rojas"};
-  const coverageText=Object.entries(names).map(([key,label])=>label+" "+(coverage[key]?.available??0)+"/"+(coverage[key]?.total??d.h2h.length)).join(" · ");
+  const names={shots:"tiros",shots_on_target:"tiros a puerta",corners:"córners",yellow_cards:"amarillas",red_cards:"rojas",total_cards:"tarjetas totales"};
+  const coverageText=Object.entries({...names,total_cards:"tarjetas totales"}).map(([key,label])=>label+" "+(coverage[key]?.available??0)+"/"+(coverage[key]?.total??d.h2h.length)).join(" · ");
   $("h2hMeta").textContent=d.h2h.length+" enfrentamientos verificados · "+dateText(d.h2h_period.from)+" a "+dateText(d.h2h_period.to)+
-    (coverageText?" · cobertura de estadísticas: "+coverageText:"")+". N/D significa dato no verificable en las fuentes consultadas.";
+    (coverageText?" · cobertura de estadísticas: "+coverageText:"")+". Sin dato publicado significa dato no verificable en las fuentes consultadas.";
   if(!d.h2h.length){
     $("h2hMetrics").innerHTML='<div class="empty">No hay partidos directos verificados para listar en este período.</div>';
     $("h2hMatches").innerHTML='<div class="empty">Revisá el diagnóstico de las dos fuentes H2H arriba.</div>';
@@ -340,12 +346,12 @@ function renderH2H(d){
   const aa=cells(d.h2h_home),bb=cells(d.h2h_away);
   const rows=aa.map((item,index)=>"<tr><td>"+esc(item.label)+"</td><td class='count'>"+item.html+"</td><td class='count'>"+(bb[index]?.html||"—")+"</td></tr>").join("");
   $("h2hMetrics").innerHTML="<table><thead><tr><th>Indicador H2H</th><th>"+esc(d.home_name)+"</th><th>"+esc(d.away_name)+"</th></tr></thead><tbody>"+rows+"</tbody></table>";
-  const formatValue=v=>v===null||v===undefined?"N/D":fmt(v);
+  const formatValue=v=>v===null||v===undefined?"Sin dato publicado":fmt(v);
   $("h2hMatches").innerHTML=d.h2h.map((match,index)=>{
     const first=d.h2h_home[index]||{},second=d.h2h_away[index]||{};
     const values=[["Tiros",first.team_shots,second.team_shots],["Tiros a puerta",first.team_sot,second.team_sot],
       ["Córners",first.team_corners,second.team_corners],["Amarillas",first.team_yellow,second.team_yellow],
-      ["Rojas",first.team_red,second.team_red]];
+      ["Rojas",first.team_red,second.team_red],["Tarjetas totales",first.team_cards,second.team_cards]];
     const stats=values.map(stat=>stat[0]+": "+formatValue(stat[1])+"–"+formatValue(stat[2])).join(" · ");
     const links=(match.source_urls||[]).map(url=>'<a href="'+esc(url)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");
     return '<div class="match"><div class="date">'+dateText(match.date)+'</div><div><div>'+esc(match.home)+' — '+esc(match.away)+'</div>'+
@@ -354,7 +360,7 @@ function renderH2H(d){
       '</div><div class="score">'+match.home_goals+'-'+match.away_goals+'</div></div>';
   }).join('');
 }
-function renderSources(d){const t=d.data_totals,src=(d.sources||[]).map(s=>'<span class="tag">'+esc(s)+'</span>').join(""),errs=(d.source_errors||[]).map(s=>'<div>Advertencia de fuente: '+esc(s)+'</div>').join(""),conflicts=d.history_status?.excluded_score_conflicts||0;$("sources").innerHTML="<div><b>Fuentes consultadas</b><br>"+(src||"Sin fuentes confirmadas")+"</div><p>Control de calidad: "+conflicts+" marcadores contradictorios excluidos. No se incluyen partidos futuros ni selecciones automáticas por similitud de nombres.</p><p>Registros cargados: Statz "+fmt(t.statz_rows||0)+" · Football Charts "+fmt(t.football_charts_rows)+" · football-data.co.uk "+fmt(t.football_data_rows)+" · open-matchday "+fmt(t.open_matchday_rows||0)+" · H2H TotalCorner "+fmt(t.totalcorner_h2h_rows||0)+" · H2H Futbol24 "+fmt(t.futbol24_h2h_rows||0)+" · informes públicos de partidos "+fmt(t.public_match_stats_rows||0)+" · partidos fusionados "+fmt(t.merged_rows)+".</p><p>"+esc(d.coverage_note||"")+"</p><p>Última consulta: "+esc(new Date(d.updated_at).toLocaleString("es-AR"))+"</p>"+errs+'<p>Los resultados históricos se recuperan de páginas y CSV públicos. Si una fuente devuelve menos de diez encuentros, el informe conserva la muestra parcial y muestra su tamaño real. Las estadísticas se añaden solo al coincidir equipos, fecha y marcador. El H2H se limita a los últimos tres años. Los datos no publicados o contradictorios quedan como N/D. Los mercados apostables requieren cuotas verificadas en al menos dos casas independientes disponibles en OddsPapi.</p><p>Fuente adicional: <a href="https://statz.ai" target="_blank" rel="noreferrer">Statz</a>.</p><p>Fuentes públicas: <a href="https://statz.ai" target="_blank" rel="noreferrer">Statz</a> · <a href="https://www.football-charts.com/dataset" target="_blank" rel="noreferrer">Football Charts</a> · <a href="https://www.football-data.co.uk/" target="_blank" rel="noreferrer">football-data.co.uk</a> · <a href="https://github.com/oladeeayo/open-matchday" target="_blank" rel="noreferrer">open-matchday</a> · informes públicos de partido verificados.</p>';}
+function renderSources(d){const t=d.data_totals,src=(d.sources||[]).map(s=>'<span class="tag">'+esc(s)+'</span>').join(""),errs=(d.source_errors||[]).map(s=>'<div>Advertencia de fuente: '+esc(s)+'</div>').join(""),conflicts=d.history_status?.excluded_score_conflicts||0;$("sources").innerHTML="<div><b>Fuentes consultadas</b><br>"+(src||"Sin fuentes confirmadas")+"</div><p>Control de calidad: "+conflicts+" marcadores contradictorios excluidos. No se incluyen partidos futuros ni selecciones automáticas por similitud de nombres.</p><p>Registros cargados: Statz "+fmt(t.statz_rows||0)+" · Football Charts "+fmt(t.football_charts_rows)+" · football-data.co.uk "+fmt(t.football_data_rows)+" · open-matchday "+fmt(t.open_matchday_rows||0)+" · H2H TotalCorner "+fmt(t.totalcorner_h2h_rows||0)+" · H2H Futbol24 "+fmt(t.futbol24_h2h_rows||0)+" · H2H Statarea "+fmt(t.statarea_h2h_rows||0)+" · H2H ScoutPicks "+fmt(t.scoutpicks_h2h_rows||0)+" · estadísticas recientes ScoutPicks "+fmt(t.scoutpicks_team_stats_rows||0)+" · estadísticas ESPN "+fmt(t.espn_stats_rows||0)+" · informes públicos de partidos "+fmt(t.public_match_stats_rows||0)+" · partidos fusionados "+fmt(t.merged_rows)+".</p><p>"+esc(d.coverage_note||"")+"</p><p>Última consulta: "+esc(new Date(d.updated_at).toLocaleString("es-AR"))+"</p>"+errs+'<p>Los resultados históricos se recuperan de páginas y CSV públicos. Si una fuente devuelve menos de diez encuentros, el informe conserva la muestra parcial y muestra su tamaño real. Las estadísticas se añaden solo al coincidir equipos, fecha y marcador. El H2H se limita a los últimos tres años. Los datos no publicados o contradictorios quedan como Sin dato publicado. Los mercados apostables requieren cuotas verificadas en al menos dos casas independientes disponibles en OddsPapi.</p><p>Fuente adicional: <a href="https://statz.ai" target="_blank" rel="noreferrer">Statz</a>.</p><p>Fuentes públicas: <a href="https://statz.ai" target="_blank" rel="noreferrer">Statz</a> · <a href="https://www.football-charts.com/dataset" target="_blank" rel="noreferrer">Football Charts</a> · <a href="https://www.football-data.co.uk/" target="_blank" rel="noreferrer">football-data.co.uk</a> · <a href="https://github.com/oladeeayo/open-matchday" target="_blank" rel="noreferrer">open-matchday</a> · informes públicos de partido verificados.</p>';}
 function showReport(d){reportData=d;$("report").classList.remove("hidden");$("reportMeta").textContent="Muestra verificada: "+d.home_name+" "+d.home_last10.length+"/10 · "+d.away_name+" "+d.away_last10.length+"/10 · "+(d.history_status?.excluded_score_conflicts||0)+" partidos excluidos por marcadores contradictorios · consulta "+new Date(d.updated_at).toLocaleString("es-AR");renderCards(d);renderShared(d);metricTable(d.home_last10,d.away_last10);renderH2H(d);renderSources(d);renderBestPicks(d);$("homeMatchesTitle").textContent=d.home_name;$("awayMatchesTitle").textContent=d.away_name;renderMatchList($("homeMatches"),d.home_last10);renderMatchList($("awayMatches"),d.away_last10);$("report").scrollIntoView({behavior:"smooth",block:"start"});}
 $("searchForm").addEventListener("submit",async e=>{e.preventDefault();const home=$("home").value.trim(),away=$("away").value.trim();$("error").style.display="none";$("report").classList.add("hidden");$("loading").classList.add("on");$("analyzeBtn").disabled=true;try{const data=await requestAnalysis(home,away);$("loading").classList.remove("on");if(!data.ok){let sug="";if(data.home_suggestions?.length)sug+="<p>Opciones para "+esc(home)+": "+data.home_suggestions.map(esc).join(", ")+"</p>";if(data.away_suggestions?.length)sug+="<p>Opciones para "+esc(away)+": "+data.away_suggestions.map(esc).join(", ")+"</p>";const src=(data.source_errors||[]).map(x=>"<li>"+esc(x)+"</li>").join("");const counts=data.current_matches_found?"<p>Partidos actuales verificados: "+esc(home)+" "+data.current_matches_found.home+"/10 · "+esc(away)+" "+data.current_matches_found.away+"/10.</p>":"";$("error").innerHTML="<b>"+esc(data.error||"No se pudo completar el análisis.")+"</b>"+counts+sug+(src?"<p>Problemas al consultar fuentes:</p><ul>"+src+"</ul>":"")+"<p>No se sustituyeron partidos recientes por registros antiguos. El informe no se muestra hasta poder verificar los encuentros actuales.</p>";$("error").style.display="block";return;}showReport(data);}catch(err){$("loading").classList.remove("on");$("error").innerHTML="<b>No se pudo conectar con el servicio de análisis.</b><p>"+esc(err.message||"Error de conexión")+"</p><p>El servicio gratuito puede tardar en reactivarse después de períodos sin uso. Volvé a pulsar Analizar.</p>";$("error").style.display="block";}finally{$("analyzeBtn").disabled=false;}});
 $("printBtn").addEventListener("click",()=>window.print());

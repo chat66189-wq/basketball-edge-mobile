@@ -10,7 +10,7 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         )
 
     def test_h2h_renderer_uses_a_non_shadowed_formatter(self):
-        self.assertIn('const formatValue=v=>v===null||v===undefined?"N/D":fmt(v);', self.html)
+        self.assertIn('const formatValue=v=>v===null||v===undefined?"Sin dato publicado":fmt(v);', self.html)
         self.assertIn(
             'values.map(stat=>stat[0]+": "+formatValue(stat[1])+"–"+formatValue(stat[2]))',
             self.html,
@@ -24,9 +24,12 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn('id="h2hTrends"', self.html)
         self.assertIn('id="h2hMatches"', self.html)
         self.assertIn('id="bestPicks"', self.html)
-        self.assertIn("Mercados apostables verificados", self.html)
+        self.assertIn("Selecciones del modelo y cuotas verificadas", self.html)
         self.assertIn("h2h_source_status", self.html)
         self.assertIn("Búsqueda web independiente", self.html)
+        self.assertIn('pill("Statarea",status.statarea)', self.html)
+        self.assertIn('pill("ScoutPicks",status.scoutpicks)', self.html)
+        self.assertIn("Tarjetas totales", self.html)
         self.assertIn("El historial queda visible debajo", self.html)
 
     def test_only_verified_odds_markets_are_rendered(self):
@@ -34,9 +37,12 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn("selection_label", self.html)
         self.assertIn("bookmaker_count", self.html)
         self.assertIn("cuotas capturadas:", self.html)
-        self.assertIn("No hay picks apostables verificados", self.html)
+        self.assertIn("No hay cuotas actuales verificadas", self.html)
         self.assertNotIn("markets.map", self.html)
-        self.assertNotIn("fit_index_percent", self.html)
+        self.assertIn("model_picks", self.html)
+        self.assertIn("Candidatos estadísticos del modelo", self.html)
+        self.assertIn("No es una probabilidad ni una cuota", self.html)
+        self.assertIn("fit_index_percent", self.html)
 
 
 if __name__ == "__main__":

@@ -27,10 +27,10 @@ jobs:
         run: python -m compileall -q football_edge_api.py
 
       - name: Detect undefined backend names
-        run: ruff check --select F821 football_edge_api.py tests/test_football_backend.py
+        run: ruff check --select F821 football_edge_api.py tests
 
       - name: Run unit and public-source integration tests
-        run: python -m unittest discover -s tests -p "test_football_backend.py" -v
+        run: python -m unittest discover -s tests -p "test_football_*.py" -v
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -82,12 +82,12 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.14.0" and health.get("ok") is True:
+                      if health.get("version") == "1.15.0" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
               else:
-                  raise SystemExit("Feature API did not start with expected version 1.14.0.")
+                  raise SystemExit("Feature API did not start with expected version 1.15.0.")
 
               origin = "https://football-edge-mobile.onrender.com"
               with request("/api/health", headers={"Origin": origin}) as response:
@@ -159,7 +159,7 @@ jobs:
                   if not cutoff <= match_date <= current:
                       raise SystemExit("H2H match outside three-year window: " + match["date"])
 
-              print("Feature API 1.14.0: healthy; CORS and preflight: OK.")
+              print("Feature API 1.15.0: healthy; CORS and preflight: OK.")
               print(f"Recent matches: Barcelona {len(home)}/10; Manchester City {len(away)}/10.")
               print(f"Verified H2H matches in three years: {len(h2h)}.")
               print("Real stats coverage:")
@@ -221,6 +221,121 @@ jobs:
                   for url in source_urls
               })
               print("Real Betis/Como friendly H2H regression: PASS", friendly_row["date"], friendly_row["home_goals"], friendly_row["away_goals"], "sources:", hosts, "verification:", verification_level)
+
+              # Regression for Guadalajara–Monterrey: all eight Liga MX H2H
+              # meetings inside the rolling three-year window must be retained.
+              guada_payload = json.dumps({"home": "Guadalajara", "away": "Monterrey"}).encode("utf-8")
+              try:
+                  with request("/api/analyze", method="POST", headers=headers, data=guada_payload, timeout=300) as response:
+                      guada_result = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  detail = exc.read().decode("utf-8", "replace")[:2500]
+                  raise SystemExit(f"Guadalajara/Monterrey analysis returned HTTP {exc.code}: {detail}")
+              if guada_result.get("ok") is not True:
+                  raise SystemExit("Guadalajara/Monterrey analysis failed: " + json.dumps(guada_result, ensure_ascii=False)[:3000])
+              print("Guadalajara/Monterrey source diagnostics:", json.dumps({
+                  "h2h_count": len(guada_result.get("h2h") or []),
+                  "h2h_source_status": guada_result.get("h2h_source_status"),
+                  "source_totals": guada_result.get("source_totals"),
+                  "source_errors": guada_result.get("source_errors"),
+                  "stats_coverage": guada_result.get("stats_coverage"),
+              }, ensure_ascii=False, default=str)[:18000])
+
+              from collections import Counter
+              def club_key(value):
+                  value = str(value or "").casefold()
+                  value = "".join(ch for ch in value if ch.isalnum())
+                  if "guadalajara" in value or "chivas" in value:
+                      return "G"
+                  if "monterrey" in value or "rayados" in value:
+                      return "M"
+                  return value
+
+              signature_counts = Counter()
+              for row in guada_result.get("h2h") or []:
+                  h, a = club_key(row.get("home")), club_key(row.get("away"))
+                  if {h, a} == {"G", "M"}:
+                      signature_counts[(h, row.get("home_goals"), row.get("away_goals"), a)] += 1
+              expected_signatures = {
+                  ("G", 1, 1, "M"): 2,
+                  ("M", 0, 0, "G"): 1,
+                  ("M", 0, 1, "G"): 1,
+                  ("M", 2, 3, "G"): 1,
+                  ("G", 4, 2, "M"): 1,
+                  ("M", 3, 1, "G"): 1,
+                  ("M", 0, 2, "G"): 1,
+              }
+              missing_h2h = {
+                  str(signature): count - signature_counts[signature]
+                  for signature, count in expected_signatures.items()
+                  if signature_counts[signature] < count
+              }
+              if missing_h2h:
+                  raise SystemExit(
+                      "Guadalajara/Monterrey is missing known H2H scorelines: "
+                      + json.dumps(missing_h2h, ensure_ascii=False)
+                      + "; actual=" + json.dumps([{"signature": list(signature), "count": count} for signature, count in signature_counts.items()], ensure_ascii=False)
+                  )
+              guada_h2h = guada_result.get("h2h") or []
+              if len(guada_h2h) < 8:
+                  raise SystemExit(f"Expected at least 8 H2H meetings in three years; got {len(guada_h2h)}.")
+              # Reject accidental duplicate fixtures with one-day UTC/local date shifts.
+              ordered_h2h = sorted(guada_h2h, key=lambda row: row.get("date") or "")
+              for index, first in enumerate(ordered_h2h):
+                  for second in ordered_h2h[index + 1:]:
+                      same_event = (
+                          club_key(first.get("home")) == club_key(second.get("home"))
+                          and club_key(first.get("away")) == club_key(second.get("away"))
+                          and first.get("home_goals") == second.get("home_goals")
+                          and first.get("away_goals") == second.get("away_goals")
+                      )
+                      if same_event:
+                          from datetime import date
+                          day_delta = abs((date.fromisoformat(first["date"]) - date.fromisoformat(second["date"])).days)
+                          if day_delta <= 1:
+                              raise SystemExit("Duplicate H2H event appears on adjacent local/UTC dates: "
+                                               + first["date"] + " / " + second["date"])
+
+              guada_coverage = (guada_result.get("stats_coverage") or {}).get("h2h_home") or {}
+              for category in ("corners", "total_cards"):
+                  item = guada_coverage.get(category) or {}
+                  available = int(item.get("available") or 0)
+                  total = int(item.get("total") or 0)
+                  if available < 8 or total < 8:
+                      raise SystemExit(
+                          f"Guadalajara/Monterrey H2H needs at least 8 real {category} records: "
+                          + json.dumps(item, ensure_ascii=False)
+                      )
+              model_picks = guada_result.get("model_picks")
+              if not isinstance(model_picks, list) or not model_picks:
+                  raise SystemExit("The evidence model returned no statistical candidates for Guadalajara/Monterrey.")
+              for candidate in model_picks:
+                  score = candidate.get("fit_index_percent")
+                  if not candidate.get("market") or not isinstance(score, (int, float)) or not 60 <= score <= 100:
+                      raise SystemExit("Invalid statistical candidate: " + json.dumps(candidate, ensure_ascii=False))
+              live_picks = guada_result.get("best_picks") or []
+              for pick in live_picks:
+                  if int(pick.get("bookmaker_count") or 0) < 2 or len(pick.get("bookmakers") or []) < 2:
+                      raise SystemExit("A real-price pick is missing two independent bookmaker quotes.")
+              print(
+                  "Guadalajara/Monterrey regression PASS:",
+                  len(guada_h2h), "H2H matches;",
+                  "corners", guada_coverage["corners"],
+                  "combined cards", guada_coverage["total_cards"],
+                  "model candidates", len(model_picks),
+                  "live priced picks", len(live_picks),
+              )
+              print("Guadalajara/Monterrey H2H rows:", json.dumps([
+                  {"date": row.get("date"), "home": row.get("home"), "away": row.get("away"),
+                   "score": [row.get("home_goals"), row.get("away_goals")],
+                   "corners": [row.get("corners_home"), row.get("corners_away")],
+                   "cards": [row.get("cards_home"), row.get("cards_away")],
+                   "shots": [row.get("shots_home"), row.get("shots_away")],
+                   "shots_on_target": [row.get("sot_home"), row.get("sot_away")],
+                   "sources": row.get("sources")}
+                  for row in guada_h2h
+              ], ensure_ascii=False))
+
               print("Feature API end-to-end test: PASS.")
           finally:
               process.terminate()
