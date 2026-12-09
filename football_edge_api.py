@@ -195,6 +195,8 @@ ALIASES = [
     {"real sociedad", "sociedad"},
     {"athletic club", "athletic bilbao"},
     {"barcelona", "fc barcelona", "barca", "barça", "fc barca", "barcelona fc"},
+    {"gamba osaka", "gamba osaka fc", "gamba"},
+    {"urawa reds", "urawa red diamonds", "urawa red diamonds fc", "urawa"},
     {"river plate", "river"},
     {"boca juniors", "boca"},
     {"sevilla", "sevilla fc", "sevilla futbol club", "sevilla futbol club s a d"},
@@ -2675,6 +2677,8 @@ def infer_futbol24_country(team: str, rows: list[dict[str, Any]]) -> str | None:
         "atletico madrid": "Spain", "atletico": "Spain",
         "bayern munich": "Germany", "borussia dortmund": "Germany",
         "inter milan": "Italy", "ac milan": "Italy", "juventus": "Italy",
+        "gamba osaka": "Japan", "urawa reds": "Japan",
+        "urawa red diamonds": "Japan", "urawa red diamonds fc": "Japan",
     }
     aliases = ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)}))
     return next((country_hints[key] for key in aliases if key in country_hints), None)
@@ -2716,6 +2720,9 @@ def futbol24_slug(team: str) -> str:
         "tottenham hotspur": "Tottenham Hotspur",
         "west ham": "West Ham United",
         "west ham united": "West Ham United",
+        "gamba osaka": "Gamba Osaka", "gamba": "Gamba Osaka",
+        "urawa reds": "Urawa Red Diamonds", "urawa red diamonds": "Urawa Red Diamonds",
+        "urawa": "Urawa Red Diamonds",
     }
     display = aliases.get(norm(team), str(team or "").strip())
     value = unicodedata.normalize("NFKD", display)
@@ -3156,6 +3163,10 @@ TOTALCORNER_TEAM_SLUGS = {
     "tottenham hotspur": ("tottenham", "tottenham-hotspur"),
     "west ham": ("west-ham", "west-ham-united"),
     "west ham united": ("west-ham", "west-ham-united"),
+    "gamba osaka": ("gamba-osaka",),
+    "gamba": ("gamba-osaka",),
+    "urawa reds": ("urawa-reds", "urawa-red-diamonds"),
+    "urawa red diamonds": ("urawa-red-diamonds", "urawa-reds"),
 }
 
 
