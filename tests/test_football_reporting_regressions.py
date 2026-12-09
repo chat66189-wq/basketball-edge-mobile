@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 from football_edge_api import (
     AnalyzeRequest,
     analyze,
+    align_public_h2h_rows,
     build_verified_bookmaker_picks,
     infer_futbol24_country,
     load_general_public_h2h,
@@ -585,4 +586,52 @@ class FootballEspnStatisticsRegressionTests(unittest.TestCase):
         self.assertEqual(averages["Tarjetas totales"]["average"], 9)
         self.assertEqual(averages["Tarjetas totales"]["available"], 1)
         self.assertIsNone(averages["Amarillas totales"]["average"])
+
+
+
+class FootballH2HDateAlignmentTests(unittest.TestCase):
+    def test_eight_liga_mx_h2h_are_deduplicated_across_one_day_timezone_offsets(self):
+        scout_dates = [
+            ("2026-12-06", "Guadalajara", "Monterrey", 1, 1, 7, 2, 3, 6),
+            ("2026-12-03", "Monterrey", "Guadalajara", 0, 0, 6, 5, 3, 2),
+            ("2026-10-24", "Monterrey", "Guadalajara", 0, 1, 8, 3, 3, 0),
+            ("2026-03-21", "Monterrey", "Guadalajara", 2, 3, 9, 4, 1, 3),
+            ("2025-11-08", "Guadalajara", "Monterrey", 4, 2, 6, 0, 4, 1),
+            ("2025-04-05", "Monterrey", "Guadalajara", 3, 1, 4, 4, 1, 4),
+            ("2024-09-28", "Guadalajara", "Monterrey", 1, 1, 8, 1, 2, 6),
+            ("2024-03-30", "Monterrey", "Guadalajara", 0, 2, 4, 3, 3, 0),
+        ]
+        scout_rows = [
+            make_match(date_value=d, home=h, away=a, gh=hg, ga=ag,
+                       corners_h=ch, corners_a=ca, cards_h=kh, cards_a=ka,
+                       source="ScoutPicks")
+            for d, h, a, hg, ag, ch, ca, kh, ka in scout_dates
+        ]
+        statarea_dates = [
+            ("2026-10-25", "Monterrey", "Guadalajara", 0, 1),
+            ("2026-03-22", "Monterrey", "Guadalajara", 2, 3),
+            ("2025-11-08", "Guadalajara", "Monterrey", 4, 2),
+            ("2025-04-06", "Monterrey", "Guadalajara", 3, 1),
+            ("2024-09-29", "Guadalajara", "Monterrey", 1, 1),
+            ("2024-03-31", "Monterrey", "Guadalajara", 0, 2),
+        ]
+        statarea_rows = [
+            make_match(date_value=d, home=h, away=a, gh=hg, ga=ag, source="Statarea")
+            for d, h, a, hg, ag in statarea_dates
+        ]
+        current_results = [
+            make_match(date_value="2026-12-07", home="Guadalajara", away="Monterrey",
+                       gh=1, ga=1, source="Open Matchday"),
+            make_match(date_value="2026-12-04", home="Monterrey", away="Guadalajara",
+                       gh=0, ga=0, source="Open Matchday"),
+        ]
+        merged = align_public_h2h_rows(
+            scout_rows + statarea_rows, current_results
+        )
+        self.assertEqual(len(merged), 8)
+        by_date = {row["date"]: row for row in merged}
+        self.assertIn("2026-12-07", by_date)
+        self.assertIn("2026-12-04", by_date)
+        self.assertEqual((by_date["2026-12-07"]["cards_home"], by_date["2026-12-07"]["cards_away"]), (3, 6))
+        self.assertEqual((by_date["2026-10-25"]["corners_home"], by_date["2026-10-25"]["corners_away"]), (8, 3))
 
