@@ -479,6 +479,23 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
             if current.get("verification_level") in (None, "", "single-public-source") and incoming.get("verification_level"):
                 current["verification_level"] = incoming["verification_level"]
 
+    # The combined-card metric is safely derivable only when a provider
+    # published both yellow and red counts for that team. Never assume a
+    # missing red-card value means zero.
+    for row in merged.values():
+        conflicts = {
+            item.get("field") for item in row.get("stat_conflicts", [])
+            if isinstance(item, dict)
+        }
+        if "cards_home" not in conflicts and row.get("cards_home") is None:
+            yellow, red = row.get("yellow_home"), row.get("red_home")
+            if yellow is not None and red is not None:
+                row["cards_home"] = yellow + red
+        if "cards_away" not in conflicts and row.get("cards_away") is None:
+            yellow, red = row.get("yellow_away"), row.get("red_away")
+            if yellow is not None and red is not None:
+                row["cards_away"] = yellow + red
+
     return sorted(merged.values(), key=lambda row: row.get("date") or "", reverse=True)
 
 
@@ -2335,6 +2352,22 @@ def team_mentioned_in_text(team: str, text_value: str) -> bool:
     return bool(pattern and re.search(pattern, text_value or "", re.IGNORECASE))
 
 
+
+def extract_stat_pair_from_public_page(
+    page: str, plain_text: str, labels: tuple[str, ...]
+) -> tuple[int, int] | None:
+    """Prefer individual HTML table rows to prevent metrics bleeding across rows."""
+    for table in extract_html_tables(page or ""):
+        for row in table or []:
+            row_text = " | ".join(str(cell or "").strip() for cell in row)
+            if not row_text.strip():
+                continue
+            pair = extract_stat_pair_near_label(row_text, labels)
+            if pair is not None:
+                return pair
+    return extract_stat_pair_near_label(plain_text, labels)
+
+
 def parse_public_match_stats_page(
     fixture: dict[str, Any],
     page: str,
@@ -2357,24 +2390,24 @@ def parse_public_match_stats_page(
         return None
 
     pairs = {
-        "shots": extract_stat_pair_near_label(plain, (
+        "shots": extract_stat_pair_from_public_page(page, plain, (
             r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+a\s+puerta)",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
         )),
-        "sot": extract_stat_pair_near_label(plain, (
+        "sot": extract_stat_pair_from_public_page(page, plain, (
             r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"shots?\s+on\s+target", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
             r"tembakan\s+tepat\s+sasaran",
         )),
-        "corners": extract_stat_pair_near_label(plain, (
+        "corners": extract_stat_pair_from_public_page(page, plain, (
             r"corners?", r"c[oó]rners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
-        "yellow": extract_stat_pair_near_label(plain, (
+        "yellow": extract_stat_pair_from_public_page(page, plain, (
             r"yellow\s+cards?", r"yellow\s+card", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
         )),
-        "red": extract_stat_pair_near_label(plain, (
+        "red": extract_stat_pair_from_public_page(page, plain, (
             r"red\s+cards?", r"red\s+card", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
         )),
     }
