@@ -16,8 +16,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install football backend dependencies
+        run: python -m pip install -r requirements-football.txt
       - name: Compile backend modules
-        run: python -m compileall -q app.py oddspapi_provider.py parlay_optimizer.py football_engine.py football_provider_api.py football_public_data.py football_odds_provider.py football_recommend.py football_backtest.py market_catalog.py open_matchday_data.py
+        run: python -m compileall -q app.py oddspapi_provider.py parlay_optimizer.py football_engine.py football_provider_api.py football_public_data.py football_edge_api.py football_odds_provider.py football_recommend.py football_backtest.py market_catalog.py open_matchday_data.py
       - name: Run reliability regression tests
         run: python -m unittest discover -s . -p 'test_*.py' -v
       - name: Set up Node.js
