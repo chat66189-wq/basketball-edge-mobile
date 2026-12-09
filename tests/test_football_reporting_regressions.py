@@ -115,11 +115,11 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
 
     def test_aiscore_stat_pair_extraction_reads_values_around_label(self):
         self.assertEqual(
-            extract_aiscore_pair_around_label("9 Shots on target 6", (r"shots?\\s+on\\s+target",)),
+            extract_aiscore_pair_around_label("9 Shots on target 6", (r"shots?\s+on\s+target",)),
             (9, 6),
         )
         self.assertIsNone(
-            extract_aiscore_pair_around_label("9 Shots off target 6", (r"shots?\\s+on\\s+target",))
+            extract_aiscore_pair_around_label("9 Shots off target 6", (r"shots?\s+on\s+target",))
         )
 
     def test_h2h_parser_attaches_exact_individual_match_report_link(self):
@@ -213,13 +213,13 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
     def test_stat_extractor_never_confuses_shots_off_target_with_on_target(self):
         self.assertEqual(
             extract_aiscore_pair_around_label(
-                "9 Shots on target 6", (r"shots?\\s+on\\s+target",)
+                "9 Shots on target 6", (r"shots?\s+on\s+target",)
             ),
             (9, 6),
         )
         self.assertIsNone(
             extract_aiscore_pair_around_label(
-                "3 Shots off target 7", (r"shots?\\s+on\\s+target",)
+                "3 Shots off target 7", (r"shots?\s+on\s+target",)
             )
         )
 
