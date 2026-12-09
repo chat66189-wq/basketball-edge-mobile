@@ -521,6 +521,19 @@ STAT_CATEGORY_FIELDS = {
 }
 
 
+def same_fixture_teams_and_date(
+    first: dict[str, Any], second: dict[str, Any], max_days: int = 1
+) -> bool:
+    """Match a fixture identity independent of the published score."""
+    if not (
+        same_team(first.get("home"), second.get("home"))
+        and same_team(first.get("away"), second.get("away"))
+    ):
+        return False
+    delta = match_day_distance(first.get("date"), second.get("date"))
+    return delta is not None and delta <= max_days
+
+
 def same_fixture_result(first: dict[str, Any], second: dict[str, Any], max_days: int = 1) -> bool:
     """Match two provider rows only when oriented teams and final score agree."""
     if not (
@@ -3702,12 +3715,13 @@ def parse_statarea_h2h_page(
                 actual_home, actual_away = away_team, home_team
                 score_text = row_text[away_found.end():home_found.start()]
             scores = re.findall(r"(?<!\d)(\d{1,2})(?!\d)", score_text)
-            if len(scores) < 2:
+            # Statarea displays the two full-time goal counts as separate cells.
+            # Any extra number in this segment means the row layout was not
+            # parsed unambiguously; reject it instead of inventing a score.
+            if len(scores) != 2:
                 continue
-            # The score segment may contain trailing numeric detail metadata.
-            # The final result is the first two goals immediately after the home club.
             score = (int(scores[0]), int(scores[1]))
-            if max(score) > 30:
+            if max(score) > 10:
                 continue
             key = (match_date, canonical_team_key(actual_home), canonical_team_key(actual_away))
             if key in seen:
@@ -3775,14 +3789,22 @@ def align_public_h2h_rows(
     aligned: list[dict[str, Any]] = []
     for source_row in public_rows or []:
         row = dict(source_row)
-        comparison = [
+        comparison_rows = [
             item for item in (existing_results or []) + aligned
             if isinstance(item, dict) and not item.get("data_conflict", False)
-            and same_fixture_result(row, item, max_days=1)
+            and same_fixture_teams_and_date(row, item, max_days=1)
         ]
-        if comparison:
+        # A public row on the same fixture/date but with a different score is a
+        # provider conflict. Do not keep it as a second H2H event.
+        contradictory = [
+            item for item in comparison_rows
+            if not same_fixture_result(row, item, max_days=1)
+        ]
+        if contradictory:
+            continue
+        if comparison_rows:
             nearest = min(
-                comparison,
+                comparison_rows,
                 key=lambda item: (
                     match_day_distance(row.get("date"), item.get("date"))
                     if match_day_distance(row.get("date"), item.get("date")) is not None
