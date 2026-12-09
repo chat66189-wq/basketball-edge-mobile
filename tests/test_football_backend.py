@@ -971,10 +971,9 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         by_date = {row["date"]: row for row in rows}
         self.assertIn("2024-07-31", by_date)
         self.assertEqual((by_date["2024-07-31"]["home_goals"], by_date["2024-07-31"]["away_goals"]), (2, 2))
-        # This live public H2H page is current through 8 December 2026 and now
-        # correctly includes the latest completed Barcelona-Man City/PSG-Villa? match.
+        # The current page may also include the completed 8 December 2026 match.
         if "2026-12-08" in by_date:
-            self.assertIsNotNone(by_date["2026-12-08"]["home_goals"])
+            self.assertEqual((by_date["2026-12-08"]["home_goals"], by_date["2026-12-08"]["away_goals"]), (2, 1))
         self.assertTrue(any("futbol24.com" in url for url in by_date["2024-07-31"]["source_urls"]))
 
     async def test_totalcorner_public_h2h_page_is_accessible_and_has_results(self):
