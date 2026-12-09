@@ -24,32 +24,8 @@ MAX_TOURNAMENT_IDS_PER_CALL = 3
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 
-# The app's target betting operators are GanamosVIP and Azar247. Do not
-# substitute prices from unrelated sportsbooks: their lines may differ.
-TARGET_BOOKMAKER_TOKENS = {
-    "GanamosVIP": "ganamosvip",
-    "Azar247": "azar247",
-}
-
-
-def _target_bookmakers(available_bookmakers: list[str]) -> tuple[list[str], list[str]]:
-    available = [
-        str(value).strip()
-        for value in available_bookmakers or []
-        if str(value).strip()
-    ]
-    selected = []
-    missing = []
-    for display_name, token in TARGET_BOOKMAKER_TOKENS.items():
-        match = next((slug for slug in available if token in _key(slug)), None)
-        if match:
-            selected.append(match)
-        else:
-            missing.append(display_name)
-    return selected, missing
-
-
-
+# Use subscribed bookmakers dynamically. The selector deduplicates regional
+# aliases so the same brand cannot count as multiple independent operators.
 
 
 def _key(value: Any) -> str:
@@ -496,29 +472,18 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             422,
         )
     available = account.get("bookmakers_available_in_plan") or []
-    target_bookmakers, missing_targets = _target_bookmakers(available)
-    if missing_targets:
-        return {
-            "games": [],
-            "count": 0,
-            "matching_fixture_count": 0,
-            "provider_status": "target_bookmakers_not_available",
-            "provider_warning": (
-                "No se publican picks porque OddsPapi no confirma en este plan las casas objetivo: "
-                + ", ".join(missing_targets) + ". No se reemplazan por cuotas de otras casas."
-            ),
-        }
-    selected = _select_bookmakers(target_bookmakers)[:MAX_BOOKMAKERS_PER_SCAN]
+    selected = _subscribed_bookmakers(available)
     if len(selected) < 2:
         return {
             "games": [],
             "count": 0,
             "matching_fixture_count": 0,
-            "provider_status": "target_bookmakers_not_available",
+            "provider_status": "insufficient_bookmaker_coverage",
             "provider_warning": (
-                "No se publican picks: no se pudieron resolver ambas casas objetivo "
-                "en la suscripción de OddsPapi."
+                "No se publican picks: OddsPapi debe ofrecer al menos dos casas "
+                "independientes de fútbol en tu plan. No se inventan ni sustituyen cuotas."
             ),
+            "bookmakers_available_in_plan": available,
         }
 
     # GET /fixtures with sportId alone accepts short date ranges. Query in <=24h chunks
@@ -671,5 +636,5 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             for item in games_out
             for market in (item.get("markets") or [])
         }),
-        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hay mercados FT completos y compatibles en GanamosVIP y Azar247 para ninguno.",
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hay mercados compatibles cotizados por al menos dos casas independientes de las habilitadas en OddsPapi.",
     }
