@@ -305,10 +305,13 @@ jobs:
                       if value is not None and (not isinstance(value, (int, float)) or value < 0):
                           raise SystemExit(f"Invalid H2H statistic {key}={value} in {row.get('date')}.")
               h2h_coverage = trend.get("stats_coverage") or {}
-              for category in ("shots", "sot", "corners", "yellow", "red"):
+              for category in ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards"):
                   item = h2h_coverage.get(category) or {}
                   if int(item.get("total") or 0) != len(gamba_h2h):
                       raise SystemExit(f"Gamba/Urawa H2H coverage denominator is wrong for {category}: {item}")
+                  available = int(item.get("available") or 0)
+                  if available < 0 or available > len(gamba_h2h):
+                      raise SystemExit(f"Gamba/Urawa H2H coverage value is invalid for {category}: {item}")
 
               print(
                   "Gamba/Urawa H2H regression: PASS; direct fixtures:",
