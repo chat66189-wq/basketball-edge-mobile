@@ -12,6 +12,7 @@ from football_edge_api import (
     load_totalcorner_h2h,
     load_statarea_h2h,
     parse_scoutpicks_h2h_page,
+    parse_scoutpicks_team_match_stats,
     parse_statarea_h2h_page,
     parse_espn_summary_match_stats,
     espn_league_slug_for_match,
@@ -114,6 +115,7 @@ class FootballPartialAnalysisTests(unittest.IsolatedAsyncioTestCase):
             patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_statarea_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_scoutpicks_h2h", new=AsyncMock(return_value=([], []))),
+            patch("football_edge_api.load_scoutpicks_team_match_stats", new=AsyncMock(return_value=([], [], {"pages": 0, "matches": 0}))),
             patch("football_edge_api.load_futbol24_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_general_public_h2h", new=AsyncMock(return_value=([], [], {"matches": 0}))),
             patch("football_edge_api.enrich_matches_from_espn", new=AsyncMock(return_value=([], [], {"targets": 0, "scoreboards": 0, "summaries": 0}))),
@@ -635,4 +637,62 @@ class FootballH2HDateAlignmentTests(unittest.TestCase):
         self.assertIn("2026-12-04", by_date)
         self.assertEqual((by_date["2026-12-07"]["cards_home"], by_date["2026-12-07"]["cards_away"]), (3, 6))
         self.assertEqual((by_date["2026-10-25"]["corners_home"], by_date["2026-10-25"]["corners_away"]), (8, 3))
+
+
+
+class FootballScoutPicksTeamStatsTests(unittest.TestCase):
+    def test_team_archive_matches_fixture_by_rival_venue_score_and_one_day_shift(self):
+        fixtures = [
+            make_match(
+                date_value="2026-11-23", home="Guadalajara", away="Cruz Azul",
+                gh=1, ga=0, competition="MEX 1 liga-mx",
+            ),
+            make_match(
+                date_value="2026-11-09", home="Leon", away="Guadalajara",
+                gh=1, ga=1, competition="MEX 1 liga-mx",
+            ),
+        ]
+        page = """
+        <html><body><table>
+        <tr><th>Fecha</th><th>Rival</th><th>L/V</th><th>Resultado</th><th>Córners</th><th>Tarjetas</th></tr>
+        <tr><td>22 nov</td><td>Cruz Azul</td><td>L</td><td>1-0 (G)</td><td>3-5</td><td>1-4</td></tr>
+        <tr><td>8 nov</td><td>León</td><td>V</td><td>1-1 (E)</td><td>6-2</td><td>1-3</td></tr>
+        </table></body></html>
+        """
+        rows = parse_scoutpicks_team_match_stats(
+            "Guadalajara", page, fixtures,
+            "https://scoutpicks.app/es/equipos/liga-mx/guadalajara",
+        )
+        self.assertEqual(len(rows), 2)
+        by_date = {row["date"]: row for row in rows}
+        self.assertEqual(
+            (by_date["2026-11-23"]["corners_home"], by_date["2026-11-23"]["corners_away"]),
+            (3, 5),
+        )
+        self.assertEqual(
+            (by_date["2026-11-09"]["corners_home"], by_date["2026-11-09"]["corners_away"]),
+            (2, 6),
+        )
+        self.assertEqual(
+            (by_date["2026-11-09"]["cards_home"], by_date["2026-11-09"]["cards_away"]),
+            (3, 1),
+        )
+        self.assertIsNone(by_date["2026-11-09"]["yellow_home"])
+
+    def test_team_archive_rejects_wrong_rival_or_wrong_score(self):
+        fixture = make_match(
+            date_value="2026-11-23", home="Guadalajara", away="Cruz Azul",
+            gh=1, ga=0, competition="MEX 1 liga-mx",
+        )
+        page = """
+        <table><tr><th>Fecha</th><th>Rival</th><th>L/V</th><th>Resultado</th><th>Córners</th><th>Tarjetas</th></tr>
+        <tr><td>22 nov</td><td>Tigres UANL</td><td>L</td><td>1-0 (G)</td><td>3-5</td><td>1-4</td></tr>
+        <tr><td>22 nov</td><td>Cruz Azul</td><td>L</td><td>0-1 (P)</td><td>7-2</td><td>2-3</td></tr>
+        </table>
+        """
+        rows = parse_scoutpicks_team_match_stats(
+            "Guadalajara", page, [fixture],
+            "https://scoutpicks.app/es/equipos/liga-mx/guadalajara",
+        )
+        self.assertEqual(rows, [])
 
