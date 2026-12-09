@@ -301,28 +301,28 @@ function renderH2HTrends(d){
   ).join('')+averageHtml;
 }
 function renderBestPicks(d){
- const betting=d.betting_status||{},markets=Array.isArray(d.available_markets)?d.available_markets:[];
- if(!markets.length){
-   const message=betting.message||"No hay cuotas actuales verificadas para este partido. No se mostrarán selecciones inventadas.";
-   $("bestPicks").innerHTML='<div class="empty"><b>No hay picks apostables verificados.</b><p>'+esc(message)+'</p><p>Las tendencias históricas siguen disponibles en el informe, pero no se confunden con mercados que una casa realmente ofrezca.</p></div>';
+ const betting=d.betting_status||{},picks=Array.isArray(d.best_picks)?d.best_picks:[];
+ if(!picks.length){
+   const message=betting.message||"No hay una selección que supere el análisis y tenga la misma línea y el mismo lado cotizados en dos casas independientes.";
+   $("bestPicks").innerHTML='<div class="empty"><b>No hay picks apostables verificados.</b><p>'+esc(message)+'</p><p>Las estadísticas históricas se muestran por separado. No se convierten en una apuesta si la casa no ofrece esa línea y ese lado exactos.</p></div>';
    return;
  }
- const labels={home:"Local",draw:"Empate",away:"Visitante",yes:"Sí",no:"No",over:"Más",under:"Menos",odd:"Impar",even:"Par",score:"Marcador"};
- const cards=markets.map(m=>{
-   const line=m.line===null||m.line===undefined?"":" · línea "+String(m.line);
-   const period=m.period==="first_half"?" · 1er tiempo":m.period==="second_half"?" · 2º tiempo":" · tiempo completo";
-   const books=(m.bookmakers||[]).map(book=>{
-     const prices=Object.entries(book.outcomes||{}).map(([key,value])=>
-       '<span>'+esc(labels[key]||key)+': <b>'+Number(value).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2})+'</b></span>'
-     ).join(' · ');
-     return '<div class="pick-component"><div class="component-head"><span>'+esc(book.name)+'</span><small>'+prices+'</small></div></div>';
-   }).join('');
-   const captured=m.captured_at?new Date(m.captured_at).toLocaleString('es-AR'):"hora de captura no informada";
-   return '<article class="pick-card"><div class="pick-card-top"><span class="pick-rank">MERCADO DISPONIBLE</span><span class="pick-quality">'+esc(m.bookmaker_count)+' casas</span></div>'+
-     '<h4>'+esc(m.market)+esc(line)+esc(period)+'</h4><div class="component-list">'+books+'</div>'+
-     '<div class="pick-note">Cuotas capturadas: '+esc(captured)+'. La línea fue detectada en varias casas; esto confirma disponibilidad, no constituye una recomendación de apuesta.</div></article>';
+ const cards=picks.map(p=>{
+   const period=p.period==="first_half"?"1er tiempo":p.period==="second_half"?"2º tiempo":"tiempo completo";
+   const books=(p.bookmakers||[]).map(book=>
+     '<div class="pick-component"><div class="component-head"><span>'+esc(book.name)+'</span><b>'+Number(book.price).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:3})+'</b></div></div>'
+   ).join('');
+   const evidence=(p.evidence||[]).map(item=>
+     '<span>'+esc(item.sample)+': <b>'+esc(item.hits)+'/'+esc(item.total)+'</b> ('+esc(item.observed_percent)+'%)</span>'
+   ).join(' · ');
+   const captured=p.captured_at?new Date(p.captured_at).toLocaleString('es-AR'):"hora de captura no informada";
+   return '<article class="pick-card"><div class="pick-card-top"><span class="pick-rank">PICK '+esc(p.rank)+'</span><span class="pick-quality">'+esc(p.bookmaker_count)+' casas</span></div>'+
+     '<h4>'+esc(p.selection_label)+'</h4><div class="component-list">'+books+'</div>'+
+     '<div class="pick-note"><b>Frecuencia histórica observada: '+esc(p.observed_percent)+'%</b> · muestra '+esc(p.sample_size)+' registros. '+esc(evidence)+
+     '<br>'+esc(period)+' · cuotas capturadas: '+esc(captured)+'.</div>'+
+     '<div class="pick-note">'+esc(p.explanation||"La línea y el lado se cotejaron con las cuotas publicadas.")+'</div></article>';
  }).join('');
- $("bestPicks").innerHTML='<div class="empty" style="grid-column:1/-1">'+esc(betting.message||"Mercados disponibles verificados.")+'</div>'+cards;
+ $("bestPicks").innerHTML='<div class="empty" style="grid-column:1/-1">'+esc(betting.message||"Cada selección coincide con la línea y el lado cotizados en al menos dos casas.")+'</div>'+cards;
 }
 
 function renderH2H(d){
