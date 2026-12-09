@@ -2415,7 +2415,9 @@ MATCH_STATS_DOMAINS = {
     "playmakerstats.com", "soccerzz.com", "orcascore.com",
     "totalcorner.com", "iddaakolik.com", "nb-bet.com",
     "soccerway.com", "worldfootball.net", "flashscore.com", "sofascore.com",
-    "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com", "aiscore.com",
+    "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
+    "aiscore.com", "uniquescores.com", "ruzeta.com", "kickingdata.com", "telefootball.net",
+    "vjstats.com", "scoutingstats.ai",
 }
 
 
@@ -2671,11 +2673,16 @@ async def find_public_match_stats(
         except Exception as exc:
             return None, f'{urlparse(item["url"]).hostname}: {type(exc).__name__}'
         host = (urlparse(item["url"]).hostname or "").lower().removeprefix("www.")
-        row = (
-            parse_aiscore_match_stats_page(fixture, page, item["url"])
-            if host.endswith("aiscore.com")
-            else parse_public_match_stats_page(fixture, page, item["url"])
-        )
+        # Try the conservative label-first parser, then the source layout where
+        # the two home/away values flank the statistic label. Both parsers require
+        # exact teams, date and full-time score before accepting any stat.
+        row = parse_public_match_stats_page(fixture, page, item["url"])
+        alternate = parse_aiscore_match_stats_page(fixture, page, item["url"])
+        if row and alternate:
+            accepted = merge_matches([[row], [alternate]])
+            row = accepted[0] if accepted else None
+        else:
+            row = row or alternate
         return row, None if row else f'{host}: página recibida pero no validada'
 
     fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
