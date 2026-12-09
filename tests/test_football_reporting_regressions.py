@@ -352,31 +352,33 @@ class FootballOddsVerifiedPickTests(unittest.TestCase):
         )
         self.assertEqual(picks, [])
 
-    def test_mirrored_bookmaker_boards_do_not_count_as_independent_quotes(self):
-        mirrored = [
-            {"name": "Bookmaker One", "outcomes": {"over": 1.85, "under": 1.95}},
-            {"name": "Bookmaker Mirror", "outcomes": {"over": 1.85, "under": 1.95}},
+    def test_identical_prices_at_two_distinct_bookmakers_still_confirm_availability(self):
+        identical_prices = [
+            {"name": "GanamosVIP", "outcomes": {"over": 1.85, "under": 1.95}},
+            {"name": "Azar247", "outcomes": {"over": 1.85, "under": 1.95}},
         ]
         picks = build_verified_bookmaker_picks(
             self.home, self.away, self.home_rows, self.away_rows, [],
-            [self.market(line=2.5, bookmakers=mirrored)],
-        )
-        self.assertEqual(picks, [])
-
-    def test_duplicate_board_is_deduplicated_when_a_third_distinct_quote_exists(self):
-        quotes = [
-            {"name": "Bookmaker One", "outcomes": {"over": 1.85, "under": 1.95}},
-            {"name": "Bookmaker Mirror", "outcomes": {"over": 1.85, "under": 1.95}},
-            {"name": "Bookmaker Three", "outcomes": {"over": 1.90, "under": 1.90}},
-        ]
-        picks = build_verified_bookmaker_picks(
-            self.home, self.away, self.home_rows, self.away_rows, [],
-            [self.market(line=2.5, bookmakers=quotes)],
+            [self.market(line=2.5, bookmakers=identical_prices)],
         )
         self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]["selection"], "over")
         self.assertEqual(picks[0]["bookmaker_count"], 2)
-        self.assertEqual({item["name"] for item in picks[0]["bookmakers"]},
-                         {"Bookmaker One", "Bookmaker Three"})
+        self.assertEqual(
+            {item["name"] for item in picks[0]["bookmakers"]},
+            {"GanamosVIP", "Azar247"},
+        )
+
+    def test_known_regional_aliases_do_not_count_as_two_bookmakers(self):
+        aliases = [
+            {"name": "bet365", "outcomes": {"over": 1.85, "under": 1.95}},
+            {"name": "bet365.bet.ar", "outcomes": {"over": 1.90, "under": 1.90}},
+        ]
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=2.5, bookmakers=aliases)],
+        )
+        self.assertEqual(picks, [])
 
     def test_no_pick_when_quotes_do_not_contain_the_recommended_side(self):
         no_over = [
