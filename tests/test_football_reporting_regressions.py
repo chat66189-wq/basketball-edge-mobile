@@ -271,12 +271,29 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
 
 
 class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
-    async def test_missing_target_sportsbooks_never_falls_back_to_other_books(self):
+    async def test_uses_any_subscribed_bookmakers_and_reports_actual_names(self):
+        from datetime import datetime, timezone
+        captured = datetime.now(timezone.utc).isoformat()
         feed = {
-            "games": [],
-            "count": 0,
-            "provider_status": "target_bookmakers_not_available",
-            "provider_warning": "No están incluidas GanamosVIP y Azar247.",
+            "games": [{
+                "event_id": "fixture-1",
+                "competition": "Serie A",
+                "home_team": "Como",
+                "away_team": "Real Betis",
+                "start_time": "2026-12-10T19:00:00+00:00",
+                "markets": [{
+                    "market": "Total de goles",
+                    "family": "total",
+                    "line": 2.5,
+                    "metric": None,
+                    "period": "full_time",
+                    "captured_at": captured,
+                    "bookmakers": {
+                        "bet365.bet.ar": {"over": 1.9, "under": 1.9},
+                        "pinnacle": {"over": 1.92, "under": 1.88},
+                    },
+                }],
+            }],
         }
         with (
             patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
@@ -285,10 +302,9 @@ class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
             status, markets = await load_available_bookmaker_markets(
                 "Como", "Real Betis", [{"competition": "Serie A"}]
             )
-        self.assertEqual(markets, [])
-        self.assertEqual(status["status"], "target_bookmakers_not_available")
-        self.assertIn("GanamosVIP", status["message"])
-        self.assertIn("Azar247", status["message"])
+        self.assertEqual(status["status"], "markets_found")
+        self.assertEqual({b["name"] for b in markets[0]["bookmakers"]}, {"bet365.bet.ar", "pinnacle"})
+        self.assertEqual(markets[0]["bookmaker_count"], 2)
 
 
 class FootballOddsVerifiedPickTests(unittest.TestCase):
