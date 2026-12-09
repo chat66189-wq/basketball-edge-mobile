@@ -29,6 +29,7 @@ from football_edge_api import (
     PUBLIC_TEAM_PAGES,
     load_aiscore_h2h,
     parse_aiscore_h2h_page,
+    parse_aiscore_match_stats_page,
     load_totalcorner_h2h,
     merge_matches,
     open_matchday_folders_for_analysis,
@@ -78,6 +79,50 @@ def fixture(day="2026-12-01", home="Barcelona", away="Real Madrid", gh=2, ga=1, 
         "score_conflicts": [],
         "stat_conflicts": [],
     }
+
+
+class AiScorePublicMatchStatsEnrichmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_aiscore_match_report_is_used_only_for_exact_fixture(self):
+        row = fixture(
+            day="2026-08-07", home="Gamba Osaka", away="Urawa Reds", gh=4, ga=3,
+            source="AiScore H2H",
+        )
+        row["match_report_url"] = "https://www.aiscore.com/match-gamba-osaka-urawa-red-diamonds/example"
+        page = """
+        <html><body>
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>7 August 2026</p><p>Full Time 4 - 3</p>
+        <p>9 Shots on target 6</p><p>3 Shots off target 7</p>
+        </body></html>
+        """
+        with (
+            patch("football_edge_api.get_text", new=AsyncMock(side_effect=[page, "", "", "", "", "", ""])) as fetch,
+            patch("football_edge_api.fetch_sporting_life_match_stats", new=AsyncMock(return_value=([], []))),
+        ):
+            rows, errors = await find_public_match_stats(row)
+        self.assertTrue(rows, msg=repr(errors))
+        self.assertEqual((rows[0]["sot_home"], rows[0]["sot_away"]), (9, 6))
+        self.assertIsNone(rows[0]["shots_home"])
+        self.assertEqual(fetch.await_args_list[0].args[0], row["match_report_url"])
+
+    def test_conflicting_sources_make_only_disputed_statistic_unknown(self):
+        first = fixture(
+            day="2026-08-07", home="Gamba Osaka", away="Urawa Reds", gh=4, ga=3,
+            source="AiScore",
+        )
+        first.update({"shots_home": 12, "shots_away": 19, "sot_home": 9, "sot_away": 6})
+        first["source_urls"] = ["https://www.aiscore.com/match/example"]
+        second = dict(first)
+        second.update({
+            "shots_home": 12, "shots_away": 20,
+            "sources": ["Soccerway"],
+            "source_urls": ["https://www.soccerway.com/match/example"],
+        })
+        merged = merge_matches([[first], [second]])
+        self.assertEqual(len(merged), 1)
+        self.assertIsNone(merged[0]["shots_away"])
+        self.assertEqual(merged[0]["sot_away"], 6)
+        self.assertTrue(any(item.get("field") == "shots_away" for item in merged[0]["stat_conflicts"]))
 
 
 class H2HAndBestPicksTests(unittest.TestCase):
