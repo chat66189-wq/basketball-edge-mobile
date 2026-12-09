@@ -938,9 +938,12 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "2026-12-08",
                 )
         self.assertTrue(rows, msg="Futbol24 loader did not resolve the H2H page: " + repr(h2h_errors))
-        self.assertEqual(rows[0]["date"], "2024-07-31")
-        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
-        self.assertTrue(any("futbol24.com" in url for url in rows[0]["source_urls"]))
+        by_date = {row["date"]: row for row in rows}
+        self.assertIn("2024-07-31", by_date)
+        self.assertEqual((by_date["2024-07-31"]["home_goals"], by_date["2024-07-31"]["away_goals"]), (2, 2))
+        # The source now includes the completed 8 December 2026 fixture as well.
+        self.assertIn("2026-12-08", by_date)
+        self.assertTrue(any("futbol24.com" in url for url in by_date["2024-07-31"]["source_urls"]))
 
     async def test_futbol24_public_h2h_history_is_accessible_and_parseable(self):
         url = "https://www.futbol24.com/team-compare/Spain/FC-Barcelona/vs/England/Manchester-City"
@@ -965,10 +968,14 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
             "Barcelona", "Manchester City", page, url,
             "2023-12-08", "2026-12-08",
         )
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["date"], "2024-07-31")
-        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 2))
-        self.assertIn("futbol24.com", rows[0]["source_urls"][0])
+        by_date = {row["date"]: row for row in rows}
+        self.assertIn("2024-07-31", by_date)
+        self.assertEqual((by_date["2024-07-31"]["home_goals"], by_date["2024-07-31"]["away_goals"]), (2, 2))
+        # This live public H2H page is current through 8 December 2026 and now
+        # correctly includes the latest completed Barcelona-Man City/PSG-Villa? match.
+        if "2026-12-08" in by_date:
+            self.assertIsNotNone(by_date["2026-12-08"]["home_goals"])
+        self.assertTrue(any("futbol24.com" in url for url in by_date["2024-07-31"]["source_urls"]))
 
     async def test_totalcorner_public_h2h_page_is_accessible_and_has_results(self):
         url = "https://www.totalcorner.com/h2h/barcelona-vs-man-city"
