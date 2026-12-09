@@ -767,6 +767,10 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
         rows, errors, details = await load_open_matchday_all_current_season(
             teams=("Barcelona", "Manchester City")
         )
+        if details["files_loaded"] == 0 and any(
+            str(error).startswith("open-matchday index: RuntimeError") for error in errors
+        ):
+            self.skipTest("open-matchday index temporarily unavailable; external-source integration cannot be evaluated.")
         self.assertGreater(details["files_loaded"], 0, msg=repr(errors))
         self.assertGreater(details["files_requested"], 50)
         barcelona = current_official_team_rows(rows, "Barcelona", 10)
