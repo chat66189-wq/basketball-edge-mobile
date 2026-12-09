@@ -55,12 +55,12 @@ class OddsPapiError(Exception):
         self.retry_after_seconds = retry_after_seconds
 
 
-def _read_basketball_market_array(response, max_bytes: int = 128 * 1024 * 1024) -> list[dict]:
-    """Stream the global /markets JSON array and retain only basketball rows.
+def _read_market_array_for_sport(response, sport_id: int = SPORT_ID_BASKETBALL, max_bytes: int = 128 * 1024 * 1024) -> list[dict]:
+    """Stream the global /markets array and retain only the requested sport.
 
-    The provider documents /markets as a global catalogue (no sportId filter).
-    Keeping the whole catalogue in memory is unnecessary and a fixed 20 MB read
-    truncates larger valid responses.
+    Basketball rows retain their existing strict filtering. Football rows are
+    preserved for the football adapter to classify by market, period and outcomes.
+    Streaming avoids loading the complete cross-sport catalogue into memory.
     """
     text_decoder = codecs.getincrementaldecoder("utf-8-sig")()
     json_decoder = json.JSONDecoder()
@@ -72,13 +72,13 @@ def _read_basketball_market_array(response, max_bytes: int = 128 * 1024 * 1024) 
     allow_empty_end = True
     closed = False
     selected: list[dict] = []
-    basketball_rows = 0
+    sport_rows = 0
     main_family_rows = 0
     period_counts: dict[str, int] = {}
 
     def consume(final: bool = False) -> None:
         nonlocal buffer, pos, started, expect_value, allow_empty_end, closed
-        nonlocal basketball_rows, main_family_rows
+        nonlocal sport_rows, main_family_rows
         while True:
             while pos < len(buffer) and buffer[pos].isspace():
                 pos += 1
@@ -110,32 +110,37 @@ def _read_basketball_market_array(response, max_bytes: int = 128 * 1024 * 1024) 
                     break
                 if not isinstance(item, dict):
                     raise OddsPapiError("OddsPapi devolvió un elemento inesperado en /markets.")
-                if str(item.get("sportId") or "") == str(SPORT_ID_BASKETBALL):
-                    basketball_rows += 1
+                if str(item.get("sportId") or "") == str(sport_id):
+                    sport_rows += 1
                     market_name = str(item.get("marketName") or "")
                     period = str(item.get("period") or "")
                     period_key = period.strip().lower() or "(vacío)"
                     period_counts[period_key] = period_counts.get(period_key, 0) + 1
-                    family = _market_family(market_name)
-                    if family:
-                        main_family_rows += 1
-                    # OddsPapi's period labels are not consistent across all
-                    # basketball market rows. Trust the full-game market name,
-                    # but reject any period explicitly marked as a half/quarter.
-                    # A basketball match market is a two-outcome market on the
-                    # final-result period. Preserve the catalogue fields required
-                    # to resolve outcome IDs and alternate lines later; dropping
-                    # handicap/outcomes here makes correct normalization impossible.
-                    try:
-                        market_length = int(item.get("marketLength") or 0)
-                    except (TypeError, ValueError):
-                        market_length = 0
-                    if (
-                        family
-                        and _is_full_game_period(period)
-                        and item.get("playerProp") is False
-                        and market_length == 2
-                    ):
+                    if sport_id == SPORT_ID_BASKETBALL:
+                        family = _market_family(market_name)
+                        if family:
+                            main_family_rows += 1
+                        # Preserve the strict, previously validated basketball filter.
+                        try:
+                            market_length = int(item.get("marketLength") or 0)
+                        except (TypeError, ValueError):
+                            market_length = 0
+                        if (
+                            family
+                            and _is_full_game_period(period)
+                            and item.get("playerProp") is False
+                            and market_length == 2
+                        ):
+                            selected.append({
+                                key: item.get(key)
+                                for key in (
+                                    "sportId", "marketId", "marketName", "marketLength",
+                                    "playerProp", "handicap", "period", "marketType", "outcomes",
+                                )
+                            })
+                    else:
+                        # Preserve football rows; football_odds_provider applies
+                        # its own family, period, player-prop and outcome checks.
                         selected.append({
                             key: item.get(key)
                             for key in (
@@ -187,22 +192,23 @@ def _read_basketball_market_array(response, max_bytes: int = 128 * 1024 * 1024) 
             f"{name}:{count}" for name, count in sorted(period_counts.items(), key=lambda x: -x[1])[:8]
         ) or "ninguno"
         raise OddsPapiError(
-            "No se pudieron identificar mercados principales de básquet en /markets "
-            f"(filas sportId=11: {basketball_rows}; nombres principales reconocidos: "
+            f"No se pudieron identificar mercados de OddsPapi para sportId={sport_id} "
+            f"(filas observadas: {sport_rows}; nombres principales reconocidos: "
             f"{main_family_rows}; períodos observados: {sample_periods})."
         )
     return selected
 
 
-def _get_once(path: str, params: dict | None = None, ttl: int = 0, unmetered: bool = False):
+def _get_once(path: str, params: dict | None = None, ttl: int = 0, unmetered: bool = False, market_sport_id: int = SPORT_ID_BASKETBALL):
     api_key = os.environ.get("ODDSPAPI_API_KEY", "").strip()
     if not api_key:
         raise OddsPapiError("Falta ODDSPAPI_API_KEY en las variables de entorno de Render.", 503)
     query_params = dict(params or {})
     query_params["apiKey"] = api_key
     url = BASE + "/" + path.lstrip("/") + "?" + urlencode(query_params)
+    cache_key = f"{url}#sportId={market_sport_id}" if path.strip("/") == "markets" else url
     with _LOCK:
-        cached = _CACHE.get(url)
+        cached = _CACHE.get(cache_key)
         if ttl and cached and cached[0] > time.time():
             return cached[1]
     endpoint = "/" + path.lstrip("/")
@@ -212,7 +218,7 @@ def _get_once(path: str, params: dict | None = None, ttl: int = 0, unmetered: bo
             response_status = getattr(response, "status", 200)
             content_type = response.headers.get("Content-Type", "no informado")
             if path.strip("/") == "markets":
-                data = _read_basketball_market_array(response)
+                data = _read_market_array_for_sport(response, sport_id=market_sport_id)
             else:
                 response_limit = (
                     ODDS_RESPONSE_MAX_BYTES
@@ -290,7 +296,7 @@ def _get_once(path: str, params: dict | None = None, ttl: int = 0, unmetered: bo
         raise OddsPapiError(f"No se pudo conectar con OddsPapi en {endpoint}.") from None
     if ttl:
         with _LOCK:
-            _CACHE[url] = (time.time() + ttl, data)
+            _CACHE[cache_key] = (time.time() + ttl, data)
     return data
 
 
@@ -300,11 +306,15 @@ def _get_with_rate_limit_retry(
     ttl: int = 0,
     unmetered: bool = False,
     max_attempts: int = 5,
+    market_sport_id: int = SPORT_ID_BASKETBALL,
 ):
     """Retry transient HTTP 429s for all OddsPapi endpoints; never retry monthly quota exhaustion."""
     for attempt in range(max_attempts):
         try:
-            return _get_once(path, params, ttl=ttl, unmetered=unmetered)
+            return _get_once(
+                path, params, ttl=ttl, unmetered=unmetered,
+                market_sport_id=market_sport_id,
+            )
         except OddsPapiError as exc:
             temporary = (
                 exc.status == 429
@@ -318,9 +328,18 @@ def _get_with_rate_limit_retry(
             time.sleep(min(max(delay, 1.0), 60.0))
 
 
-def _get(path: str, params: dict | None = None, ttl: int = 0, unmetered: bool = False):
+def _get(
+    path: str,
+    params: dict | None = None,
+    ttl: int = 0,
+    unmetered: bool = False,
+    market_sport_id: int = SPORT_ID_BASKETBALL,
+):
     """Shared request entry point: account, fixtures, markets and odds all retry temporary 429s."""
-    return _get_with_rate_limit_retry(path, params, ttl=ttl, unmetered=unmetered)
+    return _get_with_rate_limit_retry(
+        path, params, ttl=ttl, unmetered=unmetered,
+        market_sport_id=market_sport_id,
+    )
 
 
 def account_status(force_refresh: bool = False) -> dict:
