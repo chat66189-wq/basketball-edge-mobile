@@ -2362,7 +2362,7 @@ def parse_public_match_stats_page(
             r"tembakan\s+tepat\s+sasaran",
         )),
         "corners": extract_stat_pair_near_label(plain, (
-            r"corners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
+            r"corners?", r"c[oó]rners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru",
         )),
         "yellow": extract_stat_pair_near_label(plain, (
