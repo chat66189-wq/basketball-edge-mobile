@@ -1,3 +1,4 @@
+# Live OddsPapi rerun trigger after sport-specific catalogue and uncached bulk fetch fixes.
 # Extra smoke diagnostic trigger: expose provider-side error after five-bookmaker scan.
 # Live verification rerun marker: provider scan now considers up to five independent subscribed bookmakers.
 """OddsPapi soccer adapter (sportId=10) with exact market/outcome grouping.
