@@ -6,10 +6,12 @@ from football_edge_api import (
     analyze,
     build_verified_bookmaker_picks,
     infer_futbol24_country,
+    load_aiscore_h2h,
     load_general_public_h2h,
     load_available_bookmaker_markets,
     load_totalcorner_h2h,
     make_match,
+    parse_aiscore_h2h_page,
     parse_futbol24_h2h_page,
     parse_public_h2h_result_page,
     same_team,
@@ -27,6 +29,14 @@ class FootballH2HAliasRegressionTests(unittest.TestCase):
     def test_futbol24_country_hints_cover_psg_and_aston_villa(self):
         self.assertEqual(infer_futbol24_country("PSG", []), "France")
         self.assertEqual(infer_futbol24_country("Aston Villa FC", []), "England")
+
+    def test_gamba_and_urawa_aliases_resolve_across_provider_names(self):
+        self.assertTrue(same_team("Gamba Osaka", "Gamba Osaka FC"))
+        self.assertTrue(same_team("Urawa Reds", "Urawa Red Diamonds"))
+        self.assertEqual(infer_futbol24_country("Urawa Reds", []), "Japan")
+        self.assertEqual(infer_futbol24_country("Gamba Osaka", []), "Japan")
+        self.assertIn("urawa-red-diamonds", totalcorner_team_slug_options("Urawa Reds"))
+        self.assertIn("gamba-osaka", totalcorner_team_slug_options("Gamba Osaka"))
 
     def test_futbol24_parser_accepts_provider_display_names(self):
         page = """
@@ -49,7 +59,79 @@ class FootballH2HAliasRegressionTests(unittest.TestCase):
         self.assertEqual(rows[0]["date"], "2025-04-09")
 
 
+class AiScoreH2HParserTests(unittest.TestCase):
+    def test_aiscore_parser_returns_all_five_recent_rows_with_actual_home_away_order(self):
+        page = """
+        <html><body>
+          <h2>Head to Head Record</h2>
+          <p>62 Total Matches</p>
+          <h2>Past H2H Results</h2>
+          <p>JPN J1 2026/08/07 Gamba Osaka 4 - 3 Urawa Red Diamonds 2 - 1 W O</p>
+          <p>JPN J1 2025/09/13 Gamba Osaka 1 - 0 Urawa Red Diamonds 0 - 0 W U</p>
+          <p>JPN J1 2025/05/06 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U</p>
+          <p>JPN J1 2024/09/14 Gamba Osaka 0 - 1 Urawa Red Diamonds 0 - 0 L U</p>
+          <p>JPN J1 2024/04/20 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U</p>
+          <p>JPN J1 2023/09/24 Gamba Osaka 1 - 3 Urawa Red Diamonds 1 - 1 L O</p>
+          <h2>Gamba Osaka Fixture</h2>
+          <p>2026/12/12 Gamba Osaka vs Tokyo Verdy</p>
+        </body></html>
+        """
+        rows = parse_aiscore_h2h_page(
+            "Gamba Osaka", "Urawa Reds", page,
+            "https://www.aiscore.com/head-to-head/soccer-gamba-osaka-vs-urawa-red-diamonds",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(
+            [row["date"] for row in rows],
+            ["2026-08-07", "2025-09-13", "2025-05-06", "2024-09-14", "2024-04-20"],
+        )
+        self.assertEqual(
+            [(row["home"], row["away"], row["home_goals"], row["away_goals"]) for row in rows],
+            [
+                ("Gamba Osaka", "Urawa Reds", 4, 3),
+                ("Gamba Osaka", "Urawa Reds", 1, 0),
+                ("Urawa Reds", "Gamba Osaka", 0, 1),
+                ("Gamba Osaka", "Urawa Reds", 0, 1),
+                ("Urawa Reds", "Gamba Osaka", 0, 1),
+            ],
+        )
+        self.assertEqual((rows[2]["ht_home"], rows[2]["ht_away"]), (0, 0))
+
+    def test_aiscore_parser_excludes_future_and_out_of_window_rows(self):
+        page = """
+        <html><body><h2>Past H2H Results</h2>
+        2026/12/10 Gamba Osaka 2 - 1 Urawa Red Diamonds
+        2023/09/24 Gamba Osaka 1 - 3 Urawa Red Diamonds
+        2024/04/20 Urawa Red Diamonds 0 - 1 Gamba Osaka
+        </body></html>
+        """
+        rows = parse_aiscore_h2h_page(
+            "Gamba Osaka", "Urawa Reds", page, "https://www.aiscore.com/head-to-head/test",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual([row["date"] for row in rows], ["2024-04-20"])
+
+
 class FootballH2HCollectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_aiscore_loader_checks_both_orientations_and_merges_duplicate_rows(self):
+        page = """
+        <html><body><h2>Past H2H Results</h2>
+        JPN J1 2026/08/07 Gamba Osaka 4 - 3 Urawa Red Diamonds 2 - 1 W O
+        JPN J1 2025/09/13 Gamba Osaka 1 - 0 Urawa Red Diamonds 0 - 0 W U
+        JPN J1 2025/05/06 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U
+        JPN J1 2024/09/14 Gamba Osaka 0 - 1 Urawa Red Diamonds 0 - 0 L U
+        JPN J1 2024/04/20 Urawa Red Diamonds 0 - 1 Gamba Osaka 0 - 0 L U
+        </body></html>
+        """
+        with patch("football_edge_api.get_text", new=AsyncMock(return_value=page)) as fetch:
+            rows, errors = await load_aiscore_h2h(
+                "Gamba Osaka", "Urawa Reds", "2023-12-09", "2026-12-09"
+            )
+        self.assertGreaterEqual(fetch.await_count, 2)
+        self.assertEqual(len(rows), 5, msg=repr(errors))
+        self.assertEqual(rows[0]["date"], "2026-08-07")
+
     async def test_totalcorner_collects_complementary_slug_pages(self):
         def page(day, home, score, away):
             return f"""
