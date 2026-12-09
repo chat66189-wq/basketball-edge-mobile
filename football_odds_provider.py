@@ -21,9 +21,8 @@ from oddspapi_provider import (
 
 SPORT_ID_FOOTBALL = 10
 MAX_FIXTURE_WINDOW_DAYS = 7
-MAX_TOURNAMENTS_PER_SCAN = 9
 MAX_BOOKMAKERS_PER_SCAN = 5
-MAX_TOURNAMENT_IDS_PER_CALL = 3
+MAX_ODDS_FIXTURES_PER_SCAN = 10
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 
@@ -537,70 +536,55 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "provider_warning": "No hay partidos de las competiciones con historial local dentro de esa ventana y con cuotas en OddsPapi.",
         }
 
-    # Spend odds calls only on tournaments that match imported history. Cap to the
-    # nine busiest tournament IDs to avoid burning the monthly quota.
-    counts: dict[str, int] = {}
-    for fixture in matching:
-        tid = str(fixture.get("tournamentId") or "")
-        if tid:
-            counts[tid] = counts.get(tid, 0) + 1
-    chosen_tournaments = [
-        tid for tid, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    ][:MAX_TOURNAMENTS_PER_SCAN]
-    groups = [chosen_tournaments[i:i + MAX_TOURNAMENT_IDS_PER_CALL]
-              for i in range(0, len(chosen_tournaments), MAX_TOURNAMENT_IDS_PER_CALL)]
-    if not groups:
-        after_fixtures = account_status(force_refresh=True)
-        return {
-            "games": [], "count": len(matching), "matching_fixture_count": len(matching),
-            "odds_requests_made": fixture_calls,
-            "total_requests_made": fixture_calls,
-            "quota_remaining_before_scan": account.get("requests_remaining"),
-            "quota_remaining_after_scan": after_fixtures.get("requests_remaining"),
-            "provider_warning": "Los fixtures de OddsPapi no incluyeron tournamentId; no es posible consultar cuotas en bloque.",
-        }
-
+    # Query odds per fixture. The /odds endpoint returns multiple selected
+    # bookmakers for one match; tournament-wide responses can exceed Render's
+    # memory/response limits and can include many irrelevant fixtures.
+    selected_fixtures = matching[:MAX_ODDS_FIXTURES_PER_SCAN]
+    skipped_fixture_count = max(0, len(matching) - len(selected_fixtures))
     refreshed = account_status(force_refresh=True)
     remaining = int(refreshed.get("requests_remaining") or 0)
-    market_request_cost = 0 if _cache_is_fresh("markets", {"language": "en"}) else 1
-    # Reserve the exact number of upcoming billable calls before starting:
-    # one call per selected bookmaker and tournament group, plus the catalogue
-    # request only when it is not already cached.
-    required_calls = market_request_cost + len(groups) * len(selected)
+    catalogue_request_cost = 0 if _cache_is_fresh("markets", {"language": "en"}, market_sport_id=SPORT_ID_FOOTBALL) else 1
+    required_calls = catalogue_request_cost + len(selected_fixtures)
     if remaining < required_calls:
         raise OddsPapiError(
-            f"Cuota mensual de OddsPapi insuficiente para consultar {len(selected)} casas en {len(groups)} grupos: "
-            f"quedan {remaining} llamadas y se requieren {required_calls}. No se rebaja el consenso.",
+            f"Cuota mensual de OddsPapi insuficiente para consultar {len(selected_fixtures)} partidos "
+            f"y el catálogo: quedan {remaining} llamadas y se requieren {required_calls}. "
+            "No se reducen las casas ni se relaja el consenso de dos operadores.",
             429,
         )
     catalogue = _catalogue()
     boards_by_fixture: dict[str, dict] = {}
-    requests_made = fixture_calls + market_request_cost
+    requests_made = fixture_calls + catalogue_request_cost
     odds_calls_made = 0
-    for bookmaker in selected:
-        for group in groups:
-            if odds_calls_made:
-                # OddsPapi documents a one-second cooldown between bulk calls.
-                time.sleep(1.05)
-            payload = _get(
-                "odds-by-tournaments",
-                {"tournamentIds": ",".join(group), "bookmaker": bookmaker, "language": "en", "verbosity": 3},
-                # Bulk odds payloads can be large. Avoid retaining every
-                # bookmaker/tournament response in the shared cache.
-                ttl=0,
-            )
-            requests_made += 1
-            odds_calls_made += 1
-            for row in _fixture_rows(payload):
-                fixture_id = str(row.get("fixtureId") or "")
-                if fixture_id not in fixtures_by_id:
-                    continue
-                boards = row.get("bookmakerOdds") or {}
-                if not isinstance(boards, dict):
-                    continue
+    for fixture in selected_fixtures:
+        fixture_id = str(fixture.get("fixtureId") or "").strip()
+        if not fixture_id:
+            continue
+        if odds_calls_made:
+            # OddsPapi requires at least 500 ms between /odds calls per API key.
+            time.sleep(0.55)
+        payload = _get(
+            "odds",
+            {
+                "fixtureId": fixture_id,
+                "bookmakers": ",".join(selected),
+                "language": "en",
+                "verbosity": 3,
+            },
+            ttl=15,
+        )
+        requests_made += 1
+        odds_calls_made += 1
+        for row in _fixture_rows(payload):
+            returned_fixture_id = str(row.get("fixtureId") or "").strip()
+            if returned_fixture_id != fixture_id:
+                continue
+            boards = row.get("bookmakerOdds") or {}
+            if isinstance(boards, dict):
                 dest = boards_by_fixture.setdefault(fixture_id, {})
-                if bookmaker in boards:
-                    dest[bookmaker] = boards[bookmaker]
+                for bookmaker, board in boards.items():
+                    if bookmaker in selected and isinstance(board, dict):
+                        dest[bookmaker] = board
 
     captured = datetime.now(timezone.utc).isoformat()
     games_out = []
@@ -617,7 +601,8 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "matches_with_odds": len(games_out),
         "odds_requests_made": requests_made,
         "total_requests_made": requests_made,
-        "bulk_odds_requests_made": odds_calls_made,
+        "fixture_odds_requests_made": odds_calls_made,
+        "fixtures_not_queried_due_to_quota_cap": skipped_fixture_count,
         "fixture_requests_made": fixture_calls,
         "quota_remaining_before_scan": account.get("requests_remaining"),
         "quota_remaining_after_scan": final_account.get("requests_remaining"),
