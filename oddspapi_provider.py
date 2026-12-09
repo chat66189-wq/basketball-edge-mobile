@@ -999,7 +999,11 @@ def _fixture_competition_label(fixture: dict, preferred_keys: set[str] | None = 
     return next((str(label).strip() for label in labels if label), "")
 
 
-def _cache_is_fresh(path: str, params: dict | None = None) -> bool:
+def _cache_is_fresh(
+    path: str,
+    params: dict | None = None,
+    market_sport_id: int = SPORT_ID_BASKETBALL,
+) -> bool:
     """Check whether a billable response can be reused without another API call."""
     api_key = os.environ.get("ODDSPAPI_API_KEY", "").strip()
     if not api_key:
@@ -1007,8 +1011,9 @@ def _cache_is_fresh(path: str, params: dict | None = None) -> bool:
     query_params = dict(params or {})
     query_params["apiKey"] = api_key
     url = BASE + "/" + path.lstrip("/") + "?" + urlencode(query_params)
+    cache_key = f"{url}#sportId={market_sport_id}" if path.strip("/") == "markets" else url
     with _LOCK:
-        cached = _CACHE.get(url)
+        cached = _CACHE.get(cache_key)
         return bool(cached and cached[0] > time.time())
 
 
