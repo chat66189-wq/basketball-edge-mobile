@@ -5245,13 +5245,16 @@ async def analyze(body: AnalyzeRequest):
         cutoff_for_h2h = today.replace(year=today.year - 3)
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
-    totalcorner_result, futbol24_result, general_h2h_result = await asyncio.gather(
+    totalcorner_result, futbol24_result, aiscore_result, general_h2h_result = await asyncio.gather(
         load_totalcorner_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
         load_futbol24_h2h(
             home_name, away_name, statz_home_rows + statz_away_rows + open_matchday_rows,
             cutoff_for_h2h.isoformat(), today.isoformat()
+        ),
+        load_aiscore_h2h(
+            home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
         ),
         load_general_public_h2h(
             home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()
@@ -5270,7 +5273,13 @@ async def analyze(body: AnalyzeRequest):
         ]
     else:
         futbol24_h2h_rows, futbol24_h2h_errors = futbol24_result
-    source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors)
+    if isinstance(aiscore_result, Exception):
+        aiscore_h2h_rows, aiscore_h2h_errors = [], [
+            f"AiScore H2H: {type(aiscore_result).__name__}"
+        ]
+    else:
+        aiscore_h2h_rows, aiscore_h2h_errors = aiscore_result
+    source_errors.extend(totalcorner_h2h_errors + futbol24_h2h_errors + aiscore_h2h_errors)
 
     if isinstance(general_h2h_result, Exception):
         general_public_h2h_rows, general_h2h_errors, general_h2h_details = [], [
@@ -5283,7 +5292,8 @@ async def analyze(body: AnalyzeRequest):
     # TotalCorner and Futbol24 are combined with a wider independent web search.
     # The wider search only contributes a fixture after two domains agree.
     public_h2h_rows = merge_matches([
-        totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
+        totalcorner_h2h_rows, futbol24_h2h_rows, aiscore_h2h_rows,
+        general_public_h2h_rows,
     ])
 
     # Align a public H2H result to an already-known date if another result feed
@@ -5321,15 +5331,30 @@ async def analyze(body: AnalyzeRequest):
     except ValueError:
         cutoff_date = today.replace(year=today.year - 3, day=28)
     cutoff = cutoff_date.isoformat()
-    h2h_pool = merge_matches([all_rows, public_h2h_rows])
+    # Only rows recovered by dedicated H2H sources belong in the direct sample.
+    # Team-season histories enrich statistics but are never relabelled as H2H.
     h2h = [
-        r for r in h2h_pool
-        if r["date"] >= cutoff and r["date"] <= today.isoformat()
-        and not r.get("data_conflict", False)
-        and ((same_team(r["home"], home_name) and same_team(r["away"], away_name))
-             or (same_team(r["home"], away_name) and same_team(r["away"], home_name)))
+        row for row in aligned_h2h_rows
+        if cutoff <= row.get("date", "") <= today.isoformat()
+        and not row.get("data_conflict", False)
+        and (
+            (same_team(row.get("home"), home_name) and same_team(row.get("away"), away_name))
+            or (same_team(row.get("home"), away_name) and same_team(row.get("away"), home_name))
+        )
     ]
+    h2h = merge_matches([h2h]) if h2h else []
     h2h = enrich_matches_from_pool(h2h, stats_pool)
+    verified_h2h_keys = {match_key(row) for row in h2h}
+    team_history_only_h2h = [
+        row for row in all_rows
+        if cutoff <= row.get("date", "") <= today.isoformat()
+        and not row.get("data_conflict", False)
+        and (
+            (same_team(row.get("home"), home_name) and same_team(row.get("away"), away_name))
+            or (same_team(row.get("home"), away_name) and same_team(row.get("away"), home_name))
+        )
+        and match_key(row) not in verified_h2h_keys
+    ]
 
     # Public HTML reports supplement stats not found in the CSVs. Keep the
     # complete H2H result list, but cap external report lookups to a predictable
@@ -5404,9 +5429,11 @@ async def analyze(body: AnalyzeRequest):
             "to": today.isoformat(),
             "totalcorner": {"matches": len(totalcorner_h2h_rows), "errors": totalcorner_h2h_errors},
             "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
+            "aiscore": {"matches": len(aiscore_h2h_rows), "errors": aiscore_h2h_errors},
             "general_public": general_h2h_details,
             "merged_verified_matches": len(public_h2h_rows),
             "final_h2h_matches": len(h2h),
+            "team_history_only_matches_not_counted_as_h2h": len(team_history_only_h2h),
         },
         "h2h_trends": build_h2h_summary(home_name, away_name, h2h),
         "best_picks": verified_picks,
@@ -5445,11 +5472,11 @@ async def analyze(body: AnalyzeRequest):
         "source_errors": source_errors,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "coverage_note": (
-            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, TotalCorner y Futbol24. "
+            "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, TotalCorner, Futbol24 y AiScore. "
             "Cuando una fuente devuelve menos de diez partidos, se conservan y combinan las filas verificadas disponibles; el informe no se bloquea "
             "por una muestra parcial. Los partidos sin marcador final verificable no se inventan y se identifican como faltantes. "
             "Las estadísticas se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como N/D. "
-            "El H2H reúne resultados públicos de TotalCorner, Futbol24 y búsquedas web independientes; "
+            "El H2H se calcula solo con resultados publicados por TotalCorner, Futbol24, AiScore y búsquedas web independientes verificadas; los partidos que solo aparezcan en historiales individuales no se presentan como enfrentamientos directos. "
             "estas últimas exigen dos dominios coincidentes. Se incluyen amistosos si su fecha y marcador "
             "se pueden verificar. "
             "Los picks apostables no se generan por frecuencia histórica: solo se muestran mercados y líneas si una fuente de cuotas los confirma "
