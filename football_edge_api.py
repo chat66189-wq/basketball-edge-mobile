@@ -4662,7 +4662,12 @@ async def load_available_bookmaker_markets(
         from football_odds_provider import games as fetch_football_odds
         from oddspapi_provider import _bookmaker_identity
         feed = await asyncio.to_thread(
-            fetch_football_odds, now, window_end, sorted(competition_names)
+            fetch_football_odds,
+            now,
+            window_end,
+            sorted(competition_names),
+            target_home=home_team,
+            target_away=away_team,
         )
     except Exception as exc:
         message = str(exc).strip() or type(exc).__name__
