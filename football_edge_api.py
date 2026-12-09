@@ -5750,7 +5750,7 @@ async def analyze(body: AnalyzeRequest):
             "Se combinan registros públicos de Statz, Football Charts, football-data.co.uk, open-matchday, ESPN, Statarea, ScoutPicks, TotalCorner y Futbol24. "
             "Cuando una fuente devuelve menos de diez partidos, se conservan y combinan las filas verificadas disponibles; el informe no se bloquea "
             "por una muestra parcial. Los partidos sin marcador final verificable no se inventan y se identifican como faltantes. "
-            "Las estadísticas de ESPN se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como N/D. "
+            "Las estadísticas de ESPN se incorporan solo cuando coinciden equipos, fecha y marcador; los campos no publicados se mantienen como dato no publicado. "
             "El H2H reúne resultados públicos de ScoutPicks, Statarea, TotalCorner, Futbol24 y búsquedas web independientes; "
             "estas últimas exigen dos dominios coincidentes. Se incluyen amistosos si su fecha y marcador "
             "se pueden verificar. "
