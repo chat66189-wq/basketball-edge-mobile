@@ -2925,6 +2925,60 @@ def aiscore_team_slug_options(team: str) -> tuple[str, ...]:
     return (slug,) if slug else ()
 
 
+class AiScoreMatchLinkCollector(HTMLParser):
+    """Collect linked score cards for the exact two clubs from AiScore H2H HTML."""
+    def __init__(self, home_slugs: tuple[str, ...], away_slugs: tuple[str, ...]):
+        super().__init__(convert_charrefs=True)
+        self.home_slugs = tuple(value.casefold() for value in home_slugs if value)
+        self.away_slugs = tuple(value.casefold() for value in away_slugs if value)
+        self.current = None
+        self.matches: list[tuple[tuple[int, int], str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "a" or self.current is not None:
+            return
+        href = dict(attrs).get("href") or ""
+        lowered = unquote(href).casefold()
+        is_match_link = "/match-" in lowered or "/match/" in lowered
+        has_home = any(slug in lowered for slug in self.home_slugs)
+        has_away = any(slug in lowered for slug in self.away_slugs)
+        if is_match_link and has_home and has_away:
+            self.current = {"href": href, "parts": []}
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        if tag.lower() != "a" or self.current is None:
+            return
+        label = re.sub(r"\\s+", " ", " ".join(self.current["parts"])).strip()
+        score = parse_numeric_pair(label)
+        if score is not None:
+            self.matches.append((score, self.current["href"]))
+        self.current = None
+
+
+def extract_aiscore_match_report_links(
+    page: str,
+    source_url: str,
+    home_team: str,
+    away_team: str,
+) -> dict[tuple[int, int], list[str]]:
+    parser = AiScoreMatchLinkCollector(
+        aiscore_team_slug_options(home_team),
+        aiscore_team_slug_options(away_team),
+    )
+    try:
+        parser.feed(page or "")
+    except Exception:
+        return {}
+    result: dict[tuple[int, int], list[str]] = defaultdict(list)
+    for score, href in parser.matches:
+        result[score].append(urljoin(source_url, href))
+    return result
+
+
 def parse_aiscore_h2h_page(
     home_team: str,
     away_team: str,
@@ -2940,7 +2994,7 @@ def parse_aiscore_h2h_page(
         return []
     section = plain[start.end():]
     stop_patterns = (
-        r"\b(?:gamba\s+osaka|urawa\s+(?:red\s+diamonds|reds))\s+(?:fixture|fixtures|schedule|results)\b",
+        rf"(?:{flexible_team_pattern(home_team)}|{flexible_team_pattern(away_team)})\s+(?:fixture|fixtures|schedule|results)\b",
         r"\bhead\s+to\s+head\s+statistics\b",
         r"\bteam\s+statistics\b",
     )
@@ -3006,6 +3060,17 @@ def parse_aiscore_h2h_page(
         result["verification_level"] = "public H2H comparison page"
         output.append(result)
 
+    match_links = extract_aiscore_match_report_links(
+        page, source_url, home_team, away_team
+    )
+    used_links: Counter = Counter()
+    for row in sorted(output, key=lambda item: item.get("date") or "", reverse=True):
+        score_key = (row.get("home_goals"), row.get("away_goals"))
+        candidates = match_links.get(score_key) or []
+        position = used_links[score_key]
+        if position < len(candidates):
+            row["match_report_url"] = candidates[position]
+            used_links[score_key] += 1
     return sorted(output, key=lambda row: row.get("date") or "", reverse=True)
 
 
