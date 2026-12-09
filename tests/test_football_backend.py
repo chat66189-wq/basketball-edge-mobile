@@ -1239,6 +1239,8 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             patch("football_edge_api.load_statz_team", new=AsyncMock(side_effect=fake_statz)),
             patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_futbol24_h2h", new=AsyncMock(return_value=([], []))),
+            patch("football_edge_api.load_aiscore_h2h", new=AsyncMock(return_value=([h2h], []))),
+            patch("football_edge_api.load_general_public_h2h", new=AsyncMock(return_value=([], [], {"matches": 0}))),
             patch(
                 "football_edge_api.load_open_matchday_current_season",
                 new=AsyncMock(return_value=(public_rows, [], {
