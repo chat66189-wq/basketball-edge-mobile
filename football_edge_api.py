@@ -475,6 +475,9 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
                     if value not in values:
                         values.append(value)
 
+            if not current.get("match_report_url") and incoming.get("match_report_url"):
+                current["match_report_url"] = incoming["match_report_url"]
+
             if current.get("verification_level") in (None, "", "single-public-source") and incoming.get("verification_level"):
                 current["verification_level"] = incoming["verification_level"]
 
@@ -2952,7 +2955,7 @@ class AiScoreMatchLinkCollector(HTMLParser):
     def handle_endtag(self, tag):
         if tag.lower() != "a" or self.current is None:
             return
-        label = re.sub(r"\\s+", " ", " ".join(self.current["parts"])).strip()
+        label = re.sub(r"\s+", " ", " ".join(self.current["parts"])).strip()
         score = parse_numeric_pair(label)
         if score is not None:
             self.matches.append((score, self.current["href"]))
