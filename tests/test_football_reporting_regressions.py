@@ -14,6 +14,8 @@ from football_edge_api import (
     parse_aiscore_h2h_page,
     parse_aiscore_match_stats_page,
     extract_aiscore_pair_around_label,
+    parse_aiscore_match_stats_page,
+    extract_aiscore_pair_around_label,
     extract_aiscore_match_report_links,
     parse_futbol24_h2h_page,
     parse_public_h2h_result_page,
@@ -137,6 +139,88 @@ class AiScoreMatchStatisticsTests(unittest.TestCase):
         self.assertEqual(
             rows[0]["match_report_url"],
             "https://www.aiscore.com/match-gamba-osaka-urawa-red-diamonds/example",
+        )
+
+class AiScoreMatchStatisticsTests(unittest.TestCase):
+    def test_aiscore_match_report_parser_extracts_exact_bilateral_stats(self):
+        fixture = {
+            "date": "2026-08-07", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 4, "away_goals": 3, "competition": "JPN J1",
+        }
+        page = """
+        <html><body>
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>Fri 7 August 2026</p><p>Full Time 4 - 3</p>
+        <p>12 Total shots 19</p>
+        <p>9 Shots on target 6</p>
+        <p>5 Corners 6</p>
+        <p>0 Yellow cards 3</p>
+        <p>0 Red cards 1</p>
+        </body></html>
+        """
+        row = parse_aiscore_match_stats_page(
+            fixture, page,
+            "https://www.aiscore.com/match-gamba-osaka-urawa-red-diamonds/example",
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (12, 19))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (9, 6))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (5, 6))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (0, 3))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 1))
+
+    def test_public_stats_parser_supports_spanish_value_label_value_layout(self):
+        fixture = {
+            "date": "2025-09-13", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 1, "away_goals": 0, "competition": "JPN J1",
+        }
+        page = """
+        <html><body>
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>13 September 2025</p><p>Final 1 - 0</p>
+        <p>19 Tiros 13</p><p>4 Tiros a gol 4</p>
+        <p>7 Tiros de esquina 6</p><p>1 Amarillas 3</p>
+        <p>0 Rojas 0</p>
+        </body></html>
+        """
+        row = parse_aiscore_match_stats_page(
+            fixture, page, "https://www.tribuna.com/es/match/example/"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (19, 13))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (4, 4))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (7, 6))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (1, 3))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+
+    def test_aiscore_stats_are_not_accepted_without_exact_date_and_score(self):
+        fixture = {
+            "date": "2026-08-07", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 4, "away_goals": 3,
+        }
+        page = """
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>8 August 2026</p><p>Full Time 4 - 3</p><p>9 Shots on target 6</p>
+        """
+        self.assertIsNone(parse_aiscore_match_stats_page(
+            fixture, page, "https://www.aiscore.com/match/example"
+        ))
+        wrong_score = page.replace("8 August 2026", "7 August 2026").replace("4 - 3", "3 - 4")
+        self.assertIsNone(parse_aiscore_match_stats_page(
+            fixture, wrong_score, "https://www.aiscore.com/match/example"
+        ))
+
+    def test_stat_extractor_never_confuses_shots_off_target_with_on_target(self):
+        self.assertEqual(
+            extract_aiscore_pair_around_label(
+                "9 Shots on target 6", (r"shots?\\s+on\\s+target",)
+            ),
+            (9, 6),
+        )
+        self.assertIsNone(
+            extract_aiscore_pair_around_label(
+                "3 Shots off target 7", (r"shots?\\s+on\\s+target",)
+            )
         )
 
 class AiScoreH2HParserTests(unittest.TestCase):
