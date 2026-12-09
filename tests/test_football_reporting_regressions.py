@@ -220,6 +220,27 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
         self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 3))
         self.assertEqual(rows[0]["competition"], "Amistoso")
 
+    def test_official_same_day_recap_uses_article_publication_metadata_for_match_date(self):
+        page = """
+        <html><head>
+          <meta property="article:published_time" content="2025-08-06T21:45:00+02:00" />
+          <meta name="description" content="Derrota ante el Como 1907 en el amistoso de pretemporada." />
+        </head><body>
+          <h1>Derrota ante el Como 1907 en el penúltimo amistoso (2-3)</h1>
+          <p>El amistoso disputado hoy en el Estadio Ciudad de La Línea.</p>
+          <p>Real Betis - Como 1907 2-3.</p>
+        </body></html>
+        """
+        rows = parse_public_h2h_result_page(
+            "Real Betis", "Como", page,
+            "https://en.realbetisbalompie.es/noticias/actualidad/derrota-ante-el-como-1907",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2025-08-06")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 3))
+        self.assertEqual(rows[0]["competition"], "Amistoso")
+
     def test_general_h2h_requires_two_independent_domains(self):
         page = """
         <html><head><title>6 August 2025 Friendly | Real Betis - Como 1907 2-3</title></head>
