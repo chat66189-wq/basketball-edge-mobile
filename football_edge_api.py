@@ -5288,6 +5288,69 @@ async def analyze(body: AnalyzeRequest):
         ),
     }
 
+
+@app.get("/api/internal/odds-smoke-6f83c1d5e9b8")
+async def temporary_odds_smoke():
+    """Temporary private-path smoke test; remove before merging the release."""
+    now = datetime.now(timezone.utc)
+    competitions = [
+        "Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1",
+        "Eredivisie", "Primeira Liga", "Championship", "Scottish Premiership",
+        "UEFA Champions League", "UEFA Europa League", "Super Lig",
+        "Belgian Pro League", "Greek Super League",
+    ]
+    try:
+        from football_odds_provider import games as fetch_football_odds
+        feed = await asyncio.to_thread(
+            fetch_football_odds, now, now + timedelta(days=7), competitions
+        )
+    except Exception as exc:
+        return {
+            "ok": False,
+            "provider": "OddsPapi",
+            "status": "provider_error",
+            "error": (str(exc).strip() or type(exc).__name__)[:500],
+        }
+    fixtures = []
+    for fixture in feed.get("games") or []:
+        fixtures.append({
+            "home_team": fixture.get("home_team"),
+            "away_team": fixture.get("away_team"),
+            "competition": fixture.get("competition"),
+            "start_time": fixture.get("start_time"),
+            "event_id": fixture.get("event_id"),
+            "markets": [
+                {
+                    "market": market.get("market_label") or market.get("market"),
+                    "family": market.get("market"),
+                    "line": market.get("line"),
+                    "metric": market.get("metric"),
+                    "period": market.get("period"),
+                    "bookmakers": market.get("bookmakers"),
+                    "captured_at": market.get("captured_at"),
+                    "independent_bookmaker_count": market.get("market_identities"),
+                }
+                for market in (fixture.get("markets") or [])[:12]
+            ],
+        })
+        if len(fixtures) >= 12:
+            break
+    return {
+        "ok": bool(fixtures),
+        "provider": "OddsPapi",
+        "status": feed.get("provider_status") or ("markets_found" if fixtures else "no_markets_found"),
+        "bookmakers_requested": feed.get("bookmakers_requested") or [],
+        "bookmaker_count": feed.get("bookmaker_count") or 0,
+        "fixture_count_with_odds": feed.get("matches_with_odds", len(fixtures)),
+        "fixture_count_checked": feed.get("matching_fixture_count", feed.get("count", 0)),
+        "normalized_market_count": feed.get("normalized_market_count", 0),
+        "requests_made": feed.get("total_requests_made", 0),
+        "quota_remaining_before": feed.get("quota_remaining_before_scan"),
+        "quota_remaining_after": feed.get("quota_remaining_after_scan"),
+        "warning": feed.get("provider_warning"),
+        "sample_fixtures": fixtures,
+    }
+
 @app.on_event("shutdown")
 async def shutdown_event():
     await HTTP.aclose()
