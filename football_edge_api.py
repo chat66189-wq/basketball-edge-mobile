@@ -4631,10 +4631,10 @@ async def load_available_bookmaker_markets(
         "market_count": len(available),
         "bookmakers": distinct_bookmakers,
         "message": (
-            "Cuotas observadas en mercados y líneas exactos de al menos dos operadores independientes. "
+            "Cuotas observadas para la misma línea y el mismo lado en ambas casas objetivo configuradas. "
             "La disponibilidad puede cambiar después de la hora de captura."
             if available else
-            "El partido aparece en OddsPapi, pero no hay líneas compatibles con dos casas independientes."
+            "El partido aparece en OddsPapi, pero no hay líneas compatibles ofrecidas por ambas casas objetivo."
         ),
     }
     return status, available
@@ -5246,7 +5246,7 @@ async def analyze(body: AnalyzeRequest):
         "pick_method": (
             "Se compara el rendimiento reciente del equipo con la resistencia del rival. "
             "Solo se muestra una selección Más/Menos cuando el mismo mercado, línea y lado tienen "
-            "cuota capturada en al menos dos operadores independientes."
+            "cuota capturada en las dos casas objetivo configuradas."
         ),
         "h2h_home": [team_view(r, home_name) for r in h2h],
         "h2h_away": [team_view(r, away_name) for r in h2h],
