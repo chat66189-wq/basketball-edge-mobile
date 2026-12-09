@@ -24,7 +24,7 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn('id="h2hTrends"', self.html)
         self.assertIn('id="h2hMatches"', self.html)
         self.assertIn('id="bestPicks"', self.html)
-        self.assertIn("Mercados apostables verificados", self.html)
+        self.assertIn("Selecciones del modelo y cuotas verificadas", self.html)
         self.assertIn("h2h_source_status", self.html)
         self.assertIn("Búsqueda web independiente", self.html)
         self.assertIn('pill("Statarea",status.statarea)', self.html)
