@@ -4,7 +4,7 @@ on:
   push:
     branches: [fix/football-edge-h2h-odds-partial-data]
     paths:
-      - .github/workflows/temporary-oddspapi-smoke.yml
+      - football_odds_provider.py
 
 jobs:
   live-oddspapi:
@@ -25,8 +25,15 @@ jobs:
           print("Provider:", payload.get("provider"))
           print("Status:", payload.get("status"))
           print("Distinct subscribed bookmakers:", payload.get("bookmakers_requested"))
+          print("Matching fixtures checked:", payload.get("fixture_count_checked"))
           print("Fixtures found with odds:", payload.get("fixture_count_with_odds"))
+          print("Fixture requests:", payload.get("fixture_requests_made"))
+          print("Bulk odds requests:", payload.get("bulk_odds_requests_made"))
+          print("Tournaments queried:", payload.get("tournaments_queried"))
+          print("Market catalogue size:", payload.get("market_catalogue_size"))
           print("Normalized markets:", payload.get("normalized_market_count"))
+          print("Normalized families:", payload.get("normalized_market_families"))
+          print("Provider warning:", payload.get("warning"))
           print("Requests spent:", payload.get("requests_made"))
           print("Quota remaining before/after:", payload.get("quota_remaining_before"), payload.get("quota_remaining_after"))
 
