@@ -18,15 +18,22 @@ from oddspapi_provider import (
 
 SPORT_ID_FOOTBALL = 10
 MAX_FIXTURE_WINDOW_DAYS = 7
-MAX_TOURNAMENTS_PER_SCAN = 9
-MAX_BOOKMAKERS_PER_SCAN = 3
-MAX_TOURNAMENT_IDS_PER_CALL = 3
+MAX_BOOKMAKERS_PER_SCAN = 5
+MAX_ODDS_FIXTURES_PER_SCAN = 10
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
+
+# Use subscribed bookmakers dynamically. The selector deduplicates regional
+# aliases so the same brand cannot count as multiple independent operators.
 
 
 def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def _subscribed_bookmakers(available_bookmakers: list[str]) -> list[str]:
+    """Select a small, deterministic set of distinct bookmakers from this plan."""
+    return _select_bookmakers(available_bookmakers or [])[:MAX_BOOKMAKERS_PER_SCAN]
 
 
 def _period_key(value: Any) -> str | None:
@@ -177,7 +184,7 @@ def _family(row: dict) -> str | None:
     return None
 
 def _catalogue() -> dict[str, dict]:
-    rows = _get("markets", {"language": "en"}, ttl=86400)
+    rows = _get("markets", {"language": "en"}, ttl=86400, market_sport_id=SPORT_ID_FOOTBALL)
     if not isinstance(rows, list):
         raise OddsPapiError("OddsPapi devolvió un catálogo de mercados inesperado.")
     result: dict[str, dict] = {}
@@ -464,9 +471,19 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             422,
         )
     available = account.get("bookmakers_available_in_plan") or []
-    selected = _select_bookmakers(available)[:MAX_BOOKMAKERS_PER_SCAN]
+    selected = _subscribed_bookmakers(available)
     if len(selected) < 2:
-        raise OddsPapiError("OddsPapi no ofrece al menos dos casas independientes para fútbol en este plan.", 422)
+        return {
+            "games": [],
+            "count": 0,
+            "matching_fixture_count": 0,
+            "provider_status": "insufficient_bookmaker_coverage",
+            "provider_warning": (
+                "No se publican picks: OddsPapi debe ofrecer al menos dos casas "
+                "independientes de fútbol en tu plan. No se inventan ni sustituyen cuotas."
+            ),
+            "bookmakers_available_in_plan": available,
+        }
 
     # GET /fixtures with sportId alone accepts short date ranges. Query in <=24h chunks
     # so a 7-day user window stays within the provider's documented range.
@@ -516,68 +533,55 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "provider_warning": "No hay partidos de las competiciones con historial local dentro de esa ventana y con cuotas en OddsPapi.",
         }
 
-    # Spend odds calls only on tournaments that match imported history. Cap to the
-    # nine busiest tournament IDs to avoid burning the monthly quota.
-    counts: dict[str, int] = {}
-    for fixture in matching:
-        tid = str(fixture.get("tournamentId") or "")
-        if tid:
-            counts[tid] = counts.get(tid, 0) + 1
-    chosen_tournaments = [
-        tid for tid, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    ][:MAX_TOURNAMENTS_PER_SCAN]
-    groups = [chosen_tournaments[i:i + MAX_TOURNAMENT_IDS_PER_CALL]
-              for i in range(0, len(chosen_tournaments), MAX_TOURNAMENT_IDS_PER_CALL)]
-    if not groups:
-        after_fixtures = account_status(force_refresh=True)
-        return {
-            "games": [], "count": len(matching), "matching_fixture_count": len(matching),
-            "odds_requests_made": fixture_calls,
-            "total_requests_made": fixture_calls,
-            "quota_remaining_before_scan": account.get("requests_remaining"),
-            "quota_remaining_after_scan": after_fixtures.get("requests_remaining"),
-            "provider_warning": "Los fixtures de OddsPapi no incluyeron tournamentId; no es posible consultar cuotas en bloque.",
-        }
-
+    # Query odds per fixture. The /odds endpoint returns multiple selected
+    # bookmakers for one match; tournament-wide responses can exceed Render's
+    # memory/response limits and can include many irrelevant fixtures.
+    selected_fixtures = matching[:MAX_ODDS_FIXTURES_PER_SCAN]
+    skipped_fixture_count = max(0, len(matching) - len(selected_fixtures))
     refreshed = account_status(force_refresh=True)
     remaining = int(refreshed.get("requests_remaining") or 0)
-    market_request_cost = 0 if _cache_is_fresh("markets", {"language": "en"}) else 1
-    # Reserve the exact number of upcoming billable calls before starting:
-    # one call per selected bookmaker and tournament group, plus the catalogue
-    # request only when it is not already cached.
-    required_calls = market_request_cost + len(groups) * len(selected)
+    catalogue_request_cost = 0 if _cache_is_fresh("markets", {"language": "en"}, market_sport_id=SPORT_ID_FOOTBALL) else 1
+    required_calls = catalogue_request_cost + len(selected_fixtures)
     if remaining < required_calls:
         raise OddsPapiError(
-            f"Cuota mensual de OddsPapi insuficiente para consultar {len(selected)} casas en {len(groups)} grupos: "
-            f"quedan {remaining} llamadas y se requieren {required_calls}. No se rebaja el consenso.",
+            f"Cuota mensual de OddsPapi insuficiente para consultar {len(selected_fixtures)} partidos "
+            f"y el catálogo: quedan {remaining} llamadas y se requieren {required_calls}. "
+            "No se reducen las casas ni se relaja el consenso de dos operadores.",
             429,
         )
     catalogue = _catalogue()
     boards_by_fixture: dict[str, dict] = {}
-    requests_made = fixture_calls + market_request_cost
+    requests_made = fixture_calls + catalogue_request_cost
     odds_calls_made = 0
-    for bookmaker in selected:
-        for group in groups:
-            if odds_calls_made:
-                # OddsPapi documents a one-second cooldown between bulk calls.
-                time.sleep(1.05)
-            payload = _get(
-                "odds-by-tournaments",
-                {"tournamentIds": ",".join(group), "bookmaker": bookmaker, "language": "en", "verbosity": 3},
-                ttl=30,
-            )
-            requests_made += 1
-            odds_calls_made += 1
-            for row in _fixture_rows(payload):
-                fixture_id = str(row.get("fixtureId") or "")
-                if fixture_id not in fixtures_by_id:
-                    continue
-                boards = row.get("bookmakerOdds") or {}
-                if not isinstance(boards, dict):
-                    continue
+    for fixture in selected_fixtures:
+        fixture_id = str(fixture.get("fixtureId") or "").strip()
+        if not fixture_id:
+            continue
+        if odds_calls_made:
+            # OddsPapi requires at least 500 ms between /odds calls per API key.
+            time.sleep(0.55)
+        payload = _get(
+            "odds",
+            {
+                "fixtureId": fixture_id,
+                "bookmakers": ",".join(selected),
+                "language": "en",
+                "verbosity": 3,
+            },
+            ttl=15,
+        )
+        requests_made += 1
+        odds_calls_made += 1
+        for row in _fixture_rows(payload):
+            returned_fixture_id = str(row.get("fixtureId") or "").strip()
+            if returned_fixture_id != fixture_id:
+                continue
+            boards = row.get("bookmakerOdds") or {}
+            if isinstance(boards, dict):
                 dest = boards_by_fixture.setdefault(fixture_id, {})
-                if bookmaker in boards:
-                    dest[bookmaker] = boards[bookmaker]
+                for bookmaker, board in boards.items():
+                    if bookmaker in selected and isinstance(board, dict):
+                        dest[bookmaker] = board
 
     captured = datetime.now(timezone.utc).isoformat()
     games_out = []
@@ -594,13 +598,14 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
         "matches_with_odds": len(games_out),
         "odds_requests_made": requests_made,
         "total_requests_made": requests_made,
-        "bulk_odds_requests_made": odds_calls_made,
+        "fixture_odds_requests_made": odds_calls_made,
+        "fixtures_not_queried_due_to_quota_cap": skipped_fixture_count,
         "fixture_requests_made": fixture_calls,
         "quota_remaining_before_scan": account.get("requests_remaining"),
         "quota_remaining_after_scan": final_account.get("requests_remaining"),
         "bookmakers_requested": selected,
         "bookmaker_count": len(selected),
-        "tournaments_queried": chosen_tournaments,
+        "tournaments_queried": sorted({str(item.get("tournamentId") or "") for item in selected_fixtures if item.get("tournamentId")}),
         "market_catalogue_size": len(catalogue),
         "supported_market_families": sorted({item["family"] for item in catalogue.values()}),
         "supported_market_periods": sorted({
@@ -618,5 +623,5 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             for item in games_out
             for market in (item.get("markets") or [])
         }),
-        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no se identificaron mercados FT completos y compatibles en al menos dos casas independientes para ninguno.",
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hay mercados compatibles cotizados por al menos dos casas independientes de las habilitadas en OddsPapi.",
     }

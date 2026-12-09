@@ -1,0 +1,409 @@
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from football_edge_api import (
+    AnalyzeRequest,
+    analyze,
+    build_verified_bookmaker_picks,
+    infer_futbol24_country,
+    load_general_public_h2h,
+    load_available_bookmaker_markets,
+    load_totalcorner_h2h,
+    make_match,
+    parse_futbol24_h2h_page,
+    parse_public_h2h_result_page,
+    same_team,
+    totalcorner_team_slug_options,
+)
+
+
+class FootballH2HAliasRegressionTests(unittest.TestCase):
+    def test_psg_and_aston_villa_aliases_are_canonicalised(self):
+        self.assertTrue(same_team("PSG", "Paris Saint-Germain"))
+        self.assertTrue(same_team("Aston Villa", "Aston Villa FC"))
+        self.assertIn("aston-villa", totalcorner_team_slug_options("Aston Villa FC"))
+        self.assertIn("paris-saint-germain", totalcorner_team_slug_options("PSG"))
+
+    def test_futbol24_country_hints_cover_psg_and_aston_villa(self):
+        self.assertEqual(infer_futbol24_country("PSG", []), "France")
+        self.assertEqual(infer_futbol24_country("Aston Villa FC", []), "England")
+
+    def test_futbol24_parser_accepts_provider_display_names(self):
+        page = """
+        <html><body>
+          <h2>Head to head matches</h2>
+          <p>04.2025 09.04.2025 UEFA Champions League Paris Saint-Germain 3-1 Aston Villa FC</p>
+          <h3>PSG results</h3>
+        </body></html>
+        """
+        rows = parse_futbol24_h2h_page(
+            "PSG",
+            "Aston Villa",
+            page,
+            "https://www.futbol24.com/team-compare/France/Paris-Saint-Germain/vs/England/Aston-Villa",
+            "2023-12-08",
+            "2026-12-08",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (3, 1))
+        self.assertEqual(rows[0]["date"], "2025-04-09")
+
+
+class FootballH2HCollectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_totalcorner_collects_complementary_slug_pages(self):
+        def page(day, home, score, away):
+            return f"""
+            <table>
+              <tr><th>League</th><th>Date</th><th>Home</th><th>Score</th><th>Away</th>
+              <th>Half</th><th>Corners</th><th>Total Corners</th><th>Result</th></tr>
+              <tr><td>UEFA</td><td>{day}</td><td>{home}</td><td>{score}</td><td>{away}</td>
+              <td>1 - 0</td><td>2 - 3</td><td>5</td><td>W</td></tr>
+            </table>
+            """
+
+        pages = [
+            page("09/04/2025", "Paris Saint-Germain", "3 - 1", "Aston Villa FC"),
+            page("15/04/2025", "Aston Villa", "3 - 2", "PSG"),
+            page("12/08/2026", "Paris Saint-Germain", "2 - 1", "Aston Villa"),
+        ] + ["<html><body>No matching table</body></html>"] * 5
+
+        with patch("football_edge_api.get_text", new=AsyncMock(side_effect=pages)):
+            rows, errors = await load_totalcorner_h2h(
+                "PSG", "Aston Villa", "2023-12-08", "2026-12-08"
+            )
+
+        self.assertEqual(len(rows), 3, msg=repr(errors))
+        self.assertEqual(
+            {row["date"] for row in rows},
+            {"2025-04-09", "2025-04-15", "2026-08-12"},
+        )
+
+
+class FootballPartialAnalysisTests(unittest.IsolatedAsyncioTestCase):
+    async def test_analysis_returns_partial_verified_history_instead_of_discarding_report(self):
+        home_row = make_match(
+            date_value="2026-12-07", home="Paris Saint-Germain", away="Lyon",
+            gh=2, ga=0, competition="Ligue 1", source="Statz",
+        )
+        away_row = make_match(
+            date_value="2026-12-06", home="Aston Villa FC", away="Chelsea",
+            gh=1, ga=1, competition="Premier League", source="Statz",
+        )
+        statz_results = [
+            ([home_row], [], {}),
+            ([away_row], [], {}),
+        ]
+        with (
+            patch("football_edge_api.load_football_charts", new=AsyncMock(return_value=[])),
+            patch("football_edge_api.load_statz_team", new=AsyncMock(side_effect=statz_results)),
+            patch("football_edge_api.load_public_team_history", new=AsyncMock(return_value=([], []))),
+            patch(
+                "football_edge_api.load_open_matchday_current_season",
+                new=AsyncMock(return_value=([], [], {})),
+            ),
+            patch(
+                "football_edge_api.load_open_matchday_all_current_season",
+                new=AsyncMock(return_value=([], [], {})),
+            ),
+            patch("football_edge_api.load_totalcorner_h2h", new=AsyncMock(return_value=([], []))),
+            patch("football_edge_api.load_futbol24_h2h", new=AsyncMock(return_value=([], []))),
+            patch("football_edge_api.load_general_public_h2h", new=AsyncMock(return_value=([], [], {"matches": 0}))),
+            patch("football_edge_api.enrich_public_match_stats", new=AsyncMock(return_value=([], []))),
+            patch(
+                "football_edge_api.load_available_bookmaker_markets",
+                new=AsyncMock(return_value=({
+                    "configured": False,
+                    "status": "odds_source_not_configured",
+                    "message": "No hay proveedor de cuotas configurado.",
+                }, [])),
+            ),
+        ):
+            result = await analyze(AnalyzeRequest(home="PSG", away="Aston Villa"))
+
+        self.assertTrue(result["ok"], msg=result.get("error"))
+        self.assertEqual(len(result["home_last10"]), 1)
+        self.assertEqual(len(result["away_last10"]), 1)
+        self.assertEqual(result["history_status"]["sample_status"], "PARTIAL")
+        self.assertFalse(result["history_status"]["home_last10_complete"])
+        self.assertFalse(result["history_status"]["away_last10_complete"])
+        self.assertEqual(result["best_picks"], [])
+        self.assertEqual(result["available_markets"], [])
+
+
+class FootballBookmakerAvailabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_bookmaker_picks_are_returned_without_odds_source_key(self):
+        with patch.dict("os.environ", {"ODDSPAPI_API_KEY": ""}):
+            status, markets = await load_available_bookmaker_markets(
+                "PSG", "Aston Villa", [{"competition": "Premier League"}]
+            )
+        self.assertFalse(status["configured"])
+        self.assertEqual(status["status"], "odds_source_not_configured")
+        self.assertEqual(markets, [])
+
+    async def test_only_exact_markets_from_two_or_more_bookmakers_are_returned(self):
+        fixture = {
+            "event_id": "fixture-123",
+            "competition": "Premier League",
+            "home_team": "Aston Villa FC",
+            "away_team": "Paris Saint-Germain",
+            "start_time": "2026-12-10T19:00:00+00:00",
+            "markets": [
+                {
+                    "market": "one_x_two",
+                    "market_label": "Resultado final 1X2",
+                    "line": None,
+                    "period": "full_time",
+                    "captured_at": "2026-12-08T12:00:00+00:00",
+                    "bookmakers": {
+                        "Bookmaker One": {"home": 2.2, "draw": 3.4, "away": 3.1},
+                        "Bookmaker Two": {"home": 2.25, "draw": 3.35, "away": 3.0},
+                    },
+                },
+                {
+                    "market": "btts",
+                    "market_label": "Ambos equipos marcan",
+                    "line": None,
+                    "period": "full_time",
+                    "captured_at": "2026-12-08T12:00:00+00:00",
+                    "bookmakers": {
+                        "Bookmaker One": {"yes": 1.8, "no": 2.0},
+                    },
+                },
+            ],
+        }
+        feed = {"games": [fixture], "provider_warning": ""}
+        with (
+            patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
+            patch("football_odds_provider.games", return_value=feed),
+        ):
+            status, markets = await load_available_bookmaker_markets(
+                "PSG", "Aston Villa", [{"competition": "Premier League"}]
+            )
+
+        self.assertEqual(status["status"], "markets_found")
+        self.assertTrue(status["requested_order_reversed"])
+        self.assertEqual(len(markets), 1)
+        self.assertEqual(markets[0]["market"], "Resultado final 1X2")
+        self.assertEqual(markets[0]["bookmaker_count"], 2)
+        self.assertEqual({item["name"] for item in markets[0]["bookmakers"]}, {
+            "Bookmaker One", "Bookmaker Two"
+        })
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FootballGeneralH2HRegressionTests(unittest.TestCase):
+    def test_como_and_betis_aliases(self):
+        self.assertTrue(same_team("Como", "Como 1907"))
+        self.assertTrue(same_team("Real Betis", "Real Betis Balompié"))
+
+    def test_general_h2h_parser_recovers_friendly_result_and_date(self):
+        page = """
+        <html><head>
+          <title>06/08/2025 Friendly | Real Betis - Como 1907 2-3</title>
+          <meta name="description" content="6 August 2025. Friendly. Real Betis - Como 1907 2-3." />
+        </head><body>
+          <h1>Real Betis - Como 1907 2-3</h1>
+          <p>Friendly match played on 6 August 2025.</p>
+        </body></html>
+        """
+        rows = parse_public_h2h_result_page(
+            "Real Betis", "Como",
+            page, "https://sportpremi.com/match/real-betis-como",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2025-08-06")
+        self.assertEqual((rows[0]["home"], rows[0]["away"]), ("Real Betis", "Como"))
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 3))
+        self.assertEqual(rows[0]["competition"], "Amistoso")
+
+    def test_official_same_day_recap_uses_article_publication_metadata_for_match_date(self):
+        page = """
+        <html><head>
+          <meta property="article:published_time" content="2025-08-06T21:45:00+02:00" />
+          <meta name="description" content="Derrota ante el Como 1907 en el amistoso de pretemporada." />
+        </head><body>
+          <h1>Derrota ante el Como 1907 en el penúltimo amistoso (2-3)</h1>
+          <p>El amistoso disputado hoy en el Estadio Ciudad de La Línea.</p>
+          <p>Real Betis - Como 1907 2-3.</p>
+        </body></html>
+        """
+        rows = parse_public_h2h_result_page(
+            "Real Betis", "Como", page,
+            "https://en.realbetisbalompie.es/noticias/actualidad/derrota-ante-el-como-1907",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2025-08-06")
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (2, 3))
+        self.assertEqual(rows[0]["competition"], "Amistoso")
+
+    def test_general_h2h_requires_two_independent_domains(self):
+        page = """
+        <html><head><title>6 August 2025 Friendly | Real Betis - Como 1907 2-3</title></head>
+        <body><p>Real Betis - Como 1907 2-3, friendly, 6 August 2025.</p></body></html>
+        """
+        links = [
+            {"url": "https://comofootball.com/report/real-betis-como", "title": "Real Betis Como 2-3", "snippet": ""},
+            {"url": "https://sportpremi.com/match/real-betis-como", "title": "Real Betis Como 2-3", "snippet": ""},
+        ]
+        search_pages = ["search"] * 6
+        with (
+            patch("football_edge_api.get_text", new=AsyncMock(side_effect=search_pages + [page, page])),
+            patch("football_edge_api.parse_search_results", return_value=links),
+            patch("football_edge_api.extract_public_search_links", return_value=[]),
+        ):
+            rows, errors, details = self._run_loader(
+                "Real Betis", "Como", "2023-12-09", "2026-12-09"
+            )
+        self.assertEqual(len(rows), 1, msg=repr(errors))
+        self.assertEqual(rows[0]["date"], "2025-08-06")
+        self.assertEqual(len(rows[0]["source_checks"]), 2)
+        self.assertEqual(details["independent_domains_required"], 2)
+
+    @staticmethod
+    def _run_loader(home, away, cutoff, end_date):
+        import asyncio
+        return asyncio.run(load_general_public_h2h(home, away, cutoff, end_date))
+
+
+class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uses_any_subscribed_bookmakers_and_reports_actual_names(self):
+        from datetime import datetime, timezone
+        captured = datetime.now(timezone.utc).isoformat()
+        feed = {
+            "games": [{
+                "event_id": "fixture-1",
+                "competition": "Serie A",
+                "home_team": "Como",
+                "away_team": "Real Betis",
+                "start_time": "2026-12-10T19:00:00+00:00",
+                "markets": [{
+                    "market": "Total de goles",
+                    "family": "total",
+                    "line": 2.5,
+                    "metric": None,
+                    "period": "full_time",
+                    "captured_at": captured,
+                    "bookmakers": {
+                        "bet365.bet.ar": {"over": 1.9, "under": 1.9},
+                        "pinnacle": {"over": 1.92, "under": 1.88},
+                    },
+                }],
+            }],
+        }
+        with (
+            patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
+            patch("football_odds_provider.games", return_value=feed),
+        ):
+            status, markets = await load_available_bookmaker_markets(
+                "Como", "Real Betis", [{"competition": "Serie A"}]
+            )
+        self.assertEqual(status["status"], "markets_found")
+        self.assertEqual({b["name"] for b in markets[0]["bookmakers"]}, {"bet365.bet.ar", "pinnacle"})
+        self.assertEqual(markets[0]["bookmaker_count"], 2)
+
+
+class FootballOddsVerifiedPickTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import date, timedelta, datetime, timezone
+        self.home = "Como"
+        self.away = "Real Betis"
+        start = date(2026, 10, 1)
+        self.home_rows = []
+        self.away_rows = []
+        for index in range(10):
+            day = (start + timedelta(days=index)).isoformat()
+            self.home_rows.append(make_match(
+                date_value=day, home=self.home, away=f"Opponent H{index}",
+                gh=2, ga=1, competition="Serie A", source="test",
+            ))
+            self.away_rows.append(make_match(
+                date_value=day, home=f"Opponent A{index}", away=self.away,
+                gh=1, ga=2, competition="La Liga", source="test",
+            ))
+        self.captured = datetime.now(timezone.utc).isoformat()
+
+    def market(self, family="total", line=2.5, bookmakers=None):
+        return {
+            "market": "Total de goles",
+            "family": family,
+            "metric": None,
+            "line": line,
+            "period": "full_time",
+            "captured_at": self.captured,
+            "bookmakers": bookmakers if bookmakers is not None else [
+                {"name": "Bookmaker One", "outcomes": {"over": 1.85, "under": 1.95}},
+                {"name": "Bookmaker Two", "outcomes": {"over": 1.90, "under": 1.90}},
+            ],
+        }
+
+    def test_pick_side_is_over_only_when_exact_over_is_quoted_by_two_houses(self):
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=2.5)],
+        )
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]["selection"], "over")
+        self.assertEqual(picks[0]["line"], 2.5)
+        self.assertEqual(picks[0]["bookmaker_count"], 2)
+
+    def test_under_pick_is_supported_when_the_under_line_is_the_matching_side(self):
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=3.5)],
+        )
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]["selection"], "under")
+        self.assertEqual(picks[0]["line"], 3.5)
+
+    def test_no_pick_when_only_one_bookmaker_quotes_the_exact_line(self):
+        one_book = [{"name": "Bookmaker One", "outcomes": {"over": 1.85, "under": 1.95}}]
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=2.5, bookmakers=one_book)],
+        )
+        self.assertEqual(picks, [])
+
+    def test_identical_prices_at_two_distinct_bookmakers_still_confirm_availability(self):
+        identical_prices = [
+            {"name": "GanamosVIP", "outcomes": {"over": 1.85, "under": 1.95}},
+            {"name": "Azar247", "outcomes": {"over": 1.85, "under": 1.95}},
+        ]
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=2.5, bookmakers=identical_prices)],
+        )
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(picks[0]["selection"], "over")
+        self.assertEqual(picks[0]["bookmaker_count"], 2)
+        self.assertEqual(
+            {item["name"] for item in picks[0]["bookmakers"]},
+            {"GanamosVIP", "Azar247"},
+        )
+
+    def test_known_regional_aliases_do_not_count_as_two_bookmakers(self):
+        aliases = [
+            {"name": "bet365", "outcomes": {"over": 1.85, "under": 1.95}},
+            {"name": "bet365.bet.ar", "outcomes": {"over": 1.90, "under": 1.90}},
+        ]
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=2.5, bookmakers=aliases)],
+        )
+        self.assertEqual(picks, [])
+
+    def test_no_pick_when_quotes_do_not_contain_the_recommended_side(self):
+        no_over = [
+            {"name": "Bookmaker One", "outcomes": {"under": 1.95}},
+            {"name": "Bookmaker Two", "outcomes": {"under": 1.90}},
+        ]
+        picks = build_verified_bookmaker_picks(
+            self.home, self.away, self.home_rows, self.away_rows, [],
+            [self.market(line=2.5, bookmakers=no_over)],
+        )
+        self.assertEqual(picks, [])
+

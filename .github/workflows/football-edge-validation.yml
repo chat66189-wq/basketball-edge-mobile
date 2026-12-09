@@ -2,7 +2,9 @@ name: Fútbol Edge validation
 
 on:
   push:
-    branches: [football-edge-v1, feature/football-stats-h2h, feature/football-edge-v181-render]
+    branches: [football-edge-v1, feature/football-stats-h2h, feature/football-edge-v181-render, fix/football-edge-h2h-odds-partial-data]
+  pull_request:
+    branches: [football-edge-v1]
   workflow_dispatch:
 
 jobs:
@@ -51,7 +53,7 @@ jobs:
       - name: Wait for the exact backend commit to be live, then test Safari CORS and a full analysis
         if: github.ref == 'refs/heads/football-edge-v1'
         env:
-          EXPECTED_VERSION: "1.12.1"
+          EXPECTED_VERSION: "1.14.0"
         run: |
           python - <<'PY'
           import json
@@ -114,8 +116,13 @@ jobs:
           home = result.get("home_last10") or []
           away = result.get("away_last10") or []
           h2h = result.get("h2h") or []
-          if len(home) != 10 or len(away) != 10:
-              raise SystemExit(f"Expected 10 verified matches per team; got Barcelona {len(home)}/10 and Manchester City {len(away)}/10.")
+          if not home or not away or len(home) > 10 or len(away) > 10:
+              raise SystemExit(f"Expected 1-10 verified matches per team; got Barcelona {len(home)}/10 and Manchester City {len(away)}/10.")
+          sample = result.get("history_status") or {}
+          if sample.get("home_sample_size") != len(home) or sample.get("away_sample_size") != len(away):
+              raise SystemExit("Reported sample counts do not match the returned match lists.")
+          if sample.get("sample_status") not in {"COMPLETE", "PARTIAL"}:
+              raise SystemExit("The report must explicitly classify complete versus partial samples.")
           if not h2h:
               raise SystemExit("No verified head-to-head matches in the rolling three-year window.")
           h2h_trends = result.get("h2h_trends") or {}
@@ -125,39 +132,33 @@ jobs:
           if h2h_status.get("final_h2h_matches") != len(h2h):
               raise SystemExit("The H2H provider diagnostics do not match the verified H2H list.")
           picks = result.get("best_picks")
-          if not isinstance(picks, list) or len(picks) > 5:
-              raise SystemExit("The ranked best-picks list must contain no more than five entries.")
-          if [pick.get("rank") for pick in picks] != list(range(1, len(picks) + 1)):
-              raise SystemExit("Best picks are not consecutively ranked.")
-          fit_scores = [int(pick.get("fit_index_percent", -1)) for pick in picks]
-          if fit_scores != sorted(fit_scores, reverse=True):
-              raise SystemExit("Best picks are not ordered from highest to lowest fit index.")
-          for pick in picks:
-              if not pick.get("components") or not pick.get("explanation"):
-                  raise SystemExit("Each pick must explain its supporting and counter evidence.")
-              names = [item.get("name", "") for item in pick["components"]]
-              if pick.get("family", "").startswith("goles_equipo_"):
-                  if not any(name.startswith("Ataque ") for name in names):
-                      raise SystemExit("Team-goal pick is missing attack evidence.")
-                  if not any(name.startswith("Defensa rival ") for name in names):
-                      raise SystemExit("Team-goal pick is missing opponent defensive evidence.")
-              if "supporting_evidence" not in pick or "counter_evidence" not in pick:
-                  raise SystemExit("Pick must expose both supporting and counter evidence.")
-          if len({pick.get("family") for pick in picks}) != len(picks):
-              raise SystemExit("Best picks contain duplicate market families.")
+          if picks != []:
+              raise SystemExit("Historical trends must not be presented as bookmaker-available picks.")
+          markets = result.get("available_markets")
+          if not isinstance(markets, list):
+              raise SystemExit("The report must return a verified available_markets list.")
+          for market in markets:
+              if int(market.get("bookmaker_count") or 0) < 2:
+                  raise SystemExit("A market was shown without two independent bookmakers.")
+              if len(market.get("bookmakers") or []) < 2:
+                  raise SystemExit("A market's bookmaker list is incomplete.")
+          if not isinstance(result.get("betting_status"), dict):
+              raise SystemExit("The report must explain bookmaker availability status.")
 
           categories = ("shots", "shots_on_target", "corners", "yellow_cards", "red_cards")
           coverage = result.get("stats_coverage") or {}
-          missing = []
-          for section in ("home_last10", "away_last10"):
+          for section, sample_rows in (("home_last10", home), ("away_last10", away)):
               values = coverage.get(section) or {}
               for category in categories:
-                  available = int((values.get(category) or {}).get("available") or 0)
-                  if available < 1:
-                      missing.append(f"{section}.{category}")
-          # H2H scores and trends must be verified; detailed shots/cards may
-          # not exist in public archives for a friendly or lower-coverage league.
-          # Those unavailable fields remain explicitly marked as not published.
+                  item = values.get(category) or {}
+                  available = int(item.get("available") or 0)
+                  total = int(item.get("total") or 0)
+                  if available < 0 or available > total or total != len(sample_rows):
+                      raise SystemExit(
+                          f"Invalid {section}.{category} coverage: " + json.dumps(item, ensure_ascii=False)
+                      )
+          # Missing public statistics are allowed but must remain explicitly unavailable;
+          # they must never be replaced with zero or invented averages.
           print("H2H rows:", json.dumps([
               {"date": row.get("date"), "home": row.get("home"), "away": row.get("away"),
                "score": [row.get("home_goals"), row.get("away_goals")],
@@ -186,12 +187,33 @@ jobs:
           print(
               f"Backend {expected}: CORS GET/preflight OK; "
               f"recent matches Barcelona {len(home)}/10, Manchester City {len(away)}/10; "
-              f"H2H in three years {len(h2h)}; stats coverage verified."
+              f"H2H in three years {len(h2h)}; stats coverage schema verified."
           )
           print(json.dumps(coverage, ensure_ascii=False, indent=2))
 
-          # Regression for the reported failure: Statz may return 403, but the
-          # two independent public match-history pages must still supply 10/10.
+          # Regression for the reported PSG-Aston Villa failure: retain all four
+          # verified H2H meetings now that the 8 December 2026 fixture is complete.
+          psg_payload = json.dumps({"home": "PSG", "away": "Aston Villa"}).encode("utf-8")
+          try:
+              with request(
+                  base + "/api/analyze", method="POST", headers=headers,
+                  data=psg_payload, timeout=240,
+              ) as response:
+                  psg_result = json.loads(response.read().decode("utf-8"))
+          except urllib.error.HTTPError as exc:
+              detail = exc.read().decode("utf-8", "replace")[:2000]
+              raise SystemExit(f"PSG/Aston Villa analysis returned HTTP {exc.code}: {detail}")
+          if psg_result.get("ok") is not True:
+              raise SystemExit("PSG/Aston Villa analysis failed: " + json.dumps(psg_result, ensure_ascii=False)[:2500])
+          psg_h2h = psg_result.get("h2h") or []
+          psg_dates = {row.get("date") for row in psg_h2h}
+          expected_h2h_dates = {"2025-04-09", "2025-04-15", "2026-08-12", "2026-12-08"}
+          missing_h2h = sorted(expected_h2h_dates - psg_dates)
+          if missing_h2h:
+              raise SystemExit("PSG/Aston Villa H2H is missing known meetings: " + ", ".join(missing_h2h))
+          print("PSG/Aston Villa H2H regression PASS:", sorted(psg_dates))
+
+          # Regression for missing results: a partial verified history must remain analyzable.
           fallback_payload = json.dumps({
               "home": "Manchester United",
               "away": "Leipzig",
@@ -216,12 +238,14 @@ jobs:
               )
           fallback_home = fallback_result.get("home_last10") or []
           fallback_away = fallback_result.get("away_last10") or []
-          if len(fallback_home) != 10 or len(fallback_away) != 10:
+          if not fallback_home or not fallback_away:
               raise SystemExit(
-                  "Reported fallback bug persists: Manchester United "
-                  f"{len(fallback_home)}/10; Leipzig {len(fallback_away)}/10. "
+                  "No verified match data returned for Manchester United/Leipzig: "
+                  f"{len(fallback_home)}/10 and {len(fallback_away)}/10. "
                   + json.dumps(fallback_result.get("source_errors", []), ensure_ascii=False)[:1800]
               )
+          if len(fallback_home) > 10 or len(fallback_away) > 10:
+              raise SystemExit("The fallback returned more than ten recent matches.")
           print(
               "Fallback regression PASS: Manchester United "
               f"{len(fallback_home)}/10; Leipzig {len(fallback_away)}/10."

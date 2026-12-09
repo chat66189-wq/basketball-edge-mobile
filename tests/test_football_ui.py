@@ -24,13 +24,19 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn('id="h2hTrends"', self.html)
         self.assertIn('id="h2hMatches"', self.html)
         self.assertIn('id="bestPicks"', self.html)
-        self.assertIn("Ver comparación de ataque, defensa y H2H", self.html)
+        self.assertIn("Mercados apostables verificados", self.html)
         self.assertIn("h2h_source_status", self.html)
+        self.assertIn("Búsqueda web independiente", self.html)
+        self.assertIn("El historial queda visible debajo", self.html)
 
-    def test_pick_cards_display_counter_evidence(self):
-        self.assertIn("counter_evidence", self.html)
-        self.assertIn("evidence-block contra", self.html)
-        self.assertIn("fit_index_percent", self.html)
+    def test_only_verified_odds_markets_are_rendered(self):
+        self.assertIn("best_picks", self.html)
+        self.assertIn("selection_label", self.html)
+        self.assertIn("bookmaker_count", self.html)
+        self.assertIn("cuotas capturadas:", self.html)
+        self.assertIn("No hay picks apostables verificados", self.html)
+        self.assertNotIn("markets.map", self.html)
+        self.assertNotIn("fit_index_percent", self.html)
 
 
 if __name__ == "__main__":
