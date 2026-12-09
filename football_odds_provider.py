@@ -511,7 +511,7 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "matching_fixture_count": 0,
             "provider_status": "target_bookmakers_not_available",
             "provider_warning": (
-                "No se publican picks: no se pudieron resolver dos casas objetivo independientes "
+                "No se publican picks: no se pudieron resolver ambas casas objetivo "
                 "en la suscripción de OddsPapi."
             ),
         }
@@ -666,5 +666,5 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             for item in games_out
             for market in (item.get("markets") or [])
         }),
-        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no se identificaron mercados FT completos y compatibles en al menos dos casas independientes para ninguno.",
+        "provider_warning": "" if games_out else "Se encontraron fixtures, pero no hay mercados FT completos y compatibles en GanamosVIP y Azar247 para ninguno.",
     }
