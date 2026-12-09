@@ -3625,6 +3625,37 @@ async def load_statarea_h2h(
 
 
 
+
+def align_public_h2h_rows(
+    public_rows: list[dict[str, Any]], existing_results: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Deduplicate the same H2H event when providers report adjacent local/UTC dates.
+
+    A match is aligned only if both oriented clubs and the full-time score agree
+    and the dates differ by at most one day. The nearest known result date wins.
+    """
+    aligned: list[dict[str, Any]] = []
+    for source_row in public_rows or []:
+        row = dict(source_row)
+        comparison = [
+            item for item in (existing_results or []) + aligned
+            if isinstance(item, dict) and not item.get("data_conflict", False)
+            and same_fixture_result(row, item, max_days=1)
+        ]
+        if comparison:
+            nearest = min(
+                comparison,
+                key=lambda item: (
+                    match_day_distance(row.get("date"), item.get("date"))
+                    if match_day_distance(row.get("date"), item.get("date")) is not None
+                    else 999
+                ),
+            )
+            row["date"] = nearest["date"]
+        aligned.append(row)
+    return merge_matches([aligned]) if aligned else []
+
+
 def parse_spanish_public_date(value: Any) -> str | None:
     raw = re.sub(r"\s+", " ", str(value or "").strip().lower())
     months = {
@@ -5556,29 +5587,9 @@ async def analyze(body: AnalyzeRequest):
         scoutpicks_h2h_rows, statarea_h2h_rows, totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
     ])
 
-    # Align a public H2H result to an already-known date if another result feed
-    # reports the same fixture one day earlier/later because of time zones.
+    # Normalize a one-day timezone shift only when the teams and exact score agree.
     existing_results = history_rows + football_data_rows + open_matchday_rows + statz_home_rows + statz_away_rows
-    aligned_h2h_rows = []
-    for h2h_row in public_h2h_rows:
-        comparison_rows = existing_results + aligned_h2h_rows
-        matches = [
-            row for row in comparison_rows
-            if not row.get("data_conflict", False)
-            and same_fixture_result(h2h_row, row, max_days=1)
-        ]
-        if matches:
-            nearest = min(
-                matches,
-                key=lambda row: (
-                    match_day_distance(h2h_row.get("date"), row.get("date"))
-                    if match_day_distance(h2h_row.get("date"), row.get("date")) is not None
-                    else 999
-                ),
-            )
-            h2h_row = dict(h2h_row)
-            h2h_row["date"] = nearest["date"]
-        aligned_h2h_rows.append(h2h_row)
+    aligned_h2h_rows = align_public_h2h_rows(public_h2h_rows, existing_results)
 
     stats_pool = merge_matches([football_data_rows, open_matchday_rows, aligned_h2h_rows])
     home_last = enrich_matches_from_pool(statz_home_rows[:10], stats_pool)
