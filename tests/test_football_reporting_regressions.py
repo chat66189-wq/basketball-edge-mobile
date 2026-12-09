@@ -12,6 +12,9 @@ from football_edge_api import (
     load_totalcorner_h2h,
     make_match,
     parse_aiscore_h2h_page,
+    parse_aiscore_match_stats_page,
+    extract_aiscore_pair_around_label,
+    extract_aiscore_match_report_links,
     parse_futbol24_h2h_page,
     parse_public_h2h_result_page,
     same_team,
@@ -58,6 +61,83 @@ class FootballH2HAliasRegressionTests(unittest.TestCase):
         self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (3, 1))
         self.assertEqual(rows[0]["date"], "2025-04-09")
 
+
+class AiScoreMatchStatisticsTests(unittest.TestCase):
+    def test_aiscore_stats_parser_accepts_only_exact_match_and_keeps_missing_as_none(self):
+        fixture = {
+            "date": "2026-08-07",
+            "home": "Gamba Osaka",
+            "away": "Urawa Reds",
+            "home_goals": 4,
+            "away_goals": 3,
+            "competition": "JPN J1",
+        }
+        page = """
+        <html><body>
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1>
+        <p>7 August 2026</p><p>Full Time 4 - 3</p>
+        <p>9 Shots on target 6</p>
+        <p>3 Shots off target 13</p>
+        </body></html>
+        """
+        row = parse_aiscore_match_stats_page(
+            fixture, page, "https://www.aiscore.com/match-gamba-osaka-urawa-red-diamonds/example"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["sot_home"], row["sot_away"]), (9, 6))
+        self.assertIsNone(row["shots_home"])
+        self.assertIsNone(row["shots_away"])
+        self.assertIsNone(row["corners_home"])
+        self.assertIsNone(row["yellow_home"])
+        self.assertIsNone(row["red_home"])
+
+    def test_aiscore_stats_parser_rejects_wrong_date_or_wrong_final_score(self):
+        fixture = {
+            "date": "2026-08-07", "home": "Gamba Osaka", "away": "Urawa Reds",
+            "home_goals": 4, "away_goals": 3,
+        }
+        wrong_date = """
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1><p>8 August 2026</p>
+        <p>Full Time 4 - 3</p><p>9 Shots on target 6</p>
+        """
+        wrong_score = """
+        <h1>Gamba Osaka vs Urawa Red Diamonds</h1><p>7 August 2026</p>
+        <p>Full Time 3 - 4</p><p>9 Shots on target 6</p>
+        """
+        self.assertIsNone(parse_aiscore_match_stats_page(
+            fixture, wrong_date, "https://www.aiscore.com/match/example"
+        ))
+        self.assertIsNone(parse_aiscore_match_stats_page(
+            fixture, wrong_score, "https://www.aiscore.com/match/example"
+        ))
+
+    def test_aiscore_stat_pair_extraction_reads_values_around_label(self):
+        self.assertEqual(
+            extract_aiscore_pair_around_label("9 Shots on target 6", (r"shots?\\s+on\\s+target",)),
+            (9, 6),
+        )
+        self.assertIsNone(
+            extract_aiscore_pair_around_label("9 Shots off target 6", (r"shots?\\s+on\\s+target",))
+        )
+
+    def test_h2h_parser_attaches_exact_individual_match_report_link(self):
+        page = """
+        <html><body>
+        <h2>Past H2H Results</h2>
+        JPN J1 2026/08/07 Gamba Osaka 4 - 3 Urawa Red Diamonds 2 - 1 W O
+        <a href="/match-gamba-osaka-urawa-red-diamonds/example">4 - 3</a>
+        </body></html>
+        """
+        rows = parse_aiscore_h2h_page(
+            "Gamba Osaka", "Urawa Reds", page,
+            "https://www.aiscore.com/head-to-head/soccer-gamba-osaka-vs-urawa-red-diamonds",
+            "2023-12-09", "2026-12-09",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            rows[0]["match_report_url"],
+            "https://www.aiscore.com/match-gamba-osaka-urawa-red-diamonds/example",
+        )
 
 class AiScoreH2HParserTests(unittest.TestCase):
     def test_aiscore_parser_returns_all_five_recent_rows_with_actual_home_away_order(self):
