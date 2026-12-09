@@ -3802,7 +3802,7 @@ def parse_scoutpicks_team_match_stats(
             fields = {
                 "date": next((i for i, value in enumerate(heads) if value in {"fecha", "date"}), None),
                 "opponent": next((i for i, value in enumerate(heads) if value in {"rival", "opponent"}), None),
-                "venue": next((i for i, value in enumerate(heads) if value in {"l/v", "local/visitante", "venue"}), None),
+                "venue": next((i for i, value in enumerate(heads) if value in {"l v", "local visitante", "venue"}), None),
                 "score": next((i for i, value in enumerate(heads) if value in {"resultado", "result", "score"}), None),
                 "corners": next((i for i, value in enumerate(heads) if "corner" in value), None),
                 "cards": next((i for i, value in enumerate(heads) if "tarjeta" in value or "card" in value), None),
