@@ -2274,7 +2274,7 @@ def extract_aiscore_final_score(
     """Require an explicit full-time score and determine the displayed home/away order."""
     raw = re.sub(r"\s+", " ", str(page_text or ""))
     labelled = re.search(
-        r"\b(?:FT|full\s*time|fulltime|final\s*score)\b\s*[:\-]?\s*(\d{1,2})\s*[-–:]\s*(\d{1,2})",
+        r"\b(?:FT|full\s*time|fulltime|final(?:\s*score)?)\b\s*[:\-]?\s*(\d{1,2})\s*[-–:]\s*(\d{1,2})",
         raw,
         re.IGNORECASE,
     )
