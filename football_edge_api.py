@@ -2965,33 +2965,55 @@ def parse_public_h2h_result_page(
 
     candidates = []
     for score in scores:
-        # A score must have both team names close to it. This rejects a score
-        # in a headline like "Como ... (2-3)" when "Real Betis" appears later
-        # elsewhere on the page. Evaluate every score and choose the strongest
-        # local match rather than taking the first pair of numbers in the page.
-        home_pos = min(home_mentions, key=lambda pos: abs(pos - score.start()))
-        away_pos = min(away_mentions, key=lambda pos: abs(pos - score.start()))
-        home_distance = abs(home_pos - score.start())
-        away_distance = abs(away_pos - score.start())
-        if home_distance > 100 or away_distance > 100:
-            continue
-        if abs(home_pos - away_pos) > 120:
-            continue
+        score_start, score_end = score.start(), score.end()
+        left_start = max(0, score_start - 160)
+        right_end = min(len(plain), score_end + 160)
+        left = plain[left_start:score_start]
+        right = plain[score_end:right_end]
+        home_left = [left_start + m.start() for m in re.finditer(home_pattern, left, re.IGNORECASE)]
+        away_left = [left_start + m.start() for m in re.finditer(away_pattern, left, re.IGNORECASE)]
+        home_right = [score_end + m.start() for m in re.finditer(home_pattern, right, re.IGNORECASE)]
+        away_right = [score_end + m.start() for m in re.finditer(away_pattern, right, re.IGNORECASE)]
+        pair = None
+        priority = 99
+        distance = 9999
 
-        if home_pos < score.start() < away_pos:
-            pair = (int(score.group(1)), int(score.group(2)))
-        elif away_pos < score.start() < home_pos:
-            pair = (int(score.group(2)), int(score.group(1)))
-        elif home_pos < away_pos:
-            pair = (int(score.group(1)), int(score.group(2)))
-        else:
-            pair = (int(score.group(2)), int(score.group(1)))
-        candidates.append((
-            home_distance + away_distance,
-            abs(home_pos - away_pos),
-            score.start(),
-            pair,
-        ))
+        # Prefer a compact team-team-score or score-team-team sequence; do not
+        # let a headline with only one club near its score override the actual
+        # match-result sentence elsewhere on the same page.
+        if home_left and away_left:
+            hpos, apos = home_left[-1], away_left[-1]
+            if abs(hpos - apos) <= 120:
+                pair = (
+                    (int(score.group(1)), int(score.group(2)))
+                    if hpos < apos else (int(score.group(2)), int(score.group(1)))
+                )
+                priority = 0
+                distance = score_start - min(hpos, apos)
+        elif home_right and away_right:
+            hpos, apos = home_right[0], away_right[0]
+            if abs(hpos - apos) <= 120:
+                pair = (
+                    (int(score.group(1)), int(score.group(2)))
+                    if hpos < apos else (int(score.group(2)), int(score.group(1)))
+                )
+                priority = 0
+                distance = max(hpos, apos) - score_end
+        elif home_left and away_right:
+            hpos, apos = home_left[-1], away_right[0]
+            if score_start - hpos <= 100 and apos - score_end <= 100:
+                pair = (int(score.group(1)), int(score.group(2)))
+                priority = 1
+                distance = score_start - hpos + apos - score_end
+        elif away_left and home_right:
+            apos, hpos = away_left[-1], home_right[0]
+            if score_start - apos <= 100 and hpos - score_end <= 100:
+                pair = (int(score.group(2)), int(score.group(1)))
+                priority = 1
+                distance = score_start - apos + hpos - score_end
+
+        if pair:
+            candidates.append((priority, distance, score_start, pair))
 
     if not candidates:
         return []
