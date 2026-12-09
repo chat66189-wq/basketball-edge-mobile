@@ -379,11 +379,13 @@ class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
         }
         with (
             patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
-            patch("football_odds_provider.games", return_value=feed),
+            patch("football_odds_provider.games", return_value=feed) as odds_games,
         ):
             status, markets = await load_available_bookmaker_markets(
                 "Como", "Real Betis", [{"competition": "Serie A"}]
             )
+        self.assertEqual(odds_games.call_args.kwargs["target_home"], "Como")
+        self.assertEqual(odds_games.call_args.kwargs["target_away"], "Real Betis")
         self.assertEqual(status["status"], "markets_found")
         self.assertEqual({b["name"] for b in markets[0]["bookmakers"]}, {"bet365.bet.ar", "pinnacle"})
         self.assertEqual(markets[0]["bookmaker_count"], 2)
