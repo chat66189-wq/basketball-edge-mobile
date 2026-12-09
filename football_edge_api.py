@@ -2337,6 +2337,14 @@ def parse_public_match_stats_page(
         yellow_a=pairs["yellow"][1] if pairs["yellow"] else None,
         red_h=pairs["red"][0] if pairs["red"] else None,
         red_a=pairs["red"][1] if pairs["red"] else None,
+        cards_h=(
+            pairs["yellow"][0] + pairs["red"][0]
+            if pairs["yellow"] is not None and pairs["red"] is not None else None
+        ),
+        cards_a=(
+            pairs["yellow"][1] + pairs["red"][1]
+            if pairs["yellow"] is not None and pairs["red"] is not None else None
+        ),
     )
     if not row:
         return None
@@ -2735,6 +2743,8 @@ def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, A
         corners_h=h.get("corners"), corners_a=a.get("corners"),
         yellow_h=h.get("yellow"), yellow_a=a.get("yellow"),
         red_h=h.get("red"), red_a=a.get("red"),
+        cards_h=(h["yellow"] + h["red"] if h.get("yellow") is not None and h.get("red") is not None else None),
+        cards_a=(a["yellow"] + a["red"] if a.get("yellow") is not None and a.get("red") is not None else None),
     )
     if result:
         result["source_urls"] = [source_url]
