@@ -580,8 +580,13 @@ def enrich_matches_from_pool(
     targets: list[dict[str, Any]],
     pool: list[dict[str, Any]],
     max_days: int = 1,
+    preserve_existing: bool = False,
 ) -> list[dict[str, Any]]:
-    """Attach stats only from a unique fixture with identical teams and score."""
+    """Attach stats only from a unique fixture with identical teams and score.
+
+    When preserve_existing is enabled, secondary enrichment may fill null fields
+    but cannot erase an already-published value because another provider differs.
+    """
     output = []
     for target in targets or []:
         base = dict(target)
@@ -606,6 +611,10 @@ def enrich_matches_from_pool(
             for candidate in selected:
                 copy = dict(candidate)
                 copy["date"] = base["date"]
+                if preserve_existing:
+                    for field in STAT_PAIR_FIELDS:
+                        if base.get(field) is not None:
+                            copy[field] = None
                 aligned.append(copy)
             base = merge_matches([[base], aligned])[0]
         output.append(base)
@@ -6165,10 +6174,10 @@ async def analyze(body: AnalyzeRequest):
     )
     source_errors.extend(espn_stats_errors)
     if espn_stats_rows:
-        home_last = enrich_matches_from_pool(home_last, espn_stats_rows)
-        away_last = enrich_matches_from_pool(away_last, espn_stats_rows)
-        h2h = enrich_matches_from_pool(h2h, espn_stats_rows)
-        all_rows = merge_matches([all_rows, espn_stats_rows])
+        home_last = enrich_matches_from_pool(home_last, espn_stats_rows, preserve_existing=True)
+        away_last = enrich_matches_from_pool(away_last, espn_stats_rows, preserve_existing=True)
+        h2h = enrich_matches_from_pool(h2h, espn_stats_rows, preserve_existing=True)
+        all_rows = enrich_matches_from_pool(all_rows, espn_stats_rows, preserve_existing=True)
 
     public_stats_targets = []
     public_stats_seen = set()
