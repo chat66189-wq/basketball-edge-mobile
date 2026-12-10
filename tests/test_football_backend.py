@@ -1403,8 +1403,13 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             "red_cards": {"available": 1, "total": 1},
             "total_cards": {"available": 1, "total": 1},
         }
-        self.assertEqual(result["stats_coverage"]["h2h_home"], expected)
-        self.assertEqual(result["stats_coverage"]["h2h_away"], expected)
+        for section in ("h2h_home", "h2h_away"):
+            actual = result["stats_coverage"][section]
+            for key, value in expected.items():
+                self.assertEqual(actual[key], value)
+            self.assertIn("fouls", actual)
+            self.assertIn("passes", actual)
+            self.assertIn("possession", actual)
         for key in expected:
             self.assertEqual(result["stats_coverage"]["home_last10"][key], {
                 "available": 10, "total": 10
