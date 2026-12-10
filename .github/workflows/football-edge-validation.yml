@@ -2,7 +2,7 @@ name: Fútbol Edge validation
 
 on:
   push:
-    branches: [football-edge-v1, feature/football-stats-h2h, feature/football-edge-v181-render, fix/football-edge-h2h-odds-partial-data]
+    branches: [football-edge-v1, feature/football-stats-h2h, feature/football-edge-v181-render, fix/football-edge-h2h-odds-partial-data, fix/football-edge-h2h-statistics-model-picks-20261209]
   pull_request:
     branches: [football-edge-v1]
   workflow_dispatch:
