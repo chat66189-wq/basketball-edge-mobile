@@ -504,6 +504,19 @@ class FootballStatzPublicMatchReportTests(unittest.TestCase):
         self.assertIn("statz.ai", MATCH_STATS_DOMAINS)
         self.assertTrue(is_supported_match_stats_url(url))
         self.assertFalse(is_supported_match_stats_url("https://statz.ai/team/guadalajara"))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://stadiro.com/matches/mexico/liga-mx/2026-12-06/guadalajara-chivas-v-monterrey/"
+        ))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://pacysports.com/football/match/monterrey-vs-guadalajara-chivas-example"
+        ))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://www.vjstats.com/matches/8173434/cd-guadalajara-vs-cf-monterrey"
+        ))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://scoutpicks.app/matches/liga-mx/guadalajara-vs-monterrey-19902652"
+        ))
+        self.assertFalse(is_supported_match_stats_url("https://stadiro.com/team/guadalajara"))
 
         fixture = {
             "date": "2026-12-06",
