@@ -2533,7 +2533,7 @@ class StatBlockTextCollector(HTMLParser):
                 continue
             if node in self.active:
                 self.active.remove(node)
-            value = re.sub(r"\\s+", " ", " ".join(node["parts"])).strip()
+            value = re.sub(r"\s+", " ", " ".join(node["parts"])).strip()
             if value:
                 self.blocks.append(value)
 
