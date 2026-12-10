@@ -3285,7 +3285,9 @@ def extract_h2h_dates(
             if value and cutoff <= value <= end_date:
                 month_day = re.search(
                     r"(?<!\d)(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)?\.?\s*"
-                    r"(\d{1,2})\s+([A-Za-zÀ-ÿ]{3,12})\b",
+                    r"(\d{1,2})\s+"
+                    r"(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+                    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b",
                     raw,
                     re.IGNORECASE,
                 )
