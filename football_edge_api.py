@@ -2538,7 +2538,7 @@ def parse_public_match_stats_page(
             r"sch[uü]sse\s+auf\s+das\s+tor",
         )),
         "corners": extract_stat_pair_from_public_page(page, plain, (
-            r"corners?", r"c[oó]rners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina",
+            r"corners?", r"c[oó]rners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina", r"tiros?\s+de\s+esquina",
             r"sepakan\s+penjuru", r"tendangan\s+penjuru", r"escanteios?", r"pontap[eé]s?\s+de\s+canto",
             r"calci\s+d['’]angolo", r"eckb[aä]lle", r"hoekschoppen",
         )),
