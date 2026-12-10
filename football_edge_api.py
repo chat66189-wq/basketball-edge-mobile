@@ -530,17 +530,6 @@ STAT_CATEGORY_FIELDS = {
     "yellow_cards": ("yellow_home", "yellow_away"),
     "red_cards": ("red_home", "red_away"),
     "total_cards": ("cards_home", "cards_away"),
-    "fouls": ("fouls_home", "fouls_away"),
-    "offsides": ("offsides_home", "offsides_away"),
-    "saves": ("saves_home", "saves_away"),
-    "tackles": ("tackles_home", "tackles_away"),
-    "possession": ("possession_home", "possession_away"),
-    "passes": ("passes_home", "passes_away"),
-    "accurate_passes": ("accurate_passes_home", "accurate_passes_away"),
-    "goal_kicks": ("goal_kicks_home", "goal_kicks_away"),
-    "throw_ins": ("throw_ins_home", "throw_ins_away"),
-    "crosses": ("crosses_home", "crosses_away"),
-    "free_kicks": ("free_kicks_home", "free_kicks_away"),
 }
 
 
