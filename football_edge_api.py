@@ -397,6 +397,12 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
         "corners_home", "corners_away",
         "yellow_home", "yellow_away",
         "red_home", "red_away", "cards_home", "cards_away",
+        "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+        "saves_home", "saves_away", "tackles_home", "tackles_away",
+        "possession_home", "possession_away", "passes_home", "passes_away",
+        "accurate_passes_home", "accurate_passes_away",
+        "goal_kicks_home", "goal_kicks_away", "throw_ins_home", "throw_ins_away",
+        "crosses_home", "crosses_away", "free_kicks_home", "free_kicks_away",
     )
 
     for group in groups or []:
@@ -510,6 +516,12 @@ STAT_PAIR_FIELDS = (
     "shots_home", "shots_away", "sot_home", "sot_away",
     "corners_home", "corners_away", "yellow_home", "yellow_away",
     "red_home", "red_away", "cards_home", "cards_away",
+    "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+    "saves_home", "saves_away", "tackles_home", "tackles_away",
+    "possession_home", "possession_away", "passes_home", "passes_away",
+    "accurate_passes_home", "accurate_passes_away", "goal_kicks_home", "goal_kicks_away",
+    "throw_ins_home", "throw_ins_away", "crosses_home", "crosses_away",
+    "free_kicks_home", "free_kicks_away",
 )
 STAT_CATEGORY_FIELDS = {
     "shots": ("shots_home", "shots_away"),
@@ -518,6 +530,23 @@ STAT_CATEGORY_FIELDS = {
     "yellow_cards": ("yellow_home", "yellow_away"),
     "red_cards": ("red_home", "red_away"),
     "total_cards": ("cards_home", "cards_away"),
+}
+
+# Broader enrichment targets include secondary match metrics while the public
+# coverage summary keeps its stable core-stat schema.
+STAT_ENRICHMENT_FIELDS = {
+    **STAT_CATEGORY_FIELDS,
+    "fouls": ("fouls_home", "fouls_away"),
+    "offsides": ("offsides_home", "offsides_away"),
+    "saves": ("saves_home", "saves_away"),
+    "tackles": ("tackles_home", "tackles_away"),
+    "possession": ("possession_home", "possession_away"),
+    "passes": ("passes_home", "passes_away"),
+    "accurate_passes": ("accurate_passes_home", "accurate_passes_away"),
+    "goal_kicks": ("goal_kicks_home", "goal_kicks_away"),
+    "throw_ins": ("throw_ins_home", "throw_ins_away"),
+    "crosses": ("crosses_home", "crosses_away"),
+    "free_kicks": ("free_kicks_home", "free_kicks_away"),
 }
 
 
@@ -551,8 +580,13 @@ def enrich_matches_from_pool(
     targets: list[dict[str, Any]],
     pool: list[dict[str, Any]],
     max_days: int = 1,
+    preserve_existing: bool = False,
 ) -> list[dict[str, Any]]:
-    """Attach stats only from a unique fixture with identical teams and score."""
+    """Attach stats only from a unique fixture with identical teams and score.
+
+    When preserve_existing is enabled, secondary enrichment may fill null fields
+    but cannot erase an already-published value because another provider differs.
+    """
     output = []
     for target in targets or []:
         base = dict(target)
@@ -577,6 +611,10 @@ def enrich_matches_from_pool(
             for candidate in selected:
                 copy = dict(candidate)
                 copy["date"] = base["date"]
+                if preserve_existing:
+                    for field in STAT_PAIR_FIELDS:
+                        if base.get(field) is not None:
+                            copy[field] = None
                 aligned.append(copy)
             base = merge_matches([[base], aligned])[0]
         output.append(base)
@@ -597,11 +635,21 @@ def stats_categories_coverage(rows: list[dict[str, Any]]) -> dict[str, dict[str,
 
 
 def public_match_stats_needed(row: dict[str, Any]) -> bool:
+    """Whether the public match-report search still needs one of the core stats."""
     available = sum(
         1 for fields in STAT_CATEGORY_FIELDS.values()
         if row.get(fields[0]) is not None and row.get(fields[1]) is not None
     )
     return available < len(STAT_CATEGORY_FIELDS)
+
+
+def match_stats_enrichment_needed(row: dict[str, Any]) -> bool:
+    """Whether ESPN enrichment can still contribute any secondary match metrics."""
+    available = sum(
+        1 for fields in STAT_ENRICHMENT_FIELDS.values()
+        if row.get(fields[0]) is not None and row.get(fields[1]) is not None
+    )
+    return available < len(STAT_ENRICHMENT_FIELDS)
 
 
 def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
@@ -684,6 +732,38 @@ def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
         "team_cards": side_value("cards", own_side),
         "opponent_cards": side_value("cards", opponent_side),
         "total_cards": total_value("cards"),
+        "team_fouls": side_value("fouls", own_side),
+        "opponent_fouls": side_value("fouls", opponent_side),
+        "total_fouls": total_value("fouls"),
+        "team_offsides": side_value("offsides", own_side),
+        "opponent_offsides": side_value("offsides", opponent_side),
+        "total_offsides": total_value("offsides"),
+        "team_saves": side_value("saves", own_side),
+        "opponent_saves": side_value("saves", opponent_side),
+        "total_saves": total_value("saves"),
+        "team_tackles": side_value("tackles", own_side),
+        "opponent_tackles": side_value("tackles", opponent_side),
+        "total_tackles": total_value("tackles"),
+        "team_possession": side_value("possession", own_side),
+        "opponent_possession": side_value("possession", opponent_side),
+        "team_passes": side_value("passes", own_side),
+        "opponent_passes": side_value("passes", opponent_side),
+        "total_passes": total_value("passes"),
+        "team_accurate_passes": side_value("accurate_passes", own_side),
+        "opponent_accurate_passes": side_value("accurate_passes", opponent_side),
+        "total_accurate_passes": total_value("accurate_passes"),
+        "team_goal_kicks": side_value("goal_kicks", own_side),
+        "opponent_goal_kicks": side_value("goal_kicks", opponent_side),
+        "total_goal_kicks": total_value("goal_kicks"),
+        "team_throw_ins": side_value("throw_ins", own_side),
+        "opponent_throw_ins": side_value("throw_ins", opponent_side),
+        "total_throw_ins": total_value("throw_ins"),
+        "team_crosses": side_value("crosses", own_side),
+        "opponent_crosses": side_value("crosses", opponent_side),
+        "total_crosses": total_value("crosses"),
+        "team_free_kicks": side_value("free_kicks", own_side),
+        "opponent_free_kicks": side_value("free_kicks", opponent_side),
+        "total_free_kicks": total_value("free_kicks"),
     }
 
 
@@ -815,6 +895,18 @@ def build_h2h_summary(home_name: str, away_name: str, h2h_rows: list[dict[str, A
         average_row("Tarjetas totales", total_stat("cards")),
         average_row("Tiros totales", total_stat("shots")),
         average_row("Tiros a puerta totales", total_stat("sot")),
+        average_row("Faltas totales", total_stat("fouls")),
+        average_row("Fueras de juego totales", total_stat("offsides")),
+        average_row("Atajadas totales", total_stat("saves")),
+        average_row("Entradas totales", total_stat("tackles")),
+        average_row("Pases totales", total_stat("passes")),
+        average_row("Pases precisos totales", total_stat("accurate_passes")),
+        average_row("Saques de meta totales", total_stat("goal_kicks")),
+        average_row("Saques de banda totales", total_stat("throw_ins")),
+        average_row("Centros totales", total_stat("crosses")),
+        average_row("Tiros libres totales", total_stat("free_kicks")),
+        average_row("Posesión del local", lambda row: row.get("possession_home")),
+        average_row("Posesión del visitante", lambda row: row.get("possession_away")),
     ]
     return {
         "match_count": len(rows), "metrics": metrics, "averages": averages,
@@ -1387,6 +1479,28 @@ def make_match(
     red_a: Any = None,
     cards_h: Any = None,
     cards_a: Any = None,
+    fouls_h: Any = None,
+    fouls_a: Any = None,
+    offsides_h: Any = None,
+    offsides_a: Any = None,
+    saves_h: Any = None,
+    saves_a: Any = None,
+    tackles_h: Any = None,
+    tackles_a: Any = None,
+    possession_h: Any = None,
+    possession_a: Any = None,
+    passes_h: Any = None,
+    passes_a: Any = None,
+    accurate_passes_h: Any = None,
+    accurate_passes_a: Any = None,
+    goal_kicks_h: Any = None,
+    goal_kicks_a: Any = None,
+    throw_ins_h: Any = None,
+    throw_ins_a: Any = None,
+    crosses_h: Any = None,
+    crosses_a: Any = None,
+    free_kicks_h: Any = None,
+    free_kicks_a: Any = None,
     first_goal_side: str | None = None,
     first_goal_known: bool = False,
 ) -> dict[str, Any] | None:
@@ -1405,6 +1519,18 @@ def make_match(
         "yellow_home": parse_int(yellow_h), "yellow_away": parse_int(yellow_a),
         "red_home": parse_int(red_h), "red_away": parse_int(red_a),
         "cards_home": parse_int(cards_h), "cards_away": parse_int(cards_a),
+        "fouls_home": parse_int(fouls_h), "fouls_away": parse_int(fouls_a),
+        "offsides_home": parse_int(offsides_h), "offsides_away": parse_int(offsides_a),
+        "saves_home": parse_int(saves_h), "saves_away": parse_int(saves_a),
+        "tackles_home": parse_int(tackles_h), "tackles_away": parse_int(tackles_a),
+        "possession_home": parse_int(str(possession_h).replace("%", "").strip()) if possession_h is not None else None,
+        "possession_away": parse_int(str(possession_a).replace("%", "").strip()) if possession_a is not None else None,
+        "passes_home": parse_int(passes_h), "passes_away": parse_int(passes_a),
+        "accurate_passes_home": parse_int(accurate_passes_h), "accurate_passes_away": parse_int(accurate_passes_a),
+        "goal_kicks_home": parse_int(goal_kicks_h), "goal_kicks_away": parse_int(goal_kicks_a),
+        "throw_ins_home": parse_int(throw_ins_h), "throw_ins_away": parse_int(throw_ins_a),
+        "crosses_home": parse_int(crosses_h), "crosses_away": parse_int(crosses_a),
+        "free_kicks_home": parse_int(free_kicks_h), "free_kicks_away": parse_int(free_kicks_a),
         "first_goal_side": first_goal_side,
         "first_goal_known": bool(first_goal_known),
         "competition": competition or "Competición no identificada",
@@ -2799,7 +2925,8 @@ def _espn_score(value: Any) -> int | None:
     return parse_int(value)
 
 
-def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | None]:
+def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | float | None]:
+    """Normalize ESPN team boxscores without requiring every stat to be present."""
     data = {}
     for key, value in entry.items():
         if isinstance(value, (str, int, float)):
@@ -2811,14 +2938,28 @@ def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | None]:
             if key and value is not None:
                 data[key] = value
     aliases = {
-        "shots": ("total_shots", "totalshots", "shots", "total_attempts"),
+        "shots": ("total_shots", "totalshots", "shots", "total_attempts", "attempts"),
         "sot": ("shots_on_target", "shotsontarget", "shots_on_goal", "on_target"),
         "corners": ("won_corners", "woncorners", "corners", "corner_kicks"),
         "yellow": ("yellow_cards", "yellowcards", "yellow_card"),
         "red": ("red_cards", "redcards", "red_card"),
+        "fouls": ("fouls_committed", "foulscommitted", "total_fouls", "fouls"),
+        "offsides": ("offsides", "offside"),
+        "saves": ("goalkeeper_saves", "goalkeepersaves", "saves"),
+        "tackles": ("total_tackles", "totaltackles", "tackles"),
+        "possession": ("possession_pct", "possessionpct", "possession_percentage", "possession", "ball_possession"),
+        "passes": ("total_passes", "totalpasses", "passes"),
+        "accurate_passes": ("accurate_passes", "accuratepasses", "completed_passes", "completedpasses"),
+        "goal_kicks": ("goal_kicks", "goalkicks"),
+        "throw_ins": ("throw_ins", "throwins"),
+        "crosses": ("total_crosses", "totalcrosses", "crosses"),
+        "free_kicks": ("free_kicks", "freekicks"),
     }
-    return {key: parse_int(next((data[name] for name in names if name in data), None))
-            for key, names in aliases.items()}
+    normalized = {}
+    for key, names in aliases.items():
+        raw = next((data[name] for name in names if data.get(name) is not None), None)
+        normalized[key] = parse_int(str(raw).replace("%", "").strip()) if key == "possession" else parse_int(raw)
+    return normalized
 
 
 def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, Any], source_url: str):
@@ -2839,11 +2980,11 @@ def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, A
             side = "away"
         if side in {"home", "away"}:
             by_side[side] = _espn_statistics(entry)
-    if not {"home", "away"}.issubset(by_side):
+    if not by_side or not any(
+        value is not None for stats in by_side.values() for value in stats.values()
+    ):
         return None
-    h, a = by_side["home"], by_side["away"]
-    if not any(h.get(k) is not None and a.get(k) is not None for k in ("shots", "sot", "corners", "yellow", "red")):
-        return None
+    h, a = by_side.get("home", {}), by_side.get("away", {})
     result = make_match(
         date_value=fixture["date"], home=fixture["home"], away=fixture["away"],
         gh=fixture["home_goals"], ga=fixture["away_goals"],
@@ -2854,6 +2995,17 @@ def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, A
         red_h=h.get("red"), red_a=a.get("red"),
         cards_h=(h["yellow"] + h["red"] if h.get("yellow") is not None and h.get("red") is not None else None),
         cards_a=(a["yellow"] + a["red"] if a.get("yellow") is not None and a.get("red") is not None else None),
+        fouls_h=h.get("fouls"), fouls_a=a.get("fouls"),
+        offsides_h=h.get("offsides"), offsides_a=a.get("offsides"),
+        saves_h=h.get("saves"), saves_a=a.get("saves"),
+        tackles_h=h.get("tackles"), tackles_a=a.get("tackles"),
+        possession_h=h.get("possession"), possession_a=a.get("possession"),
+        passes_h=h.get("passes"), passes_a=a.get("passes"),
+        accurate_passes_h=h.get("accurate_passes"), accurate_passes_a=a.get("accurate_passes"),
+        goal_kicks_h=h.get("goal_kicks"), goal_kicks_a=a.get("goal_kicks"),
+        throw_ins_h=h.get("throw_ins"), throw_ins_a=a.get("throw_ins"),
+        crosses_h=h.get("crosses"), crosses_a=a.get("crosses"),
+        free_kicks_h=h.get("free_kicks"), free_kicks_a=a.get("free_kicks"),
     )
     if result:
         result["source_urls"] = [source_url]
@@ -2861,12 +3013,11 @@ def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, A
         result["verification_level"] = "ESPN event summary · fixture checked"
     return result
 
-
 async def enrich_matches_from_espn(matches: list[dict[str, Any]], max_fixtures: int = 32):
     """Fetch ESPN year scoreboards once per league, then exact-match summaries."""
     targets, seen = [], set()
     for row in matches or []:
-        if not isinstance(row, dict) or row.get("data_conflict") or not public_match_stats_needed(row):
+        if not isinstance(row, dict) or row.get("data_conflict") or not match_stats_enrichment_needed(row):
             continue
         slug = espn_league_slug_for_match(row)
         key = match_key(row)
@@ -6023,10 +6174,10 @@ async def analyze(body: AnalyzeRequest):
     )
     source_errors.extend(espn_stats_errors)
     if espn_stats_rows:
-        home_last = enrich_matches_from_pool(home_last, espn_stats_rows)
-        away_last = enrich_matches_from_pool(away_last, espn_stats_rows)
-        h2h = enrich_matches_from_pool(h2h, espn_stats_rows)
-        all_rows = merge_matches([all_rows, espn_stats_rows])
+        home_last = enrich_matches_from_pool(home_last, espn_stats_rows, preserve_existing=True)
+        away_last = enrich_matches_from_pool(away_last, espn_stats_rows, preserve_existing=True)
+        h2h = enrich_matches_from_pool(h2h, espn_stats_rows, preserve_existing=True)
+        all_rows = enrich_matches_from_pool(all_rows, espn_stats_rows, preserve_existing=True)
 
     public_stats_targets = []
     public_stats_seen = set()

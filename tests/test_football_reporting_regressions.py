@@ -544,19 +544,30 @@ class FootballEspnStatisticsRegressionTests(unittest.TestCase):
             (7, 2, 3, 4),
         )
 
-    def test_espn_summary_rejects_non_team_or_incomplete_stat_data(self):
+    def test_espn_summary_rejects_non_team_but_keeps_valid_partial_team_stats(self):
         fixture = {
             "date": "2026-12-07", "home": "Guadalajara", "away": "Monterrey",
             "home_goals": 1, "away_goals": 1,
         }
-        row = parse_espn_summary_match_stats(
+        wrong_team = parse_espn_summary_match_stats(
+            fixture,
+            {"boxscore": {"teams": [{"team": {"displayName": "Unrelated FC"}, "statistics": [
+                {"name": "total shots", "displayValue": "16"}
+            ]}]}},
+            "https://site.api.espn.com/summary?event=2",
+        )
+        self.assertIsNone(wrong_team)
+
+        partial = parse_espn_summary_match_stats(
             fixture,
             {"boxscore": {"teams": [{"team": {"displayName": "Guadalajara"}, "statistics": [
                 {"name": "total shots", "displayValue": "16"}
             ]}]}},
             "https://site.api.espn.com/summary?event=2",
         )
-        self.assertIsNone(row)
+        self.assertIsNotNone(partial)
+        self.assertEqual(partial["shots_home"], 16)
+        self.assertIsNone(partial["shots_away"])
 
 
 
