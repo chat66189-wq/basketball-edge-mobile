@@ -5585,7 +5585,7 @@ async def load_available_bookmaker_markets(
     now = datetime.now(timezone.utc)
     window_end = now + timedelta(days=7)
     try:
-        from football_odds_provider import games as fetch_football_odds
+        from football_odds_provider import games as fetch_football_odds, target_bookmaker_identity
         from oddspapi_provider import _bookmaker_identity
         feed = await asyncio.to_thread(
             fetch_football_odds, now, window_end, sorted(competition_names)
@@ -5647,6 +5647,10 @@ async def load_available_bookmaker_markets(
         seen_identities = set()
         for bookmaker, prices in (market.get("bookmakers") or {}).items():
             if not isinstance(prices, dict):
+                continue
+            # Never publish prices from substitute bookmakers. These must be
+            # directly available at GanamosVIP and Azar247 in the OddsPapi plan.
+            if target_bookmaker_identity(str(bookmaker)) is None:
                 continue
             identity = _bookmaker_identity(str(bookmaker))
             if not identity or identity in seen_identities:
