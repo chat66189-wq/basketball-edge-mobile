@@ -266,7 +266,36 @@ function matchAuditNote(m){
  if(conflicts.length)notes.push("Conflicto entre fuentes: "+conflicts.join(", ")+" · "+((m.sources||[]).join(", ")||"fuentes sin identificar"));
  return notes.join(" · ");
 }
-function matchInfo(m){const p=[];if(m.total_goals!==null&&m.total_goals!==undefined){p.push(m.total_goals+" goles totales");p.push(m.total_goals>0?"Más de 0,5 goles: CUMPLE":"Más de 0,5 goles: NO CUMPLE");}if(m.team_shots!==null&&m.team_shots!==undefined)p.push(m.team_shots+" tiros equipo");if(m.opponent_shots!==null&&m.opponent_shots!==undefined)p.push(m.opponent_shots+" tiros rival");if(m.total_shots!==null&&m.total_shots!==undefined)p.push(m.total_shots+" tiros totales");if(m.team_sot!==null&&m.team_sot!==undefined)p.push(m.team_sot+" tiros a puerta equipo");if(m.opponent_sot!==null&&m.opponent_sot!==undefined)p.push(m.opponent_sot+" tiros a puerta rival");if(m.total_sot!==null&&m.total_sot!==undefined)p.push(m.total_sot+" tiros a puerta totales");if(m.team_corners!==null&&m.team_corners!==undefined)p.push(m.team_corners+" córners equipo");if(m.opponent_corners!==null&&m.opponent_corners!==undefined)p.push(m.opponent_corners+" córners rival");if(m.total_corners!==null&&m.total_corners!==undefined)p.push(m.total_corners+" córners totales");if(m.team_yellow!==null&&m.team_yellow!==undefined)p.push(m.team_yellow+" amarillas equipo");if(m.opponent_yellow!==null&&m.opponent_yellow!==undefined)p.push(m.opponent_yellow+" amarillas rival");if(m.total_yellow!==null&&m.total_yellow!==undefined)p.push(m.total_yellow+" amarillas totales");if(m.team_red!==null&&m.team_red!==undefined)p.push(m.team_red+" rojas equipo");if(m.opponent_red!==null&&m.opponent_red!==undefined)p.push(m.opponent_red+" rojas rival");if(m.total_red!==null&&m.total_red!==undefined)p.push(m.total_red+" rojas totales");if(m.total_cards!==null&&m.total_cards!==undefined)p.push(m.total_cards+" tarjetas totales");if(m.total_fouls!==null&&m.total_fouls!==undefined)p.push(m.total_fouls+" faltas totales");if(m.total_offsides!==null&&m.total_offsides!==undefined)p.push(m.total_offsides+" fueras de juego");if(m.total_saves!==null&&m.total_saves!==undefined)p.push(m.total_saves+" atajadas");if(m.total_tackles!==null&&m.total_tackles!==undefined)p.push(m.total_tackles+" entradas");if(m.team_possession!==null&&m.team_possession!==undefined)p.push(m.team_possession+"% posesión equipo");if(m.opponent_possession!==null&&m.opponent_possession!==undefined)p.push(m.opponent_possession+"% posesión rival");if(m.total_passes!==null&&m.total_passes!==undefined)p.push(m.total_passes+" pases totales");if(m.total_accurate_passes!==null&&m.total_accurate_passes!==undefined)p.push(m.total_accurate_passes+" pases precisos");if(m.total_goal_kicks!==null&&m.total_goal_kicks!==undefined)p.push(m.total_goal_kicks+" saques de meta");if(m.total_throw_ins!==null&&m.total_throw_ins!==undefined)p.push(m.total_throw_ins+" saques de banda");if(m.total_crosses!==null&&m.total_crosses!==undefined)p.push(m.total_crosses+" centros");if(m.total_free_kicks!==null&&m.total_free_kicks!==undefined)p.push(m.total_free_kicks+" tiros libres");const missing=[
+function matchInfo(m){
+ const p=[];
+ if(m.total_goals!==null&&m.total_goals!==undefined){
+   p.push(fmt(m.total_goals)+" goles totales");
+   p.push(m.total_goals>0?"Más de 0,5 goles: CUMPLE":"Más de 0,5 goles: NO CUMPLE");
+ }
+ const metrics=[
+  ["Tiros equipo","team_shots"],["Tiros rival","opponent_shots"],["Tiros totales","total_shots"],
+  ["Tiros a puerta equipo","team_sot"],["Tiros a puerta rival","opponent_sot"],["Tiros a puerta totales","total_sot"],
+  ["Córners equipo","team_corners"],["Córners rival","opponent_corners"],["Córners totales","total_corners"],
+  ["Amarillas equipo","team_yellow"],["Amarillas rival","opponent_yellow"],["Amarillas totales","total_yellow"],
+  ["Rojas equipo","team_red"],["Rojas rival","opponent_red"],["Rojas totales","total_red"],
+  ["Tarjetas equipo","team_cards"],["Tarjetas rival","opponent_cards"],["Tarjetas totales","total_cards"],
+  ["Faltas equipo","team_fouls"],["Faltas rival","opponent_fouls"],["Faltas totales","total_fouls"],
+  ["Fuera de juego equipo","team_offsides"],["Fuera de juego rival","opponent_offsides"],["Fueras de juego totales","total_offsides"],
+  ["Atajadas equipo","team_saves"],["Atajadas rival","opponent_saves"],["Atajadas totales","total_saves"],
+  ["Entradas equipo","team_tackles"],["Entradas rival","opponent_tackles"],["Entradas totales","total_tackles"],
+  ["Posesión equipo","team_possession"],["Posesión rival","opponent_possession"],
+  ["Pases equipo","team_passes"],["Pases rival","opponent_passes"],["Pases totales","total_passes"],
+  ["Pases precisos equipo","team_accurate_passes"],["Pases precisos rival","opponent_accurate_passes"],["Pases precisos totales","total_accurate_passes"],
+  ["Saques de meta equipo","team_goal_kicks"],["Saques de meta rival","opponent_goal_kicks"],["Saques de meta totales","total_goal_kicks"],
+  ["Saques de banda equipo","team_throw_ins"],["Saques de banda rival","opponent_throw_ins"],["Saques de banda totales","total_throw_ins"],
+  ["Centros equipo","team_crosses"],["Centros rival","opponent_crosses"],["Centros totales","total_crosses"],
+  ["Tiros libres equipo","team_free_kicks"],["Tiros libres rival","opponent_free_kicks"],["Tiros libres totales","total_free_kicks"]
+ ];
+ for(const [label,key] of metrics){
+   const value=m[key];
+   if(value!==null&&value!==undefined)p.push(fmt(value)+(key.includes("possession")?"% ":" ")+label.toLowerCase());
+ }
+const missing=[
   ["tiros","shots_home","shots_away"],["tiros a puerta","sot_home","sot_away"],
   ["córners","corners_home","corners_away"],["amarillas","yellow_home","yellow_away"],
   ["rojas","red_home","red_away"],["tarjetas totales","cards_home","cards_away"],
