@@ -202,6 +202,17 @@ jobs:
           if psg_result.get("ok") is not True:
               raise SystemExit("PSG/Aston Villa analysis failed: " + json.dumps(psg_result, ensure_ascii=False)[:2500])
           psg_h2h = psg_result.get("h2h") or []
+          print("PSG/Aston Villa H2H diagnostics:", json.dumps({
+              "matches": [
+                  {"date": row.get("date"), "home": row.get("home"), "away": row.get("away"),
+                   "score": [row.get("home_goals"), row.get("away_goals)],
+                   "sources": row.get("sources"), "source_urls": row.get("source_urls")}
+                  for row in psg_h2h
+              ],
+              "h2h_source_status": psg_result.get("h2h_source_status"),
+              "source_totals": psg_result.get("source_totals"),
+              "source_errors": psg_result.get("source_errors"),
+          }, ensure_ascii=False, default=str)[:18000])
           psg_dates = {row.get("date") for row in psg_h2h}
           expected_h2h_dates = {"2025-04-09", "2025-04-15", "2026-08-12", "2026-12-08"}
           missing_h2h = sorted(expected_h2h_dates - psg_dates)
