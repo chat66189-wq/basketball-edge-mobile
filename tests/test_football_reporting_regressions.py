@@ -169,8 +169,8 @@ class FootballBookmakerAvailabilityTests(unittest.IsolatedAsyncioTestCase):
                     "period": "full_time",
                     "captured_at": "2026-12-08T12:00:00+00:00",
                     "bookmakers": {
-                        "Bookmaker One": {"home": 2.2, "draw": 3.4, "away": 3.1},
-                        "Bookmaker Two": {"home": 2.25, "draw": 3.35, "away": 3.0},
+                        "ganamos-vip": {"home": 2.2, "draw": 3.4, "away": 3.1},
+                        "azar-247": {"home": 2.25, "draw": 3.35, "away": 3.0},
                     },
                 },
                 {
@@ -200,7 +200,7 @@ class FootballBookmakerAvailabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(markets[0]["market"], "Resultado final 1X2")
         self.assertEqual(markets[0]["bookmaker_count"], 2)
         self.assertEqual({item["name"] for item in markets[0]["bookmakers"]}, {
-            "Bookmaker One", "Bookmaker Two"
+            "ganamos-vip", "azar-247"
         })
 
 
@@ -285,7 +285,44 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
 
 
 class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
-    async def test_uses_any_subscribed_bookmakers_and_reports_actual_names(self):
+    async def test_only_ganamosvip_and_azar247_quotes_are_published(self):
+        from datetime import datetime, timezone
+        captured = datetime.now(timezone.utc).isoformat()
+        feed = {
+            "games": [{
+                "event_id": "fixture-1",
+                "competition": "Serie A",
+                "home_team": "Como",
+                "away_team": "Real Betis",
+                "start_time": "2026-12-10T19:00:00+00:00",
+                "markets": [{
+                    "market": "Total de goles",
+                    "family": "total",
+                    "line": 2.5,
+                    "metric": None,
+                    "period": "full_time",
+                    "captured_at": captured,
+                    "bookmakers": {
+                        "ganamos-vip": {"over": 1.9, "under": 1.9},
+                        "azar-247": {"over": 1.92, "under": 1.88},
+                        "bet365.bet.ar": {"over": 1.95, "under": 1.85},
+                        "pinnacle": {"over": 1.91, "under": 1.93},
+                    },
+                }],
+            }],
+        }
+        with (
+            patch.dict("os.environ", {"ODDSPAPI_API_KEY": "test-key"}),
+            patch("football_odds_provider.games", return_value=feed),
+        ):
+            status, markets = await load_available_bookmaker_markets(
+                "Como", "Real Betis", [{"competition": "Serie A"}]
+            )
+        self.assertEqual(status["status"], "markets_found")
+        self.assertEqual({b["name"] for b in markets[0]["bookmakers"]}, {"ganamos-vip", "azar-247"})
+        self.assertEqual(markets[0]["bookmaker_count"], 2)
+
+    async def test_other_bookmakers_are_not_used_as_substitutes(self):
         from datetime import datetime, timezone
         captured = datetime.now(timezone.utc).isoformat()
         feed = {
@@ -316,9 +353,8 @@ class FootballOddsAvailabilityTests(unittest.IsolatedAsyncioTestCase):
             status, markets = await load_available_bookmaker_markets(
                 "Como", "Real Betis", [{"competition": "Serie A"}]
             )
-        self.assertEqual(status["status"], "markets_found")
-        self.assertEqual({b["name"] for b in markets[0]["bookmakers"]}, {"bet365.bet.ar", "pinnacle"})
-        self.assertEqual(markets[0]["bookmaker_count"], 2)
+        self.assertEqual(status["status"], "no_supported_market_with_consensus")
+        self.assertEqual(markets, [])
 
 
 class FootballOddsVerifiedPickTests(unittest.TestCase):
