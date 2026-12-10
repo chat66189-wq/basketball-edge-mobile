@@ -2,7 +2,7 @@ name: Football stats and H2H validation
 
 on:
   push:
-    branches: ["feature/football-stats-h2h", "football-edge-v1", "feature/football-edge-v181-render"]
+    branches: ["feature/football-stats-h2h", "football-edge-v1", "feature/football-edge-v181-render", "fix/football-edge-h2h-statistics-model-picks-20261209"]
   pull_request:
     branches: [main, football-edge-v1, feature/football-edge-v181-render]
   workflow_dispatch:
@@ -82,7 +82,7 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.15.0" and health.get("ok") is True:
+                      if health.get("version") == "1.16.0" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
