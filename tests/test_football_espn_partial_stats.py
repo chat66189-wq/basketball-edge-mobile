@@ -6,6 +6,7 @@ from football_edge_api import (
     make_match,
     parse_espn_summary_match_stats,
     public_match_stats_needed,
+    match_stats_enrichment_needed,
 )
 
 
@@ -89,7 +90,8 @@ class ESPNFootballPartialStatsTests(unittest.TestCase):
             corners_h=4, corners_a=6, yellow_h=2, yellow_a=1,
             red_h=0, red_a=0, cards_h=2, cards_a=1,
         )
-        self.assertTrue(public_match_stats_needed(row))
+        self.assertFalse(public_match_stats_needed(row))
+        self.assertTrue(match_stats_enrichment_needed(row))
         for field in (
             "fouls_home", "fouls_away", "offsides_home", "offsides_away",
             "saves_home", "saves_away", "tackles_home", "tackles_away",
@@ -100,6 +102,7 @@ class ESPNFootballPartialStatsTests(unittest.TestCase):
         ):
             row[field] = 0
         self.assertFalse(public_match_stats_needed(row))
+        self.assertFalse(match_stats_enrichment_needed(row))
 
 
 if __name__ == "__main__":
