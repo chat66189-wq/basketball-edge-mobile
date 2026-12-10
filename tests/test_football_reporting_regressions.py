@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from football_edge_api import (
+    MATCH_STATS_DOMAINS,
+    is_supported_match_stats_url,
     AnalyzeRequest,
     analyze,
     align_public_h2h_rows,
@@ -16,6 +18,7 @@ from football_edge_api import (
     date_mentioned,
     parse_public_match_stats_page,
     extract_scoutpicks_match_detail_urls,
+    extract_stat_pair_near_label,
     parse_statarea_h2h_page,
     parse_espn_summary_match_stats,
     espn_league_slug_for_match,
@@ -494,6 +497,77 @@ class FootballStatareaH2HRegressionTests(unittest.TestCase):
     def _run_loader(cls):
         import asyncio
         return asyncio.run(cls._async_loader())
+
+
+class FootballStatzPublicMatchReportTests(unittest.TestCase):
+    def test_statz_match_report_is_searchable_and_parses_label_first_metric_rows(self):
+        url = "https://statz.ai/h2h/guadalajara-vs-monterrey/19902652/match-report"
+        self.assertIn("statz.ai", MATCH_STATS_DOMAINS)
+        self.assertTrue(is_supported_match_stats_url(url))
+        self.assertFalse(is_supported_match_stats_url("https://statz.ai/team/guadalajara"))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://stadiro.com/matches/mexico/liga-mx/2026-12-06/guadalajara-chivas-v-monterrey/"
+        ))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://pacysports.com/football/match/monterrey-vs-guadalajara-chivas-example"
+        ))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://www.vjstats.com/matches/8173434/cd-guadalajara-vs-cf-monterrey"
+        ))
+        self.assertTrue(is_supported_match_stats_url(
+            "https://scoutpicks.app/matches/liga-mx/guadalajara-vs-monterrey-19902652"
+        ))
+        self.assertFalse(is_supported_match_stats_url("https://stadiro.com/team/guadalajara"))
+
+        fixture = {
+            "date": "2026-12-06",
+            "home": "Guadalajara",
+            "away": "Monterrey",
+            "home_goals": 1,
+            "away_goals": 1,
+            "competition": "Liga MX",
+        }
+        page = """
+        <html><body>
+          <h1>Guadalajara 1-1 Monterrey</h1>
+          <p>6 December 2026</p>
+          <table>
+            <tr><td>Shots</td><td>16</td><td>6</td></tr>
+            <tr><td>Shots on target</td><td>4</td><td>1</td></tr>
+            <tr><td>Corners</td><td>7</td><td>2</td></tr>
+            <tr><td>Yellow cards</td><td>3</td><td>4</td></tr>
+            <tr><td>Red cards</td><td>0</td><td>2</td></tr>
+            <tr><td>Ball possession</td><td>65.5%</td><td>34.5%</td></tr>
+            <tr><td>Passes</td><td>1,001</td><td>920</td></tr>
+            <tr><td>Accurate passes</td><td>840</td><td>700</td></tr>
+            <tr><td>Fouls</td><td>17</td><td>13</td></tr>
+            <tr><td>Saves</td><td>0</td><td>3</td></tr>
+          </table>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(fixture, page, url)
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (16, 6))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (4, 1))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (7, 2))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (3, 4))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 2))
+        self.assertEqual((row["cards_home"], row["cards_away"]), (3, 6))
+        self.assertEqual((row["possession_home"], row["possession_away"]), (65.5, 34.5))
+        self.assertEqual((row["passes_home"], row["passes_away"]), (1001, 920))
+        self.assertEqual((row["accurate_passes_home"], row["accurate_passes_away"]), (840, 700))
+        self.assertEqual((row["fouls_home"], row["fouls_away"]), (17, 13))
+        self.assertEqual((row["saves_home"], row["saves_away"]), (0, 3))
+
+    def test_stat_pair_parser_keeps_large_counts_and_decimal_percentages(self):
+        self.assertEqual(
+            extract_stat_pair_near_label("Passes: 1,001 - 920", (r"passes?",)),
+            (1001, 920),
+        )
+        self.assertEqual(
+            extract_stat_pair_near_label("Ball possession: 65.5% - 34.5%", (r"ball\s+possession",)),
+            (65.5, 34.5),
+        )
 
 
 class FootballEspnStatisticsRegressionTests(unittest.TestCase):

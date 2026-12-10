@@ -1,4 +1,4 @@
-const CACHE_NAME = "football-edge-shell-v25";
+const CACHE_NAME = "football-edge-shell-v28";
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", event => {

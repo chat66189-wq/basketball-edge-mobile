@@ -2,7 +2,7 @@ name: Football stats and H2H validation
 
 on:
   push:
-    branches: ["feature/football-stats-h2h", "football-edge-v1", "feature/football-edge-v181-render"]
+    branches: ["feature/football-stats-h2h", "football-edge-v1", "feature/football-edge-v181-render", "fix/football-edge-h2h-statistics-model-picks-20261209"]
   pull_request:
     branches: [main, football-edge-v1, feature/football-edge-v181-render]
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
 jobs:
   validate-stats-and-h2h:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # Four real-source analyses can each take up to five minutes.
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -82,12 +82,12 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.15.0" and health.get("ok") is True:
+                      if health.get("version") == "1.20.0" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
               else:
-                  raise SystemExit("Feature API did not start with expected version 1.15.0.")
+                  raise SystemExit("Feature API did not start with expected version 1.20.0.")
 
               origin = "https://football-edge-mobile.onrender.com"
               with request("/api/health", headers={"Origin": origin}) as response:
@@ -159,7 +159,7 @@ jobs:
                   if not cutoff <= match_date <= current:
                       raise SystemExit("H2H match outside three-year window: " + match["date"])
 
-              print("Feature API 1.15.0: healthy; CORS and preflight: OK.")
+              print("Feature API 1.20.0: healthy; CORS and preflight: OK.")
               print(f"Recent matches: Barcelona {len(home)}/10; Manchester City {len(away)}/10.")
               print(f"Verified H2H matches in three years: {len(h2h)}.")
               print("Real stats coverage:")
@@ -297,6 +297,21 @@ jobs:
                                                + first["date"] + " / " + second["date"])
 
               guada_coverage = (guada_result.get("stats_coverage") or {}).get("h2h_home") or {}
+              print("Guadalajara/Monterrey per-match statistic provenance:", json.dumps([
+                  {
+                      "date": row.get("date"),
+                      "home": row.get("home"),
+                      "away": row.get("away"),
+                      "corners": [row.get("corners_home"), row.get("corners_away")],
+                      "cards": [row.get("cards_home"), row.get("cards_away")],
+                      "yellow": [row.get("yellow_home"), row.get("yellow_away")],
+                      "red": [row.get("red_home"), row.get("red_away")],
+                      "stat_conflicts": row.get("stat_conflicts"),
+                      "sources": row.get("sources"),
+                      "source_urls": row.get("source_urls"),
+                  }
+                  for row in guada_h2h
+              ], ensure_ascii=False, default=str))
               for category in ("corners", "total_cards"):
                   item = guada_coverage.get(category) or {}
                   available = int(item.get("available") or 0)
