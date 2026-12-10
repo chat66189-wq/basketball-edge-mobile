@@ -2902,8 +2902,10 @@ async def find_public_match_stats(
     # First use the date-indexed Sporting Life match centre; this avoids relying
     # on search engines for matches whose report pages have numeric-only IDs.
     resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
-    if resolved_rows:
-        return merge_matches([resolved_rows]), resolved_errors
+    # Keep partial first-source data, but continue checking independent public
+    # pages for the missing metrics.
+    accumulated_rows = list(resolved_rows or [])
+    errors = list(resolved_errors or [])
     # Use a small set of high-recall searches. The previous 27-request fan-out
     # per fixture could keep the Render Free instance busy for several minutes.
     score_label = f'{fixture["home_goals"]}-{fixture["away_goals"]}'
@@ -2939,7 +2941,6 @@ async def find_public_match_stats(
                 return url, None, type(exc).__name__
 
     search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
-    errors = []
     entries = []
     engines_ok = 0
     for search_url, page, error in search_results:
@@ -2995,8 +2996,9 @@ async def find_public_match_stats(
 
     fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
     rows = [row for row, _ in fetched if row]
+    accumulated_rows.extend(rows)
     errors.extend(error for _, error in fetched if error)
-    if not rows:
+    if not accumulated_rows:
         search_hosts = sorted({
             (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
             for item in entries
@@ -3009,7 +3011,7 @@ async def find_public_match_stats(
             f'{", ".join(search_hosts[:12]) or "ninguno"}, candidatos válidos {len(candidates)}. '
             "No se inventaron valores."
         )
-    return merge_matches([rows]) if rows else [], errors
+    return merge_matches([accumulated_rows]) if accumulated_rows else [], errors
 
 
 async def enrich_public_match_stats(
