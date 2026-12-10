@@ -50,12 +50,20 @@ class OddsPapiSportCatalogueReaderTests(unittest.TestCase):
 
 
 class DynamicBookmakerCoverageTests(unittest.TestCase):
-    def test_any_subscribed_bookmakers_can_be_selected_without_brand_allowlist(self):
-        available = ["bet365.bet.ar", "pinnacle", "betano", "williamhill", "betfair-ex"]
+    def test_only_ganamosvip_and_azar247_are_selected_when_subscribed(self):
+        available = [
+            "bet365.bet.ar", "pinnacle", "ganamos-vip", "azar-247",
+            "betano", "williamhill",
+        ]
         selected = _subscribed_bookmakers(available)
-        self.assertEqual(len(selected), 5)
-        self.assertLessEqual(len(selected), 5)
-        self.assertTrue(set(selected).issubset(set(available)))
+        self.assertEqual(selected, ["ganamos-vip", "azar-247"])
+
+    def test_other_bookmakers_are_not_used_as_substitutes(self):
+        available = ["bet365.bet.ar", "pinnacle", "betano", "williamhill"]
+        self.assertEqual(_subscribed_bookmakers(available), [])
+
+    def test_one_target_bookmaker_is_not_enough_for_two_house_confirmation(self):
+        self.assertEqual(_subscribed_bookmakers(["ganamos-vip", "pinnacle"]), ["ganamos-vip"])
 
     def test_regional_aliases_are_not_independent_operators(self):
         from oddspapi_provider import _bookmaker_identity
@@ -171,7 +179,7 @@ class PerFixtureOddsFetchTests(unittest.TestCase):
         now = datetime.now(timezone.utc)
         account = {
             "football_included": True,
-            "bookmakers_available_in_plan": ["pinnacle", "bet365.bet.ar"],
+            "bookmakers_available_in_plan": ["pinnacle", "ganamos-vip", "azar-247", "bet365.bet.ar"],
             "requests_remaining": 200,
         }
         fixture = {
@@ -183,7 +191,7 @@ class PerFixtureOddsFetchTests(unittest.TestCase):
             "participant1Name": "Liverpool",
             "participant2Name": "Manchester United",
         }
-        selected = ["pinnacle", "bet365.bet.ar"]
+        selected = ["ganamos-vip", "azar-247"]
         boards = {
             bookmaker: {
                 "bookmakerIsActive": True,
@@ -199,8 +207,8 @@ class PerFixtureOddsFetchTests(unittest.TestCase):
                 },
             }
             for bookmaker, price_over, price_under in [
-                ("pinnacle", 1.91, 1.93),
-                ("bet365.bet.ar", 1.95, 1.89),
+                ("ganamos-vip", 1.91, 1.93),
+                ("azar-247", 1.95, 1.89),
             ]
         }
         catalogue = {
