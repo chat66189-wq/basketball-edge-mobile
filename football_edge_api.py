@@ -532,6 +532,23 @@ STAT_CATEGORY_FIELDS = {
     "total_cards": ("cards_home", "cards_away"),
 }
 
+# Broader enrichment targets include secondary match metrics while the public
+# coverage summary keeps its stable core-stat schema.
+STAT_ENRICHMENT_FIELDS = {
+    **STAT_CATEGORY_FIELDS,
+    "fouls": ("fouls_home", "fouls_away"),
+    "offsides": ("offsides_home", "offsides_away"),
+    "saves": ("saves_home", "saves_away"),
+    "tackles": ("tackles_home", "tackles_away"),
+    "possession": ("possession_home", "possession_away"),
+    "passes": ("passes_home", "passes_away"),
+    "accurate_passes": ("accurate_passes_home", "accurate_passes_away"),
+    "goal_kicks": ("goal_kicks_home", "goal_kicks_away"),
+    "throw_ins": ("throw_ins_home", "throw_ins_away"),
+    "crosses": ("crosses_home", "crosses_away"),
+    "free_kicks": ("free_kicks_home", "free_kicks_away"),
+}
+
 
 def same_fixture_teams_and_date(
     first: dict[str, Any], second: dict[str, Any], max_days: int = 1
@@ -610,10 +627,10 @@ def stats_categories_coverage(rows: list[dict[str, Any]]) -> dict[str, dict[str,
 
 def public_match_stats_needed(row: dict[str, Any]) -> bool:
     available = sum(
-        1 for fields in STAT_CATEGORY_FIELDS.values()
+        1 for fields in STAT_ENRICHMENT_FIELDS.values()
         if row.get(fields[0]) is not None and row.get(fields[1]) is not None
     )
-    return available < len(STAT_CATEGORY_FIELDS)
+    return available < len(STAT_ENRICHMENT_FIELDS)
 
 
 def team_rows(rows: list[dict[str, Any]], team: str) -> list[dict[str, Any]]:
