@@ -23,17 +23,41 @@ MAX_ODDS_FIXTURES_PER_SCAN = 10
 MAX_FIXTURES_TO_RETURN = 120
 MAX_QUOTE_AGE_SECONDS = 15 * 60
 
-# Use subscribed bookmakers dynamically. The selector deduplicates regional
-# aliases so the same brand cannot count as multiple independent operators.
+# Fútbol Edge's user-facing bookmaker confirmation is deliberately limited
+# to the two sportsbooks the user can actually access.
+TARGET_FOOTBALL_BOOKMAKERS = ("ganamosvip", "azar247")
 
 
 def _key(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
 
 
+def target_bookmaker_identity(value: str) -> str | None:
+    """Map only the exact supported user sportsbooks; never substitute another brand."""
+    compact = _key(value)
+    aliases = {
+        "ganamosvip": {"ganamosvip", "ganamosvipar", "ganamosvipcomar"},
+        "azar247": {"azar247", "azar247ar", "azar247comar"},
+    }
+    for identity, names in aliases.items():
+        if compact in names:
+            return identity
+    return None
+
+
 def _subscribed_bookmakers(available_bookmakers: list[str]) -> list[str]:
-    """Select a small, deterministic set of distinct bookmakers from this plan."""
-    return _select_bookmakers(available_bookmakers or [])[:MAX_BOOKMAKERS_PER_SCAN]
+    """Return the configured target sportsbooks only, in the user's preferred order."""
+    by_identity: dict[str, list[str]] = {}
+    for slug in available_bookmakers or []:
+        identity = target_bookmaker_identity(str(slug))
+        if identity:
+            by_identity.setdefault(identity, []).append(str(slug))
+    selected = []
+    for identity in TARGET_FOOTBALL_BOOKMAKERS:
+        candidates = by_identity.get(identity, [])
+        if candidates:
+            selected.append(sorted(candidates, key=lambda value: ( _key(value) != identity, value.lower()))[0])
+    return selected[:MAX_BOOKMAKERS_PER_SCAN]
 
 
 def _period_key(value: Any) -> str | None:
@@ -479,8 +503,8 @@ def games(window_start: datetime, window_end: datetime, preferred_competitions: 
             "matching_fixture_count": 0,
             "provider_status": "insufficient_bookmaker_coverage",
             "provider_warning": (
-                "No se publican picks: OddsPapi debe ofrecer al menos dos casas "
-                "independientes de fútbol en tu plan. No se inventan ni sustituyen cuotas."
+                "No se publican picks apostables: el plan de OddsPapi debe incluir "
+                "GanamosVIP y Azar247. No se reemplazan por otras casas."
             ),
             "bookmakers_available_in_plan": available,
         }
