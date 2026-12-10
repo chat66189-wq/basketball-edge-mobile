@@ -3273,19 +3273,23 @@ def extract_h2h_dates(
                     re.IGNORECASE,
                 )
                 if month_day:
-                    try:
-                        visible_month_day = datetime.strptime(
-                            f"{month_day.group(1)} {month_day.group(2)[:3]}",
-                            "%d %b",
-                        )
-                        metadata_day = date.fromisoformat(value)
-                        if (
-                            visible_month_day.month == metadata_day.month
-                            and visible_month_day.day == metadata_day.day
-                        ):
-                            return [(value, month_day.start())]
-                    except ValueError:
-                        pass
+                    month_numbers = {
+                        "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+                        "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                        "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+                    }
+                    metadata_day = date.fromisoformat(value)
+                    visible_month = month_numbers.get(month_day.group(2)[:3].casefold())
+                    if (
+                        visible_month == metadata_day.month
+                        and int(month_day.group(1)) == metadata_day.day
+                    ):
+                        return [(value, month_day.start())]
+                else:
+                    # Some official match reports omit the visible date entirely.
+                    # The caller has already required both clubs and a final score;
+                    # the published date can therefore supply the missing date.
+                    return [(value, 0)]
                 # Preserve the same-day wording fallback for reports that say
                 # "played today" or "disputado hoy".
                 if re.search(
@@ -3403,7 +3407,6 @@ async def load_general_public_h2h(
         f'"{home_team}" "{away_team}" football head to head results',
         f'"{home_team}" "{away_team}" friendly OR amistoso OR amichevole result score',
         f'"{home_team}" "{away_team}" match report final score',
-        f'"{home_team}" "{away_team}" football result match report {end_date}',
     )
     search_urls = []
     for query in queries:
