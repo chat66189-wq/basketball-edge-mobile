@@ -32,6 +32,40 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn("Tarjetas totales", self.html)
         self.assertIn("El historial queda visible debajo", self.html)
 
+    def test_recent_match_cards_show_team_and_opponent_stats_beyond_the_basic_six(self):
+        for metric in (
+            '["Faltas equipo","team_fouls"]',
+            '["Faltas rival","opponent_fouls"]',
+            '["Fuera de juego equipo","team_offsides"]',
+            '["Atajadas equipo","team_saves"]',
+            '["Entradas equipo","team_tackles"]',
+            '["Posesión equipo","team_possession"]',
+            '["Pases precisos equipo","team_accurate_passes"]',
+            '["Saques de meta equipo","team_goal_kicks"]',
+            '["Saques de banda equipo","team_throw_ins"]',
+            '["Centros equipo","team_crosses"]',
+            '["Tiros libres equipo","team_free_kicks"]',
+        ):
+            self.assertIn(metric, self.html)
+
+
+    def test_every_available_stat_category_is_rendered_for_each_h2h_match(self):
+        for label in (
+            "Tiros", "Tiros a puerta", "Córners", "Amarillas", "Rojas",
+            "Tarjetas totales", "Faltas", "Fuera de juego", "Atajadas",
+            "Entradas", "Posesión", "Pases", "Pases precisos",
+            "Saques de meta", "Saques de banda", "Centros", "Tiros libres",
+        ):
+            self.assertIn('["' + label + '"', self.html)
+
+
+    def test_missing_and_conflicting_match_stats_are_explained(self):
+        self.assertIn("Sin dato publicado:", self.html)
+        self.assertIn("Conflicto entre fuentes:", self.html)
+        self.assertIn("stat_conflicts", self.html)
+        self.assertIn("matchAuditNote", self.html)
+
+
     def test_only_verified_odds_markets_are_rendered(self):
         self.assertIn("best_picks", self.html)
         self.assertIn("selection_label", self.html)
