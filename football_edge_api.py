@@ -293,6 +293,7 @@ def parse_date(value: Any) -> str | None:
     for fmt in (
         "%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y",
         "%Y/%m/%d", "%d.%m.%Y", "%d %b %Y", "%d %B %Y",
+        "%b %d, %Y", "%B %d, %Y",
     ):
         try:
             return datetime.strptime(candidate, fmt).date().isoformat()
