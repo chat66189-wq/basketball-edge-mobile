@@ -32,6 +32,13 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn("Tarjetas totales", self.html)
         self.assertIn("El historial queda visible debajo", self.html)
 
+    def test_missing_and_conflicting_match_stats_are_explained(self):
+        self.assertIn("Sin dato publicado:", self.html)
+        self.assertIn("Conflicto entre fuentes:", self.html)
+        self.assertIn("stat_conflicts", self.html)
+        self.assertIn("matchAuditNote", self.html)
+
+
     def test_only_verified_odds_markets_are_rendered(self):
         self.assertIn("best_picks", self.html)
         self.assertIn("selection_label", self.html)
