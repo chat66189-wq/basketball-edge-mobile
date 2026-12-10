@@ -3177,7 +3177,8 @@ def _espn_score(value: Any) -> int | None:
     return parse_int(value)
 
 
-def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | None]:
+def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | float | None]:
+    """Normalize ESPN team boxscores without requiring every stat to be present."""
     data = {}
     for key, value in entry.items():
         if isinstance(value, (str, int, float)):
@@ -3189,14 +3190,28 @@ def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | None]:
             if key and value is not None:
                 data[key] = value
     aliases = {
-        "shots": ("total_shots", "totalshots", "shots", "total_attempts"),
+        "shots": ("total_shots", "totalshots", "shots", "total_attempts", "attempts"),
         "sot": ("shots_on_target", "shotsontarget", "shots_on_goal", "on_target"),
         "corners": ("won_corners", "woncorners", "corners", "corner_kicks"),
         "yellow": ("yellow_cards", "yellowcards", "yellow_card"),
         "red": ("red_cards", "redcards", "red_card"),
+        "fouls": ("fouls_committed", "foulscommitted", "total_fouls", "fouls"),
+        "offsides": ("offsides", "offside"),
+        "saves": ("goalkeeper_saves", "goalkeepersaves", "saves"),
+        "tackles": ("total_tackles", "totaltackles", "tackles"),
+        "possession": ("possession_pct", "possessionpct", "possession_percentage", "possession", "ball_possession"),
+        "passes": ("total_passes", "totalpasses", "passes"),
+        "accurate_passes": ("accurate_passes", "accuratepasses", "completed_passes", "completedpasses"),
+        "goal_kicks": ("goal_kicks", "goalkicks"),
+        "throw_ins": ("throw_ins", "throwins"),
+        "crosses": ("total_crosses", "totalcrosses", "crosses"),
+        "free_kicks": ("free_kicks", "freekicks"),
     }
-    return {key: parse_int(next((data[name] for name in names if name in data), None))
-            for key, names in aliases.items()}
+    normalized = {}
+    for key, names in aliases.items():
+        raw = next((data[name] for name in names if data.get(name) is not None), None)
+        normalized[key] = parse_percentage(raw) if key == "possession" else parse_int(raw)
+    return normalized
 
 
 def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, Any], source_url: str):
@@ -3217,11 +3232,11 @@ def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, A
             side = "away"
         if side in {"home", "away"}:
             by_side[side] = _espn_statistics(entry)
-    if not {"home", "away"}.issubset(by_side):
+    if not by_side or not any(
+        value is not None for stats in by_side.values() for value in stats.values()
+    ):
         return None
-    h, a = by_side["home"], by_side["away"]
-    if not any(h.get(k) is not None and a.get(k) is not None for k in ("shots", "sot", "corners", "yellow", "red")):
-        return None
+    h, a = by_side.get("home", {}), by_side.get("away", {})
     result = make_match(
         date_value=fixture["date"], home=fixture["home"], away=fixture["away"],
         gh=fixture["home_goals"], ga=fixture["away_goals"],
@@ -3232,6 +3247,17 @@ def parse_espn_summary_match_stats(fixture: dict[str, Any], payload: dict[str, A
         red_h=h.get("red"), red_a=a.get("red"),
         cards_h=(h["yellow"] + h["red"] if h.get("yellow") is not None and h.get("red") is not None else None),
         cards_a=(a["yellow"] + a["red"] if a.get("yellow") is not None and a.get("red") is not None else None),
+        fouls_h=h.get("fouls"), fouls_a=a.get("fouls"),
+        offsides_h=h.get("offsides"), offsides_a=a.get("offsides"),
+        saves_h=h.get("saves"), saves_a=a.get("saves"),
+        tackles_h=h.get("tackles"), tackles_a=a.get("tackles"),
+        possession_h=h.get("possession"), possession_a=a.get("possession"),
+        passes_h=h.get("passes"), passes_a=a.get("passes"),
+        accurate_passes_h=h.get("accurate_passes"), accurate_passes_a=a.get("accurate_passes"),
+        goal_kicks_h=h.get("goal_kicks"), goal_kicks_a=a.get("goal_kicks"),
+        throw_ins_h=h.get("throw_ins"), throw_ins_a=a.get("throw_ins"),
+        crosses_h=h.get("crosses"), crosses_a=a.get("crosses"),
+        free_kicks_h=h.get("free_kicks"), free_kicks_a=a.get("free_kicks"),
     )
     if result:
         result["source_urls"] = [source_url]
