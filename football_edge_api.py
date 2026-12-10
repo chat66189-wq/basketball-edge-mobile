@@ -2761,7 +2761,7 @@ async def find_public_match_stats(
 
 async def enrich_public_match_stats(
     matches: list[dict[str, Any]],
-    max_fixtures: int = 10,
+    max_fixtures: int = 28,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Complements missing metrics only for a bounded number of actual fixtures."""
     unique = {}
@@ -4113,7 +4113,7 @@ def extract_scoutpicks_match_detail_urls(page: str, source_url: str) -> list[str
 
 
 async def load_scoutpicks_match_detail_stats(
-    urls: list[str], fixtures: list[dict[str, Any]], max_pages: int = 16
+    urls: list[str], fixtures: list[dict[str, Any]], max_pages: int = 32
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """Fetch linked ScoutPicks match reports; require exact teams/date/score."""
     unique_urls = list(dict.fromkeys(urls or []))[:max(0, min(40, int(max_pages)))]
