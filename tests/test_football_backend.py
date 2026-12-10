@@ -1349,10 +1349,23 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 + type(exc).__name__
             )
         self.assertTrue(page, "Sporting Life returned an empty public match page.")
+        interstitial_markers = (
+            "onetrust", "cookie consent", "consent manager", "access denied",
+            "captcha", "verify you are human",
+        )
+        if any(marker in page.casefold() for marker in interstitial_markers):
+            self.assertIsNone(
+                parse_public_match_stats_page(fixture_row, page, url),
+                "A consent or anti-bot page must never be accepted as match statistics.",
+            )
+            self.skipTest(
+                "Sporting Life returned a consent/interstitial page; other public match-report "
+                "providers remain enabled as fallback sources."
+            )
         row = parse_public_match_stats_page(fixture_row, page, url)
         self.assertIsNotNone(
             row,
-            "Sporting Life page was retrieved but could not be parsed. "
+            "Sporting Life returned a non-interstitial page that did not match the verified fixture. "
             f"length={len(page)}, title={page[:500]!r}",
         )
         self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
