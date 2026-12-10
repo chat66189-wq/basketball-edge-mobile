@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.18.0"
+APP_VERSION = "1.19.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -2756,7 +2756,8 @@ MATCH_STATS_DOMAINS = {
     "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
     "aiscore.com", "fctables.com", "footystats.org", "scores24.live", "scorebing.com",
     "sportsmole.co.uk", "globalsportsarchive.com", "goal.com", "the-afc.com",
-    "statz.ai", "playerstats.football", "footballfallout.com", "bettingodds.com", "footydatalab.com",
+    "statz.ai", "stadiro.com", "pacysports.com", "vjstats.com", "scoutpicks.app",
+    "playerstats.football", "footballfallout.com", "bettingodds.com", "footydatalab.com",
     "offsidescores.com", "badiscore.com", "ca2011.com", "ruzeta.com",
     "archivorojiblanco.com", "madridfutebol.com",
 }
@@ -2776,6 +2777,12 @@ def is_supported_match_stats_url(url: str) -> bool:
     if host == "tribuna.com" and not path.startswith("/match/"):
         return False
     if host == "statz.ai" and not (path.startswith("/h2h/") and path.endswith("/match-report")):
+        return False
+    if host in {"stadiro.com", "vjstats.com"} and not path.startswith("/matches/"):
+        return False
+    if host == "pacysports.com" and not path.startswith("/football/match/"):
+        return False
+    if host == "scoutpicks.app" and not path.startswith("/matches/"):
         return False
     return True
 
@@ -2949,6 +2956,7 @@ async def find_public_match_stats(
             f'(tirs OR tiri OR remates OR finalizações OR escanteios OR "cartons jaunes" '
             f'OR "cartellini gialli" OR "cartões amarelos" OR "gelbe Karten" OR "corner kicks" '
             f'OR "total cards" OR "tarjetas totales" OR site:statz.ai '
+            f'OR site:stadiro.com OR site:pacysports.com OR site:vjstats.com OR site:scoutpicks.app '
             f'OR site:playerstats.football OR site:footballfallout.com OR site:bettingodds.com '
             f'OR site:ca2011.com OR site:badiscore.com OR site:ruzeta.com)'
         ),
@@ -3001,8 +3009,9 @@ async def find_public_match_stats(
     # Prefer Sporting Life and Tribuna candidates, which expose the complete
     # statistics table in server-rendered HTML.
     preferred_domains = (
-        "sportinglife.com", "espn.com", "statz.ai", "playerstats.football",
-        "footballfallout.com", "bettingodds.com", "ca2011.com",
+        "sportinglife.com", "espn.com", "statz.ai", "stadiro.com", "vjstats.com",
+        "pacysports.com", "scoutpicks.app", "playerstats.football", "footballfallout.com",
+        "bettingodds.com", "ca2011.com",
         "badiscore.com", "ruzeta.com", "tribuna.com",
     )
     def source_rank(item):
