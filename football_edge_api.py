@@ -626,6 +626,16 @@ def stats_categories_coverage(rows: list[dict[str, Any]]) -> dict[str, dict[str,
 
 
 def public_match_stats_needed(row: dict[str, Any]) -> bool:
+    """Whether the public match-report search still needs one of the core stats."""
+    available = sum(
+        1 for fields in STAT_CATEGORY_FIELDS.values()
+        if row.get(fields[0]) is not None and row.get(fields[1]) is not None
+    )
+    return available < len(STAT_CATEGORY_FIELDS)
+
+
+def match_stats_enrichment_needed(row: dict[str, Any]) -> bool:
+    """Whether ESPN enrichment can still contribute any secondary match metrics."""
     available = sum(
         1 for fields in STAT_ENRICHMENT_FIELDS.values()
         if row.get(fields[0]) is not None and row.get(fields[1]) is not None
@@ -2998,7 +3008,7 @@ async def enrich_matches_from_espn(matches: list[dict[str, Any]], max_fixtures: 
     """Fetch ESPN year scoreboards once per league, then exact-match summaries."""
     targets, seen = [], set()
     for row in matches or []:
-        if not isinstance(row, dict) or row.get("data_conflict") or not public_match_stats_needed(row):
+        if not isinstance(row, dict) or row.get("data_conflict") or not match_stats_enrichment_needed(row):
             continue
         slug = espn_league_slug_for_match(row)
         key = match_key(row)
