@@ -32,6 +32,16 @@ class FootballEdgeUiRegressionTests(unittest.TestCase):
         self.assertIn("Tarjetas totales", self.html)
         self.assertIn("El historial queda visible debajo", self.html)
 
+    def test_every_available_stat_category_is_rendered_for_each_h2h_match(self):
+        for label in (
+            "Tiros", "Tiros a puerta", "Córners", "Amarillas", "Rojas",
+            "Tarjetas totales", "Faltas", "Fuera de juego", "Atajadas",
+            "Entradas", "Posesión", "Pases", "Pases precisos",
+            "Saques de meta", "Saques de banda", "Centros", "Tiros libres",
+        ):
+            self.assertIn('["' + label + '"', self.html)
+
+
     def test_missing_and_conflicting_match_stats_are_explained(self):
         self.assertIn("Sin dato publicado:", self.html)
         self.assertIn("Conflicto entre fuentes:", self.html)
