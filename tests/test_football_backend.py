@@ -866,6 +866,36 @@ class ExpandedPublicStatisticsDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["corners_home"], row["corners_away"]), (8, 1))
         self.assertEqual((row["yellow_home"], row["yellow_away"]), (2, 5))
 
+    def test_corner_kicks_are_not_misread_as_shots_and_accurate_passes_are_not_total_passes(self):
+        match = fixture(
+            day="2025-11-08",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=4,
+            ga=2,
+        )
+        page = """
+        <html><body>
+        <h1>Guadalajara vs Monterrey</h1>
+        <p>8 November 2025</p>
+        <p>Guadalajara 4-2 Monterrey</p>
+        <p>8 Tiros de esquina 1</p>
+        <p>313 Accurate Passes 451</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match,
+            page,
+            "https://playerstats.football/fixture/guadalajara/monterrey/2025-11-08",
+        )
+        self.assertIsNotNone(row)
+        self.assertIsNone(row["shots_home"])
+        self.assertIsNone(row["shots_away"])
+        self.assertEqual((row["corners_home"], row["corners_away"]), (8, 1))
+        self.assertIsNone(row["passes_home"])
+        self.assertIsNone(row["passes_away"])
+        self.assertEqual((row["accurate_passes_home"], row["accurate_passes_away"]), (313, 451))
+
     def test_team_view_exposes_extra_stats_without_summing_possession(self):
         match = fixture(
             day="2025-11-08",
