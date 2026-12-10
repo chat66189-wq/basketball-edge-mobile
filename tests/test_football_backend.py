@@ -34,6 +34,10 @@ from football_edge_api import (
     open_matchday_folders_for_analysis,
     open_matchday_season_code,
     parse_public_match_stats_page,
+    public_match_page_text,
+    extract_oriented_score,
+    date_mentioned,
+    team_mentioned_in_text,
     load_futbol24_h2h,
     parse_futbol24_h2h_page,
     parse_totalcorner_h2h_page,
@@ -801,6 +805,15 @@ class ExpandedPublicStatisticsDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         <p>13 Free Kicks 12</p>
         </body></html>
         """
+        plain = public_match_page_text(page)
+        self.assertTrue(team_mentioned_in_text("Guadalajara", plain), plain)
+        self.assertTrue(team_mentioned_in_text("Monterrey", plain), plain)
+        self.assertTrue(date_mentioned(plain, "2025-11-08"), plain)
+        self.assertEqual(
+            extract_oriented_score(plain, "Guadalajara", "Monterrey"),
+            (4, 2),
+            plain,
+        )
         row = parse_public_match_stats_page(
             match,
             page,
