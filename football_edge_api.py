@@ -186,7 +186,7 @@ ALIASES = [
     {"west ham united", "west ham"},
     {"brighton and hove albion", "brighton"},
     {"nottingham forest", "nott'm forest"},
-    {"paris saint germain", "paris sg", "psg"},
+    {"paris saint germain", "paris st germain", "paris st-germain", "paris saint-germain", "paris sg", "psg"},
     {"como", "como 1907", "como 1907 fc"},
     {"real betis", "betis", "real betis balompie", "real betis balompie fc"},
     {"aston villa", "aston villa fc", "aston villa football club"},
@@ -3253,12 +3253,10 @@ def extract_h2h_dates(
     if found:
         return sorted(((day, pos) for day, pos in found.items()), key=lambda item: item[1])
 
-    # Some official recaps say "played today" but only publish their date in
-    # article:published_time / datePublished metadata (the Betis recap does this).
-    if source_html and re.search(
-        r"\b(?:today|hoy|oggi|this evening|disputado hoy|played today)\b",
-        raw, re.IGNORECASE,
-    ):
+    # Some official match reports omit the year in visible text (for example
+    # "Tue 08 Dec") but publish an exact datePublished / article:published_time.
+    # Use metadata only when its month/day agrees with the visible match date.
+    if source_html:
         metadata_date = re.search(
             r"(?:article:published_time|og:published_time|datePublished|dateCreated|parsely-pub-date)"
             r"[^>]{0,240}?(20\d{2}-\d{1,2}-\d{1,2})",
@@ -3268,7 +3266,34 @@ def extract_h2h_dates(
         if metadata_date:
             value = parse_date(metadata_date.group(1))
             if value and cutoff <= value <= end_date:
-                return [(value, 0)]
+                month_day = re.search(
+                    r"(?<!\d)(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)?\.?\s*"
+                    r"(\d{1,2})\s+([A-Za-zÀ-ÿ]{3,12})\b",
+                    raw,
+                    re.IGNORECASE,
+                )
+                if month_day:
+                    try:
+                        visible_month_day = datetime.strptime(
+                            f"{month_day.group(1)} {month_day.group(2)[:3]}",
+                            "%d %b",
+                        )
+                        metadata_day = date.fromisoformat(value)
+                        if (
+                            visible_month_day.month == metadata_day.month
+                            and visible_month_day.day == metadata_day.day
+                        ):
+                            return [(value, month_day.start())]
+                    except ValueError:
+                        pass
+                # Preserve the same-day wording fallback for reports that say
+                # "played today" or "disputado hoy".
+                if re.search(
+                    r"\b(?:today|hoy|oggi|this evening|disputado hoy|played today)\b",
+                    raw,
+                    re.IGNORECASE,
+                ):
+                    return [(value, 0)]
     return []
 
 
@@ -3378,6 +3403,7 @@ async def load_general_public_h2h(
         f'"{home_team}" "{away_team}" football head to head results',
         f'"{home_team}" "{away_team}" friendly OR amistoso OR amichevole result score',
         f'"{home_team}" "{away_team}" match report final score',
+        f'"{home_team}" "{away_team}" football result match report {end_date}',
     )
     search_urls = []
     for query in queries:
@@ -3446,14 +3472,32 @@ async def load_general_public_h2h(
         bucket["domains"].add(independent_domain)
         bucket["urls"].update(row.get("source_urls") or [])
     verified = []
+    official_result_domains = {
+        "uefa.com", "fifa.com", "the-afc.com", "cafonline.com", "concacaf.com",
+        "conmebol.com", "premierleague.com", "laliga.com", "bundesliga.com",
+        "ligue1.com", "seriea.com", "thefa.com", "mlssoccer.com",
+        "psg.fr", "avfc.co.uk", "arsenal.com", "mancity.com", "liverpoolfc.com",
+        "manutd.com", "chelseafc.com", "tottenhamhotspur.com", "fcbarcelona.com",
+        "realmadrid.com", "juventus.com", "acmilan.com", "inter.it",
+    }
     for bucket in grouped.values():
-        if len(bucket["domains"]) < 2:
+        domains = set(bucket["domains"])
+        official_single_source = any(
+            (urlparse(url).hostname or "").lower().removeprefix("www.") in official_result_domains
+            for url in bucket["urls"]
+        )
+        # A dated report from an official club/competition source is sufficient;
+        # results from general web pages still require two independent domains.
+        if len(domains) < 2 and not official_single_source:
             continue
         row = dict(bucket["row"])
-        row["sources"] = [f"H2H público ({domain})" for domain in sorted(bucket["domains"])]
-        row["source_checks"] = sorted(bucket["domains"])
+        row["sources"] = [f"H2H público ({domain})" for domain in sorted(domains)]
+        row["source_checks"] = sorted(domains)
         row["source_urls"] = sorted(bucket["urls"])
-        row["verification_level"] = "two-independent-public-domains"
+        row["verification_level"] = (
+            "official-public-match-report" if len(domains) == 1
+            else "two-independent-public-domains"
+        )
         verified.append(row)
     verified = merge_matches([verified]) if verified else []
     details = {
@@ -3776,6 +3820,178 @@ async def load_statarea_h2h(
     return merge_matches([rows]) if rows else [], errors
 
 
+
+
+
+ELEVEN_V11_NAME_LABELS = {
+    "psg": "Paris St Germain",
+    "paris saint germain": "Paris St Germain",
+    "paris st germain": "Paris St Germain",
+    "paris sg": "Paris St Germain",
+}
+
+ELEVEN_V11_TEAM_SLUGS = {
+    "psg": ("paris-saint-germain", "paris-st-germain"),
+    "paris saint germain": ("paris-saint-germain", "paris-st-germain"),
+    "paris st germain": ("paris-saint-germain", "paris-st-germain"),
+    "paris sg": ("paris-saint-germain", "paris-st-germain"),
+}
+
+
+def eleven_v11_team_label(team: str) -> str:
+    return ELEVEN_V11_NAME_LABELS.get(
+        norm(team),
+        " ".join(str(team or "").replace("-", " ").split()).title(),
+    )
+
+
+def eleven_v11_team_slug_options(team: str) -> tuple[str, ...]:
+    key = norm(team)
+    if key in ELEVEN_V11_TEAM_SLUGS:
+        return ELEVEN_V11_TEAM_SLUGS[key]
+    slug = re.sub(r"[^a-z0-9]+", "-", key).strip("-")
+    return (slug,) if slug else ()
+
+
+def parse_11v11_h2h_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Parse 11v11's dated opposition table, preserving the real home/away order."""
+    output: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for table in extract_html_tables(page or ""):
+        header_index = None
+        date_index = match_index = score_index = competition_index = None
+        for index, header in enumerate(table[:8]):
+            normalized = [norm(cell) for cell in header]
+            if "date" in normalized and "match" in normalized and "score" in normalized:
+                header_index = index
+                date_index = normalized.index("date")
+                match_index = normalized.index("match")
+                score_index = normalized.index("score")
+                competition_index = next(
+                    (i for i, item in enumerate(normalized) if item in {"competition", "league", "tournament"}),
+                    None,
+                )
+                break
+
+        for row in table[(header_index + 1 if header_index is not None else 0):]:
+            if not row:
+                continue
+            if header_index is not None:
+                if max(date_index, match_index, score_index) >= len(row):
+                    continue
+                date_text = row[date_index]
+                match_text = row[match_index]
+                score_text = row[score_index]
+                competition = (
+                    row[competition_index]
+                    if competition_index is not None and competition_index < len(row)
+                    else "Enfrentamiento directo"
+                )
+            else:
+                date_cell = next((cell for cell in row if parse_date(cell)), None)
+                match_cell = next((
+                    cell for cell in row
+                    if re.search(r"\s+(?:v|vs\.?|versus)\s+", cell, re.IGNORECASE)
+                    and team_mentioned_in_text(home_team, cell)
+                    and team_mentioned_in_text(away_team, cell)
+                ), None)
+                score_cells = [cell for cell in row if parse_score_pair(cell)[0] is not None]
+                if not date_cell or not match_cell or len(score_cells) != 1:
+                    continue
+                date_text, match_text, score_text = date_cell, match_cell, score_cells[0]
+                competition = next(
+                    (cell for cell in row if re.search(r"league|cup|friendly|competition|super cup", cell, re.IGNORECASE)),
+                    "Enfrentamiento directo",
+                )
+
+            match_date = parse_date(date_text)
+            if not match_date or not cutoff <= match_date <= end_date:
+                continue
+            sides = re.split(
+                r"\s+(?:v|vs\.?|versus)\s+",
+                str(match_text or ""),
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )
+            if len(sides) != 2:
+                continue
+            actual_home, actual_away = (side.strip() for side in sides)
+            if not (
+                (same_team(actual_home, home_team) and same_team(actual_away, away_team))
+                or (same_team(actual_home, away_team) and same_team(actual_away, home_team))
+            ):
+                continue
+            goals = parse_score_pair(score_text)
+            if goals[0] is None or goals[1] is None or max(goals) > 10:
+                continue
+            key = (match_date, canonical_team_key(actual_home), canonical_team_key(actual_away))
+            if key in seen:
+                continue
+            seen.add(key)
+            result = make_match(
+                date_value=match_date,
+                home=actual_home,
+                away=actual_away,
+                gh=goals[0],
+                ga=goals[1],
+                competition=competition or "Enfrentamiento directo",
+                source="11v11 · historial H2H público",
+            )
+            if result:
+                result["source_urls"] = [source_url]
+                result["source_checks"] = [
+                    "11v11 · fecha, ambos equipos, orden local/visitante y marcador",
+                ]
+                result["verification_level"] = "public H2H opposition results table"
+                output.append(result)
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+async def load_11v11_h2h(
+    home_team: str,
+    away_team: str,
+    cutoff: str,
+    end_date: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Load the opposition record in both orientations; missing pages remain explicit."""
+    base = "https://www.11v11.com/teams/"
+    candidates: list[str] = []
+    for first, opponent in ((home_team, away_team), (away_team, home_team)):
+        opponent_label = eleven_v11_team_label(opponent)
+        encoded_opponent = quote_plus(opponent_label).replace("+", "%20")
+        for slug in eleven_v11_team_slug_options(first):
+            url = (
+                f"{base}{slug}/tab/opposingTeams/opposition/"
+                f"{encoded_opponent}/"
+            )
+            if url not in candidates:
+                candidates.append(url)
+
+    async def fetch(url: str):
+        try:
+            page = await get_text(url, ttl_hours=8)
+        except Exception as exc:
+            return [], f"11v11 {url}: {type(exc).__name__}"
+        rows = parse_11v11_h2h_page(
+            home_team, away_team, page, url, cutoff, end_date
+        )
+        return rows, None if rows else f"11v11 {url}: no devolvió filas H2H verificables."
+
+    results = await asyncio.gather(*(fetch(url) for url in candidates[:6]))
+    rows: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for found, error in results:
+        rows.extend(found)
+        if error:
+            errors.append(error)
+    return (merge_matches([rows]) if rows else []), errors
 
 
 def align_public_h2h_rows(
@@ -5931,12 +6147,13 @@ async def analyze(body: AnalyzeRequest):
     except ValueError:
         cutoff_for_h2h = today.replace(year=today.year - 3, day=28)
     h2h_recent_rows = statz_home_rows + statz_away_rows + open_matchday_rows + history_rows + football_data_rows
-    totalcorner_result, futbol24_result, general_h2h_result, statarea_result, scoutpicks_result = await asyncio.gather(
+    totalcorner_result, futbol24_result, general_h2h_result, statarea_result, scoutpicks_result, elevenv11_result = await asyncio.gather(
         load_totalcorner_h2h(home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_futbol24_h2h(home_name, away_name, h2h_recent_rows, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_general_public_h2h(home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_statarea_h2h(home_name, away_name, h2h_recent_rows, cutoff_for_h2h.isoformat(), today.isoformat()),
         load_scoutpicks_h2h(home_name, away_name, h2h_recent_rows, cutoff_for_h2h.isoformat(), today.isoformat()),
+        load_11v11_h2h(home_name, away_name, cutoff_for_h2h.isoformat(), today.isoformat()),
         return_exceptions=True,
     )
     if isinstance(totalcorner_result, Exception):
@@ -5971,10 +6188,20 @@ async def analyze(body: AnalyzeRequest):
         general_public_h2h_rows, general_h2h_errors, general_h2h_details = general_h2h_result
     source_errors.extend(general_h2h_errors)
 
-    # TotalCorner and Futbol24 are combined with a wider independent web search.
-    # The wider search only contributes a fixture after two domains agree.
+    if isinstance(elevenv11_result, Exception):
+        elevenv11_h2h_rows, elevenv11_h2h_errors = [], [
+            f"11v11 H2H: {type(elevenv11_result).__name__}"
+        ]
+    else:
+        elevenv11_h2h_rows, elevenv11_h2h_errors = elevenv11_result
+    source_errors.extend(elevenv11_h2h_errors)
+
+    # Combine dedicated H2H tables and independent public match reports.
+    # Generic search results require independent corroboration unless they
+    # come from an official league or club match report.
     public_h2h_rows = merge_matches([
-        scoutpicks_h2h_rows, statarea_h2h_rows, totalcorner_h2h_rows, futbol24_h2h_rows, general_public_h2h_rows
+        scoutpicks_h2h_rows, statarea_h2h_rows, totalcorner_h2h_rows,
+        futbol24_h2h_rows, elevenv11_h2h_rows, general_public_h2h_rows
     ])
 
     # Normalize a one-day timezone shift only when the teams and exact score agree.
@@ -6099,6 +6326,7 @@ async def analyze(body: AnalyzeRequest):
             "to": today.isoformat(),
             "totalcorner": {"matches": len(totalcorner_h2h_rows), "errors": totalcorner_h2h_errors},
             "futbol24": {"matches": len(futbol24_h2h_rows), "errors": futbol24_h2h_errors},
+            "11v11": {"matches": len(elevenv11_h2h_rows), "errors": elevenv11_h2h_errors},
             "statarea": {"matches": len(statarea_h2h_rows), "errors": statarea_h2h_errors},
             "scoutpicks": {"matches": len(scoutpicks_h2h_rows), "errors": scoutpicks_h2h_errors},
             "scoutpicks_team_stats": scoutpicks_team_meta,
@@ -6131,6 +6359,7 @@ async def analyze(body: AnalyzeRequest):
             "open_matchday_rows": len(open_matchday_rows),
             "totalcorner_h2h_rows": len(totalcorner_h2h_rows),
             "futbol24_h2h_rows": len(futbol24_h2h_rows),
+            "elevenv11_h2h_rows": len(elevenv11_h2h_rows),
             "statarea_h2h_rows": len(statarea_h2h_rows),
             "scoutpicks_h2h_rows": len(scoutpicks_h2h_rows),
             "scoutpicks_team_stats_rows": len(scoutpicks_team_rows),
