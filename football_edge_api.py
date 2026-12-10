@@ -3621,7 +3621,7 @@ def parse_public_h2h_table_page(
     if not output:
         plain = public_match_page_text(page or "")
         section_match = re.search(
-            r"(?:previous meetings|head to head matches|all matches)\\s*",
+            r"(?:previous meetings|head to head matches|all matches)\s*",
             plain, re.IGNORECASE,
         )
         section = plain[section_match.end():] if section_match else ""
