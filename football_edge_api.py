@@ -2262,7 +2262,9 @@ def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] |
         return None
     h = flexible_team_pattern(home)
     a = flexible_team_pattern(away)
-    score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", raw))
+    # A colon pair such as 23:07 is a kick-off time, not a football score.
+    # Match separators accepted here are the score-style hyphens only.
+    score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–]\s*(\d{1,2})(?!\d)", raw))
     for score in score_matches:
         left = raw[max(0, score.start() - 120):score.start()]
         right = raw[score.end():min(len(raw), score.end() + 120)]
