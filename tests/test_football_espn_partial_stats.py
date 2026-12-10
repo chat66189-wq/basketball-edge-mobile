@@ -5,6 +5,7 @@ from football_edge_api import (
     enrich_matches_from_pool,
     make_match,
     parse_espn_summary_match_stats,
+    public_match_stats_needed,
 )
 
 
@@ -80,6 +81,25 @@ class ESPNFootballPartialStatsTests(unittest.TestCase):
         self.assertEqual(merged["sot_away"], 3)
         self.assertEqual(merged["corners_home"], 4)
         self.assertEqual(merged["corners_away"], 6)
+
+    def test_secondary_stats_keep_enrichment_active_after_core_stats_are_complete(self):
+        row = make_match(
+            date_value="2026-11-21", home="Home FC", away="Away FC",
+            gh=2, ga=1, shots_h=12, shots_a=8, sot_h=5, sot_a=3,
+            corners_h=4, corners_a=6, yellow_h=2, yellow_a=1,
+            red_h=0, red_a=0, cards_h=2, cards_a=1,
+        )
+        self.assertTrue(public_match_stats_needed(row))
+        for field in (
+            "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+            "saves_home", "saves_away", "tackles_home", "tackles_away",
+            "possession_home", "possession_away", "passes_home", "passes_away",
+            "accurate_passes_home", "accurate_passes_away",
+            "goal_kicks_home", "goal_kicks_away", "throw_ins_home", "throw_ins_away",
+            "crosses_home", "crosses_away", "free_kicks_home", "free_kicks_away",
+        ):
+            row[field] = 0
+        self.assertFalse(public_match_stats_needed(row))
 
 
 if __name__ == "__main__":
