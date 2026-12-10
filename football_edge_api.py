@@ -3615,6 +3615,49 @@ def parse_public_h2h_table_page(
                 result["verification_level"] = "public H2H table · teams/date/score/venue checked"
                 output.append(result)
 
+    # Some reliable H2H archives publish a plain-text "Previous meetings"
+    # list instead of an HTML table (for example, Sports Mole). Parse each
+    # dated line independently so one page can contribute every meeting.
+    if not output:
+        plain = public_match_page_text(page or "")
+        section_match = re.search(
+            r"(?:previous meetings|head to head matches|all matches)\\s*",
+            plain, re.IGNORECASE,
+        )
+        section = plain[section_match.end():] if section_match else ""
+        date_items = extract_h2h_dates(section, cutoff, end_date, source_html=page)
+        for index, (match_date, position) in enumerate(date_items):
+            next_position = date_items[index + 1][1] if index + 1 < len(date_items) else len(section)
+            record = section[position:next_position]
+            home_match = home_pattern.search(record)
+            away_match = away_pattern.search(record)
+            if not home_match or not away_match:
+                continue
+            first, second = sorted((home_match, away_match), key=lambda match: match.start())
+            score = parse_numeric_pair(record[first.end():second.start()])
+            if not score or max(score) > 10 or match_date in seen:
+                continue
+            actual_home = home_team if home_match.start() < away_match.start() else away_team
+            actual_away = away_team if home_match.start() < away_match.start() else home_team
+            competition = "Amistoso" if re.search(
+                r"friendly|amistoso|amichevole|club friendlies", record, re.IGNORECASE
+            ) else "Enfrentamiento directo"
+            result = make_match(
+                date_value=match_date,
+                home=actual_home,
+                away=actual_away,
+                gh=score[0],
+                ga=score[1],
+                competition=competition,
+                source=f"H2H público ({host})",
+            )
+            if result:
+                result["source_urls"] = [source_url]
+                result["source_checks"] = [host, "equipos, fecha, marcador y localía"]
+                result["verification_level"] = "public H2H text archive · teams/date/score/venue checked"
+                output.append(result)
+                seen.add(match_date)
+
     return sorted(output, key=lambda row: row["date"], reverse=True)
 
 
