@@ -10,7 +10,7 @@ on:
 jobs:
   validate-stats-and-h2h:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25  # Four real-source analyses can each take up to five minutes.
     steps:
       - name: Checkout
         uses: actions/checkout@v4
