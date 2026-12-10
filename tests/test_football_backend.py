@@ -34,6 +34,8 @@ from football_edge_api import (
     parse_public_match_stats_page,
     load_futbol24_h2h,
     parse_futbol24_h2h_page,
+    parse_11v11_h2h_page,
+    parse_public_h2h_result_page,
     parse_totalcorner_h2h_page,
     public_match_page_text,
     same_team,
@@ -713,6 +715,69 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertIsNone(parse_public_match_stats_page(
             fixture_row, page, "https://www.365scores.com/example"
         ))
+
+
+class ElevenV11H2HParserTests(unittest.TestCase):
+    def test_11v11_parser_keeps_all_results_and_actual_home_away_order(self):
+        page = """
+        <html><body><table>
+          <tr><th>Date</th><th>Match</th><th>Result</th><th>Score</th><th>Competition</th></tr>
+          <tr><td>09 Apr 2025</td><td>Paris St Germain v Aston Villa</td><td>L</td><td>3-1</td><td>UEFA Champions League</td></tr>
+          <tr><td>15 Apr 2025</td><td>Aston Villa v Paris St Germain</td><td>W</td><td>3-2</td><td>UEFA Champions League</td></tr>
+          <tr><td>12 Aug 2026</td><td>Paris St Germain v Aston Villa</td><td>L</td><td>2-1</td><td>UEFA Super Cup</td></tr>
+          <tr><td>08 Dec 2026</td><td>Aston Villa v Paris St Germain</td><td>D</td><td>1-1</td><td>UEFA Champions League</td></tr>
+          <tr><td>12 Aug 2022</td><td>Paris St Germain v Aston Villa</td><td>W</td><td>4-0</td><td>Friendly</td></tr>
+          <tr><td>11 Dec 2026</td><td>Aston Villa v Paris St Germain</td><td>-</td><td>-</td><td>Upcoming</td></tr>
+        </table></body></html>
+        """
+        rows = parse_11v11_h2h_page(
+            "PSG",
+            "Aston Villa",
+            page,
+            "https://www.11v11.com/teams/aston-villa/tab/opposingTeams/opposition/Paris%20St%20Germain/",
+            "2023-12-10",
+            "2026-12-10",
+        )
+        actual = {
+            row["date"]: (
+                row["home"], row["away"], row["home_goals"], row["away_goals"]
+            )
+            for row in rows
+        }
+        self.assertEqual(
+            actual,
+            {
+                "2025-04-09": ("Paris St Germain", "Aston Villa", 3, 1),
+                "2025-04-15": ("Aston Villa", "Paris St Germain", 3, 2),
+                "2026-08-12": ("Paris St Germain", "Aston Villa", 2, 1),
+                "2026-12-08": ("Aston Villa", "Paris St Germain", 1, 1),
+            },
+        )
+        self.assertTrue(all(row["source_urls"][0].startswith("https://www.11v11.com/") for row in rows))
+
+    def test_official_match_report_uses_matching_published_date_when_year_is_omitted(self):
+        page = """
+        <html><head>
+          <meta property="article:published_time" content="2026-12-08T22:15:00+00:00">
+          <meta property="og:description" content="Aston Villa 1-1 Paris Saint-Germain">
+        </head><body>
+          <h1>Aston Villa 1-1 Paris Saint-Germain</h1>
+          <p>Tue 08 Dec</p>
+          <p>Full-time report: Aston Villa faced Paris Saint-Germain.</p>
+        </body></html>
+        """
+        rows = parse_public_h2h_result_page(
+            "Aston Villa",
+            "PSG",
+            page,
+            "https://www.avfc.co.uk/news/2026/december/08/report-aston-villa-paris-saint-germain/",
+            "2023-12-10",
+            "2026-12-10",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2026-12-08")
+        self.assertEqual((rows[0]["home"], rows[0]["away"]), ("Aston Villa", "PSG"))
+        self.assertEqual((rows[0]["home_goals"], rows[0]["away_goals"]), (1, 1))
 
 
 class Futbol24H2HParserTests(unittest.TestCase):
