@@ -383,9 +383,25 @@ function renderH2H(d){
   const formatValue=v=>v===null||v===undefined?"Sin dato publicado":fmt(v);
   $("h2hMatches").innerHTML=d.h2h.map((match,index)=>{
     const first=d.h2h_home[index]||{},second=d.h2h_away[index]||{};
-    const values=[["Tiros",first.team_shots,second.team_shots],["Tiros a puerta",first.team_sot,second.team_sot],
-      ["Córners",first.team_corners,second.team_corners],["Amarillas",first.team_yellow,second.team_yellow],
-      ["Rojas",first.team_red,second.team_red],["Tarjetas totales",first.team_cards,second.team_cards]];
+    const values=[
+      ["Tiros",first.team_shots,second.team_shots],
+      ["Tiros a puerta",first.team_sot,second.team_sot],
+      ["Córners",first.team_corners,second.team_corners],
+      ["Amarillas",first.team_yellow,second.team_yellow],
+      ["Rojas",first.team_red,second.team_red],
+      ["Tarjetas totales",first.team_cards,second.team_cards],
+      ["Faltas",first.team_fouls,second.team_fouls],
+      ["Fuera de juego",first.team_offsides,second.team_offsides],
+      ["Atajadas",first.team_saves,second.team_saves],
+      ["Entradas",first.team_tackles,second.team_tackles],
+      ["Posesión",first.team_possession,second.team_possession],
+      ["Pases",first.team_passes,second.team_passes],
+      ["Pases precisos",first.team_accurate_passes,second.team_accurate_passes],
+      ["Saques de meta",first.team_goal_kicks,second.team_goal_kicks],
+      ["Saques de banda",first.team_throw_ins,second.team_throw_ins],
+      ["Centros",first.team_crosses,second.team_crosses],
+      ["Tiros libres",first.team_free_kicks,second.team_free_kicks]
+    ];
     const stats=values.map(stat=>stat[0]+": "+formatValue(stat[1])+"–"+formatValue(stat[2])).join(" · ");
     const links=(match.source_urls||[]).map(url=>'<a href="'+esc(url)+'" target="_blank" rel="noreferrer">fuente</a>').join(" · ");
     return '<div class="match"><div class="date">'+dateText(match.date)+'</div><div><div>'+esc(match.home)+' — '+esc(match.away)+'</div>'+
