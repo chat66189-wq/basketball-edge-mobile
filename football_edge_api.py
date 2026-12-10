@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.16.0"
+APP_VERSION = "1.17.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -397,6 +397,12 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
         "corners_home", "corners_away",
         "yellow_home", "yellow_away",
         "red_home", "red_away", "cards_home", "cards_away",
+        "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+        "saves_home", "saves_away", "tackles_home", "tackles_away",
+        "possession_home", "possession_away", "passes_home", "passes_away",
+        "accurate_passes_home", "accurate_passes_away",
+        "goal_kicks_home", "goal_kicks_away", "throw_ins_home", "throw_ins_away",
+        "crosses_home", "crosses_away", "free_kicks_home", "free_kicks_away",
     )
 
     for group in groups or []:
@@ -510,6 +516,12 @@ STAT_PAIR_FIELDS = (
     "shots_home", "shots_away", "sot_home", "sot_away",
     "corners_home", "corners_away", "yellow_home", "yellow_away",
     "red_home", "red_away", "cards_home", "cards_away",
+    "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+    "saves_home", "saves_away", "tackles_home", "tackles_away",
+    "possession_home", "possession_away", "passes_home", "passes_away",
+    "accurate_passes_home", "accurate_passes_away",
+    "goal_kicks_home", "goal_kicks_away", "throw_ins_home", "throw_ins_away",
+    "crosses_home", "crosses_away", "free_kicks_home", "free_kicks_away",
 )
 STAT_CATEGORY_FIELDS = {
     "shots": ("shots_home", "shots_away"),
@@ -518,6 +530,17 @@ STAT_CATEGORY_FIELDS = {
     "yellow_cards": ("yellow_home", "yellow_away"),
     "red_cards": ("red_home", "red_away"),
     "total_cards": ("cards_home", "cards_away"),
+    "fouls": ("fouls_home", "fouls_away"),
+    "offsides": ("offsides_home", "offsides_away"),
+    "saves": ("saves_home", "saves_away"),
+    "tackles": ("tackles_home", "tackles_away"),
+    "possession": ("possession_home", "possession_away"),
+    "passes": ("passes_home", "passes_away"),
+    "accurate_passes": ("accurate_passes_home", "accurate_passes_away"),
+    "goal_kicks": ("goal_kicks_home", "goal_kicks_away"),
+    "throw_ins": ("throw_ins_home", "throw_ins_away"),
+    "crosses": ("crosses_home", "crosses_away"),
+    "free_kicks": ("free_kicks_home", "free_kicks_away"),
 }
 
 
@@ -1401,6 +1424,28 @@ def make_match(
     red_a: Any = None,
     cards_h: Any = None,
     cards_a: Any = None,
+    fouls_h: Any = None,
+    fouls_a: Any = None,
+    offsides_h: Any = None,
+    offsides_a: Any = None,
+    saves_h: Any = None,
+    saves_a: Any = None,
+    tackles_h: Any = None,
+    tackles_a: Any = None,
+    possession_h: Any = None,
+    possession_a: Any = None,
+    passes_h: Any = None,
+    passes_a: Any = None,
+    accurate_passes_h: Any = None,
+    accurate_passes_a: Any = None,
+    goal_kicks_h: Any = None,
+    goal_kicks_a: Any = None,
+    throw_ins_h: Any = None,
+    throw_ins_a: Any = None,
+    crosses_h: Any = None,
+    crosses_a: Any = None,
+    free_kicks_h: Any = None,
+    free_kicks_a: Any = None,
     first_goal_side: str | None = None,
     first_goal_known: bool = False,
 ) -> dict[str, Any] | None:
@@ -1419,6 +1464,17 @@ def make_match(
         "yellow_home": parse_int(yellow_h), "yellow_away": parse_int(yellow_a),
         "red_home": parse_int(red_h), "red_away": parse_int(red_a),
         "cards_home": parse_int(cards_h), "cards_away": parse_int(cards_a),
+        "fouls_home": parse_int(fouls_h), "fouls_away": parse_int(fouls_a),
+        "offsides_home": parse_int(offsides_h), "offsides_away": parse_int(offsides_a),
+        "saves_home": parse_int(saves_h), "saves_away": parse_int(saves_a),
+        "tackles_home": parse_int(tackles_h), "tackles_away": parse_int(tackles_a),
+        "possession_home": parse_int(possession_h), "possession_away": parse_int(possession_a),
+        "passes_home": parse_int(passes_h), "passes_away": parse_int(passes_a),
+        "accurate_passes_home": parse_int(accurate_passes_h), "accurate_passes_away": parse_int(accurate_passes_a),
+        "goal_kicks_home": parse_int(goal_kicks_h), "goal_kicks_away": parse_int(goal_kicks_a),
+        "throw_ins_home": parse_int(throw_ins_h), "throw_ins_away": parse_int(throw_ins_a),
+        "crosses_home": parse_int(crosses_h), "crosses_away": parse_int(crosses_a),
+        "free_kicks_home": parse_int(free_kicks_h), "free_kicks_away": parse_int(free_kicks_a),
         "first_goal_side": first_goal_side,
         "first_goal_known": bool(first_goal_known),
         "competition": competition or "Competición no identificada",
@@ -2338,7 +2394,7 @@ def extract_labelled_stat_pair(
         pattern = re.compile(
             rf"(?:^|[^A-Za-z])(?:{label})"
             rf"(?:\s*[:\-]\s*|\s+)"
-            rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
+            rf"(\d{{1,3}})(?:\s*[-–:]\s*|\s+)(\d{{1,3}})(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
@@ -2364,8 +2420,8 @@ def extract_stat_pair_near_label(
     # ScoutPicks and some scorecards publish cells in H | Label | A order.
     for label in labels:
         pattern = re.compile(
-            rf"(?<!\d)(\d{{1,2}})(?:\s*\|\s*|\s+)(?:{label})"
-            rf"(?:\s*\|\s*|\s+)(\d{{1,2}})(?!\d)",
+            rf"(?<!\d)(\d{{1,3}})(?:\s*\|\s*|\s+)(?:{label})"
+            rf"(?:\s*\|\s*|\s+)(\d{{1,3}})(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
@@ -2408,7 +2464,10 @@ def parse_public_match_stats_page(
         return None
     if not team_mentioned_in_text(fixture["away"], plain):
         return None
-    if not date_mentioned(plain, fixture["date"]):
+    if not (
+        date_mentioned(plain, fixture["date"])
+        or date_mentioned(source_url, fixture["date"])
+    ):
         return None
 
     score = extract_oriented_score(plain, fixture["home"], fixture["away"])
@@ -2418,7 +2477,7 @@ def parse_public_match_stats_page(
 
     pairs = {
         "shots": extract_stat_pair_from_public_page(page, plain, (
-            r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
+            r"total\s+shots?", r"shots?\s+total", r"shots?(?!\s+(?:on\s+target|on\s+goal|off\s+target|blocked))",
             r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+a\s+puerta)",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
             r"tirs?\s+totaux?", r"tirs?(?!\s+cadr[ée]s?)", r"tiri\s+totali", r"tiri(?!\s+in\s+porta)",
@@ -2439,12 +2498,12 @@ def parse_public_match_stats_page(
             r"calci\s+d['’]angolo", r"eckb[aä]lle", r"hoekschoppen",
         )),
         "yellow": extract_stat_pair_from_public_page(page, plain, (
-            r"yellow\s+cards?", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
+            r"yellow\s+cards?", r"yellowcards?", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
             r"cartons?\s+jaunes?", r"cartellini\s+gialli", r"cart[oõ]es?\s+amarelos?", r"gelbe\s+karten?",
             r"sari\s+kart",
         )),
         "red": extract_stat_pair_from_public_page(page, plain, (
-            r"red\s+cards?", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
+            r"red\s+cards?", r"redcards?", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
             r"cartons?\s+rouges?", r"cartellini\s+rossi", r"cart[oõ]es?\s+vermelhos?", r"rote\s+karten?",
             r"kirmizi\s+kart",
         )),
@@ -2452,6 +2511,42 @@ def parse_public_match_stats_page(
             r"total\s+cards?", r"cards?\s+total", r"tarjetas?\s+totales?",
             r"total\s+cart[oõ]es?", r"cart[oõ]es?\s+totais?", r"cartons?\s+au\s+total",
             r"cartellini\s+totali", r"gesamtkarten", r"karten\s+insgesamt",
+        )),
+        "fouls": extract_stat_pair_from_public_page(page, plain, (
+            r"fouls?", r"faltas(?:\s+cometidas)?", r"faute?s?", r"falli",
+        )),
+        "offsides": extract_stat_pair_from_public_page(page, plain, (
+            r"offsides?", r"fuera\s+de\s+juego", r"posiciones?\s+adelantadas?",
+            r"impedimentos?",
+        )),
+        "saves": extract_stat_pair_from_public_page(page, plain, (
+            r"saves?", r"atajadas?", r"paradas?", r"arr[eê]ts?", r"parate?",
+        )),
+        "tackles": extract_stat_pair_from_public_page(page, plain, (
+            r"tackles?", r"entradas?", r"tacles?", r"contrasti",
+        )),
+        "possession": extract_stat_pair_from_public_page(page, plain, (
+            r"ball\s+possession\s*%?", r"possession\s*%?", r"posesi[oó]n\s*%?",
+            r"posse\s+de\s+bola\s*%?", r"possesso\s+palla\s*%?",
+        )),
+        "passes": extract_stat_pair_from_public_page(page, plain, (
+            r"passes?", r"pases?", r"passaggi",
+        )),
+        "accurate_passes": extract_stat_pair_from_public_page(page, plain, (
+            r"accurate\s+passes?", r"successful\s+passes?", r"pases\s+precisos?",
+            r"passes\s+precisos?", r"passes\s+certos?",
+        )),
+        "goal_kicks": extract_stat_pair_from_public_page(page, plain, (
+            r"goal\s+kicks?", r"saques?\s+de\s+meta", r"tiros?\s+de\s+meta",
+        )),
+        "throw_ins": extract_stat_pair_from_public_page(page, plain, (
+            r"throw[\s-]*ins?", r"saques?\s+de\s+banda", r"lanzamientos?\s+de\s+banda",
+        )),
+        "crosses": extract_stat_pair_from_public_page(page, plain, (
+            r"crosses?", r"centros?",
+        )),
+        "free_kicks": extract_stat_pair_from_public_page(page, plain, (
+            r"free\s+kicks?", r"tiros?\s+libres?", r"cobran[cç]as?\s+de\s+falta",
         )),
     }
     if not any(value is not None for value in pairs.values()):
@@ -2486,6 +2581,28 @@ def parse_public_match_stats_page(
             if pairs["yellow"] is not None and pairs["red"] is not None
             else pairs["cards"][1] if pairs["cards"] is not None else None
         ),
+        fouls_h=pairs["fouls"][0] if pairs["fouls"] else None,
+        fouls_a=pairs["fouls"][1] if pairs["fouls"] else None,
+        offsides_h=pairs["offsides"][0] if pairs["offsides"] else None,
+        offsides_a=pairs["offsides"][1] if pairs["offsides"] else None,
+        saves_h=pairs["saves"][0] if pairs["saves"] else None,
+        saves_a=pairs["saves"][1] if pairs["saves"] else None,
+        tackles_h=pairs["tackles"][0] if pairs["tackles"] else None,
+        tackles_a=pairs["tackles"][1] if pairs["tackles"] else None,
+        possession_h=pairs["possession"][0] if pairs["possession"] else None,
+        possession_a=pairs["possession"][1] if pairs["possession"] else None,
+        passes_h=pairs["passes"][0] if pairs["passes"] else None,
+        passes_a=pairs["passes"][1] if pairs["passes"] else None,
+        accurate_passes_h=pairs["accurate_passes"][0] if pairs["accurate_passes"] else None,
+        accurate_passes_a=pairs["accurate_passes"][1] if pairs["accurate_passes"] else None,
+        goal_kicks_h=pairs["goal_kicks"][0] if pairs["goal_kicks"] else None,
+        goal_kicks_a=pairs["goal_kicks"][1] if pairs["goal_kicks"] else None,
+        throw_ins_h=pairs["throw_ins"][0] if pairs["throw_ins"] else None,
+        throw_ins_a=pairs["throw_ins"][1] if pairs["throw_ins"] else None,
+        crosses_h=pairs["crosses"][0] if pairs["crosses"] else None,
+        crosses_a=pairs["crosses"][1] if pairs["crosses"] else None,
+        free_kicks_h=pairs["free_kicks"][0] if pairs["free_kicks"] else None,
+        free_kicks_a=pairs["free_kicks"][1] if pairs["free_kicks"] else None,
     )
     if not row:
         return None
@@ -2503,6 +2620,9 @@ MATCH_STATS_DOMAINS = {
     "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
     "aiscore.com", "fctables.com", "footystats.org", "scores24.live", "scorebing.com",
     "sportsmole.co.uk", "globalsportsarchive.com", "goal.com", "the-afc.com",
+    "playerstats.football", "footballfallout.com", "bettingodds.com", "footydatalab.com",
+    "offsidescores.com", "badiscore.com", "ca2011.com", "ruzeta.com",
+    "archivorojiblanco.com", "madridfutebol.com",
 }
 
 
