@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.19.0"
+APP_VERSION = "1.20.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -255,16 +255,46 @@ def same_team(a: Any, b: Any) -> bool:
         return True
     return False
 
-def parse_int(value: Any) -> int | None:
+def parse_stat_number(value: Any) -> int | float | None:
+    """Parse a published count or percentage without losing decimals or thousands."""
     if value is None:
         return None
-    text = str(value).strip()
-    if not text or text.lower() in {"nan", "none", "null", "-"}:
+    text = str(value).strip().replace("%", "").replace("％", "")
+    if not text or text.casefold() in {"nan", "none", "null", "-", "--"}:
         return None
+    if "," in text and "." in text:
+        # The last separator is the decimal separator; the other is grouping.
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        parts = text.split(",")
+        text = "".join(parts) if len(parts[-1]) == 3 else ".".join(parts)
+    elif "." in text:
+        parts = text.split(".")
+        text = "".join(parts) if len(parts[-1]) == 3 else ".".join(parts)
     try:
-        return int(float(text))
+        number = float(text)
     except (ValueError, TypeError):
         return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number) if number.is_integer() else round(number, 2)
+
+
+def parse_percentage(value: Any) -> int | float | None:
+    number = parse_stat_number(value)
+    if number is None or not 0 <= number <= 100:
+        return None
+    return number
+
+
+def parse_int(value: Any) -> int | None:
+    number = parse_stat_number(value)
+    if number is None:
+        return None
+    return int(number)
 
 def parse_date(value: Any) -> str | None:
     text = str(value or "").strip()
@@ -1512,7 +1542,7 @@ def make_match(
         "offsides_home": parse_int(offsides_h), "offsides_away": parse_int(offsides_a),
         "saves_home": parse_int(saves_h), "saves_away": parse_int(saves_a),
         "tackles_home": parse_int(tackles_h), "tackles_away": parse_int(tackles_a),
-        "possession_home": parse_int(possession_h), "possession_away": parse_int(possession_a),
+        "possession_home": parse_percentage(possession_h), "possession_away": parse_percentage(possession_a),
         "passes_home": parse_int(passes_h), "passes_away": parse_int(passes_a),
         "accurate_passes_home": parse_int(accurate_passes_h), "accurate_passes_away": parse_int(accurate_passes_a),
         "goal_kicks_home": parse_int(goal_kicks_h), "goal_kicks_away": parse_int(goal_kicks_a),
@@ -2428,7 +2458,7 @@ def public_match_page_text(page: str) -> str:
 def extract_labelled_stat_pair(
     text_value: str,
     labels: tuple[str, ...],
-) -> tuple[int, int] | None:
+ ) -> tuple[int | float, int | float] | None:
     """Finds two values immediately after a statistic label.
 
     It deliberately does not read number pairs before a label: the preceding
@@ -2441,12 +2471,17 @@ def extract_labelled_stat_pair(
         pattern = re.compile(
             rf"(?:^|[^A-Za-z])(?:{label})"
             rf"(?:\s*[:\-]\s*|\s+)"
-            rf"(\d{{1,3}})(?:\s*[-–:]\s*|\s+)(\d{{1,3}})(?!\d)",
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?"
+            rf"(?:\s*[-–:]\s*|\s+)"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
         if found:
-            matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
+            first_value = parse_stat_number(found.group(1))
+            second_value = parse_stat_number(found.group(2))
+            if first_value is not None and second_value is not None:
+                matches.append((found.start(), priority, first_value, second_value))
     if not matches:
         return None
     _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
@@ -2456,7 +2491,7 @@ def extract_labelled_stat_pair(
 
 def extract_stat_pair_near_label(
     text_value: str, labels: tuple[str, ...]
-) -> tuple[int, int] | None:
+) -> tuple[int | float, int | float] | None:
     """Extract home/away values from either 'Label H A' or 'H | Label | A'."""
     raw = re.sub(r"\s+", " ", str(text_value or ""))
     # Prefer the unambiguous label-first form. A preceding number often belongs
@@ -2468,23 +2503,32 @@ def extract_stat_pair_near_label(
     # Because this is a single isolated table row, that ordering is unambiguous.
     for label in labels:
         pattern = re.compile(
-            rf"(?:^|\|\s*)(?:{label})\s*\|\s*(\d{{1,3}})\s*\|\s*(\d{{1,3}})(?!\d)",
+            rf"(?:^|\|\s*)(?:{label})\s*\|\s*"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?\s*\|\s*"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
         if found:
-            return int(found.group(1)), int(found.group(2))
+            first_value = parse_stat_number(found.group(1))
+            second_value = parse_stat_number(found.group(2))
+            if first_value is not None and second_value is not None:
+                return first_value, second_value
 
     # Other scorecards publish cells in Home | Label | Away order.
     for label in labels:
         pattern = re.compile(
-            rf"(?<!\d)(\d{{1,3}})(?:\s*\|\s*|\s+)(?:{label})"
-            rf"(?:\s*\|\s*|\s+)(\d{{1,3}})(?!\d)",
+            rf"(?<!\d)((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?"
+            rf"(?:\s*\|\s*|\s+)(?:{label})(?:\s*\|\s*|\s+)"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
         if found:
-            return int(found.group(1)), int(found.group(2))
+            first_value = parse_stat_number(found.group(1))
+            second_value = parse_stat_number(found.group(2))
+            if first_value is not None and second_value is not None:
+                return first_value, second_value
     return None
 
 
