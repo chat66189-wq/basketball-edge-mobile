@@ -3634,27 +3634,22 @@ def public_h2h_directory_urls(
         return list(dict.fromkeys([infer_public_team_label(team, recent_rows), team]))
 
     home_labels, away_labels = labels(home_team), labels(away_team)
+    home_label = home_labels[0]
+    away_label = away_labels[0]
+    eleven_home = home_labels[-1]
+    eleven_away = away_labels[-1]
+    home_slug, away_slug = slug(home_label), slug(away_label)
     urls = []
-    for h_label in home_labels:
-        for a_label in away_labels:
-            h_slug, a_slug = slug(h_label), slug(a_label)
-            if h_slug and a_slug:
-                urls.append(
-                    f"https://datencenter.dfb.de/en/data-center/team-comparison/{h_slug}/{a_slug}"
-                )
-                urls.append(
-                    "https://www.11v11.com/teams/"
-                    f"{slug(h_label)}/tab/opposingTeams/opposition/{quote(a_label, safe='')}/"
-                )
-            if h_slug and a_slug:
-                urls.append(
-                    f"https://datencenter.dfb.de/en/data-center/team-comparison/{a_slug}/{h_slug}"
-                )
-                urls.append(
-                    "https://www.11v11.com/teams/"
-                    f"{slug(a_label)}/tab/opposingTeams/opposition/{quote(h_label, safe='')}/"
-                )
-    return list(dict.fromkeys(urls))[:12]
+    if home_slug and away_slug:
+        urls.extend([
+            f"https://datencenter.dfb.de/en/data-center/team-comparison/{home_slug}/{away_slug}",
+            f"https://datencenter.dfb.de/en/data-center/team-comparison/{away_slug}/{home_slug}",
+            "https://www.11v11.com/teams/"
+            f"{slug(eleven_home)}/tab/opposingTeams/opposition/{quote(eleven_away, safe='')}/",
+            "https://www.11v11.com/teams/"
+            f"{slug(eleven_away)}/tab/opposingTeams/opposition/{quote(eleven_home, safe='')}/",
+        ])
+    return list(dict.fromkeys(urls))
 
 
 async def load_general_public_h2h(
