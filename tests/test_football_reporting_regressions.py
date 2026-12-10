@@ -240,6 +240,31 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
         self.assertEqual((by_date["2025-04-09"]["home"], by_date["2025-04-09"]["away"]), ("PSG", "Aston Villa"))
         self.assertEqual((by_date["2025-04-09"]["home_goals"], by_date["2025-04-09"]["away_goals"]), (3, 1))
 
+    def test_public_h2h_text_archive_recovers_every_sportsmole_meeting(self):
+        page = """
+        <html><body>
+          <h2>Head-to-head record</h2>
+          <p>Previous meetings: 4</p>
+          <p>Dec 08, 2026: Aston Villa 1-1 Paris Saint-Germain (Champions League league phase)</p>
+          <p>Aug 12, 2026: Paris Saint-Germain 2-1 Aston Villa (UEFA Super Cup)</p>
+          <p>Apr 15, 2025: Aston Villa 3-2 Paris Saint-Germain (Champions League Quarter-Finals Second Leg)</p>
+          <p>Apr 09, 2025: Paris Saint-Germain 3-1 Aston Villa (Champions League Quarter-Finals First Leg)</p>
+        </body></html>
+        """
+        rows = parse_public_h2h_table_page(
+            "PSG", "Aston Villa", page, "https://www.sportsmole.co.uk/football/psg/head-to-head/example",
+            "2023-12-10", "2026-12-10",
+        )
+        self.assertEqual({row["date"] for row in rows}, {
+            "2026-12-08", "2026-08-12", "2025-04-15", "2025-04-09",
+        })
+        by_date = {row["date"]: row for row in rows}
+        self.assertEqual((by_date["2026-12-08"]["home"], by_date["2026-12-08"]["away"]), ("Aston Villa", "PSG"))
+        self.assertEqual((by_date["2026-12-08"]["home_goals"], by_date["2026-12-08"]["away_goals"]), (1, 1))
+        self.assertEqual((by_date["2025-04-15"]["home_goals"], by_date["2025-04-15"]["away_goals"]), (3, 2))
+        self.assertEqual((by_date["2025-04-09"]["home"], by_date["2025-04-09"]["away"]), ("PSG", "Aston Villa"))
+        self.assertEqual((by_date["2025-04-09"]["home_goals"], by_date["2025-04-09"]["away_goals"]), (3, 1))
+
     def test_public_h2h_directory_urls_include_generic_dfb_and_11v11_sources(self):
         urls = public_h2h_directory_urls("PSG", "Aston Villa", [])
         self.assertTrue(any("datencenter.dfb.de" in url and "paris-saint-germain" in url for url in urls))
