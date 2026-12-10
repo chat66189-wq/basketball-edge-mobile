@@ -909,6 +909,56 @@ class ExpandedPublicStatisticsDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             complete.append(copied)
         self.assertFalse(stats_coverage_requires_broad_fallback(complete, "Club Alpha"))
 
+    async def test_partial_first_source_does_not_stop_other_public_stats_sources(self):
+        match = fixture(
+            day="2025-11-08",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=4,
+            ga=2,
+        )
+        first_source = dict(match)
+        first_source.update({
+            "corners_home": 6,
+            "corners_away": 0,
+            "yellow_home": 4,
+            "yellow_away": 1,
+            "cards_home": 4,
+            "cards_away": 1,
+        })
+        match_url = (
+            "https://playerstats.football/fixture/guadalajara/monterrey/2025-11-08"
+        )
+        search_html = f'<html><body><a href="{match_url}">Guadalajara v Monterrey stats</a></body></html>'
+        detail_html = """
+        <html><body>
+        <h1>Guadalajara vs Monterrey</h1>
+        <p>8 November 2025</p>
+        <p>Guadalajara 4-2 Monterrey</p>
+        <p>21 Shots Total 9</p>
+        <p>7 Shots On Target 5</p>
+        </body></html>
+        """
+
+        async def fake_get_text(url, ttl_hours=24):
+            return detail_html if "playerstats.football/fixture/" in url else search_html
+
+        with (
+            patch(
+                "football_edge_api.fetch_sporting_life_match_stats",
+                new=AsyncMock(return_value=([first_source], [])),
+            ),
+            patch("football_edge_api.get_text", new=AsyncMock(side_effect=fake_get_text)) as getter,
+        ):
+            rows, errors = await find_public_match_stats(match)
+
+        self.assertGreaterEqual(getter.await_count, 5)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["shots_home"], rows[0]["shots_away"]), (21, 9))
+        self.assertEqual((rows[0]["sot_home"], rows[0]["sot_away"]), (7, 5))
+        self.assertEqual((rows[0]["corners_home"], rows[0]["corners_away"]), (6, 0))
+        self.assertEqual(errors, [])
+
     async def test_public_stats_search_covers_all_supplied_fixtures_within_budget(self):
         rows = [
             fixture(
