@@ -3668,6 +3668,9 @@ async def load_general_public_h2h(
         f'"{home_team}" "{away_team}" football head to head results',
         f'"{home_team}" "{away_team}" friendly OR amistoso OR amichevole result score',
         f'"{home_team}" "{away_team}" match report final score',
+        f'site:fbref.com/en/stathead/matchup/teams "{home_team}" "{away_team}" history',
+        f'site:sportsmole.co.uk/football/ "{home_team}" "{away_team}" head-to-head previous meetings',
+        f'site:worldfootball.net "{home_team}" "{away_team}" head to head results',
     )
     search_urls = []
     for query in queries:
@@ -3687,7 +3690,10 @@ async def load_general_public_h2h(
 
     search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
     errors: list[str] = []
-    entries: dict[str, dict[str, str]] = {}
+    entries: dict[str, dict[str, str]] = {
+        url: {"url": url, "title": "Direct public H2H comparison", "snippet": ""}
+        for url in public_h2h_directory_urls(home_team, away_team, [])
+    }
     successful_searches = 0
     for search_url, page, error in search_results:
         if not page:
@@ -3708,7 +3714,7 @@ async def load_general_public_h2h(
                     "title": str(entry.get("title") or ""),
                     "snippet": str(entry.get("snippet") or ""),
                 }
-    candidates = list(entries.values())[:16]
+    candidates = list(entries.values())[:24]
 
     async def fetch_candidate(entry: dict[str, str]):
         async with semaphore:
@@ -3722,9 +3728,15 @@ async def load_general_public_h2h(
     for entry, page, error in fetched:
         if not page:
             continue
-        parsed_rows.extend(parse_public_h2h_result_page(
+        table_rows = parse_public_h2h_table_page(
             home_team, away_team, page, entry["url"], cutoff, end_date
-        ))
+        )
+        if table_rows:
+            parsed_rows.extend(table_rows)
+        else:
+            parsed_rows.extend(parse_public_h2h_result_page(
+                home_team, away_team, page, entry["url"], cutoff, end_date
+            ))
 
     grouped: dict[tuple[str, int, int], dict[str, Any]] = {}
     for row in parsed_rows:
