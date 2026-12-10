@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.17.0"
+APP_VERSION = "1.18.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -2464,7 +2464,18 @@ def extract_stat_pair_near_label(
     labelled = extract_labelled_stat_pair(raw, labels)
     if labelled:
         return labelled
-    # ScoutPicks and some scorecards publish cells in H | Label | A order.
+    # Some scorecards render three cells as Label | Home | Away.
+    # Because this is a single isolated table row, that ordering is unambiguous.
+    for label in labels:
+        pattern = re.compile(
+            rf"(?:^|\|\s*)(?:{label})\s*\|\s*(\d{{1,3}})\s*\|\s*(\d{{1,3}})(?!\d)",
+            re.IGNORECASE,
+        )
+        found = pattern.search(raw)
+        if found:
+            return int(found.group(1)), int(found.group(2))
+
+    # Other scorecards publish cells in Home | Label | Away order.
     for label in labels:
         pattern = re.compile(
             rf"(?<!\d)(\d{{1,3}})(?:\s*\|\s*|\s+)(?:{label})"
@@ -2745,10 +2756,28 @@ MATCH_STATS_DOMAINS = {
     "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
     "aiscore.com", "fctables.com", "footystats.org", "scores24.live", "scorebing.com",
     "sportsmole.co.uk", "globalsportsarchive.com", "goal.com", "the-afc.com",
-    "playerstats.football", "footballfallout.com", "bettingodds.com", "footydatalab.com",
+    "statz.ai", "playerstats.football", "footballfallout.com", "bettingodds.com", "footydatalab.com",
     "offsidescores.com", "badiscore.com", "ca2011.com", "ruzeta.com",
     "archivorojiblanco.com", "madridfutebol.com",
 }
+
+
+def is_supported_match_stats_url(url: str) -> bool:
+    """Allow only known match-report paths; team/profile pages are not match evidence."""
+    parsed = urlparse(str(url or ""))
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    path = parsed.path.rstrip("/")
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
+        return False
+    if host == "sportinglife.com" and "/football/live/" not in path:
+        return False
+    if host == "tribuna.com" and not path.startswith("/match/"):
+        return False
+    if host == "statz.ai" and not (path.startswith("/h2h/") and path.endswith("/match-report")):
+        return False
+    return True
 
 
 class SearchLinkCollector(HTMLParser):
@@ -2919,6 +2948,7 @@ async def find_public_match_stats(
             f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
             f'(tirs OR tiri OR remates OR finalizações OR escanteios OR "cartons jaunes" '
             f'OR "cartellini gialli" OR "cartões amarelos" OR "gelbe Karten" OR "corner kicks" '
+            f'OR "total cards" OR "tarjetas totales" OR site:statz.ai '
             f'OR site:playerstats.football OR site:footballfallout.com OR site:bettingodds.com '
             f'OR site:ca2011.com OR site:badiscore.com OR site:ruzeta.com)'
         ),
@@ -2959,11 +2989,7 @@ async def find_public_match_stats(
         host = (parsed.hostname or "").lower().removeprefix("www.")
         if not url.startswith("http") or url in seen:
             continue
-        if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
-            continue
-        if host == "sportinglife.com" and "/football/live/" not in parsed.path:
-            continue
-        if host == "tribuna.com" and "/match/" not in parsed.path:
+        if not is_supported_match_stats_url(url):
             continue
         seen.add(url)
 
@@ -2975,7 +3001,7 @@ async def find_public_match_stats(
     # Prefer Sporting Life and Tribuna candidates, which expose the complete
     # statistics table in server-rendered HTML.
     preferred_domains = (
-        "sportinglife.com", "espn.com", "playerstats.football",
+        "sportinglife.com", "espn.com", "statz.ai", "playerstats.football",
         "footballfallout.com", "bettingodds.com", "ca2011.com",
         "badiscore.com", "ruzeta.com", "tribuna.com",
     )
