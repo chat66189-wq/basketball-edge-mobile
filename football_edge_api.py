@@ -3257,12 +3257,29 @@ def extract_h2h_dates(
     # "Tue 08 Dec") but publish an exact datePublished / article:published_time.
     # Use metadata only when its month/day agrees with the visible match date.
     if source_html:
-        metadata_date = re.search(
-            r"(?:article:published_time|og:published_time|datePublished|dateCreated|parsely-pub-date)"
-            r"[^>]{0,240}?(20\d{2}-\d{1,2}-\d{1,2})",
-            str(source_html),
-            re.IGNORECASE,
-        )
+        metadata_date = None
+        # First read published-date metadata from a complete HTML meta tag;
+        # attribute order differs between club CMSs.
+        meta_tags = re.findall(r"<meta\b[^>]*>", str(source_html), re.IGNORECASE)
+        for tag in meta_tags:
+            if not re.search(
+                r"(?:article:published_time|og:published_time|datepublished|datecreated|parsely-pub-date)",
+                tag,
+                re.IGNORECASE,
+            ):
+                continue
+            candidate = re.search(r"(20\d{2}-\d{1,2}-\d{1,2})", tag)
+            if candidate:
+                metadata_date = candidate
+                break
+        # Also support JSON-LD or CMS date fields in non-meta script markup.
+        if not metadata_date:
+            metadata_date = re.search(
+                r"(?:datePublished|dateCreated|article:published_time|og:published_time)"
+                r"[^<>{}]{0,240}?(20\d{2}-\d{1,2}-\d{1,2})",
+                str(source_html),
+                re.IGNORECASE,
+            )
         if metadata_date:
             value = parse_date(metadata_date.group(1))
             if value and cutoff <= value <= end_date:
