@@ -13,6 +13,8 @@ from football_edge_api import (
     build_h2h_summary,
     build_best_picks,
     enrich_matches_from_pool,
+    enrich_public_match_stats,
+    stats_coverage_requires_broad_fallback,
     extract_labelled_stat_pair,
     extract_html_tables,
     find_public_match_stats,
@@ -32,6 +34,10 @@ from football_edge_api import (
     open_matchday_folders_for_analysis,
     open_matchday_season_code,
     parse_public_match_stats_page,
+    public_match_page_text,
+    extract_oriented_score,
+    date_mentioned,
+    team_mentioned_in_text,
     load_futbol24_h2h,
     parse_futbol24_h2h_page,
     parse_totalcorner_h2h_page,
@@ -715,6 +721,291 @@ class MatchStatisticsTests(unittest.TestCase):
         ))
 
 
+class ExpandedPublicStatisticsDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_parser_recognises_french_match_statistics(self):
+        match = fixture(
+            day="2024-06-10",
+            home="Olympique Marseille",
+            away="Lyon",
+            gh=2,
+            ga=1,
+        )
+        page = """
+        <html><body>
+        <h1>Olympique Marseille vs Lyon</h1>
+        <p>10 June 2024 · Full Time Olympique Marseille 2 - 1 Lyon</p>
+        <p>Tirs totaux 14 - 9</p>
+        <p>Tirs cadrés 4 - 3</p>
+        <p>Corners 6 - 2</p>
+        <p>Cartons jaunes 2 - 1</p>
+        <p>Cartons rouges 0 - 0</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match, page, "https://www.example.com/football/match/marseille-lyon"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (14, 9))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (4, 3))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (6, 2))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (2, 1))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+        self.assertEqual((row["cards_home"], row["cards_away"]), (2, 1))
+
+    def test_parser_uses_published_aggregate_cards_when_yellow_and_red_are_absent(self):
+        match = fixture(
+            day="2024-06-10",
+            home="Club Alpha",
+            away="Club Beta",
+            gh=1,
+            ga=0,
+        )
+        page = """
+        <html><body>
+        <h1>Club Alpha vs Club Beta</h1>
+        <p>10 June 2024 · Full Time Club Alpha 1 - 0 Club Beta</p>
+        <p>Total cards 4 - 2</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match, page, "https://www.example.com/football/match/alpha-beta"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["cards_home"], row["cards_away"]), (4, 2))
+        self.assertIsNone(row["yellow_home"])
+        self.assertIsNone(row["red_home"])
+
+    def test_football_fallout_style_match_stats_include_shots_corners_cards_and_extra_metrics(self):
+        match = fixture(
+            day="2025-11-08",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=4,
+            ga=2,
+        )
+        page = """
+        <html><body>
+        <h1>Guadalajara vs Monterrey</h1>
+        <p>8th November 2025 at 23:07 · Liga MX</p>
+        <p>Guadalajara 4-2 Monterrey Full time</p>
+        <p>6 Corners 0</p>
+        <p>21 Shots Total 9</p>
+        <p>7 Shots On Target 5</p>
+        <p>4 Yellowcards 1</p>
+        <p>44 Ball Possession % 56</p>
+        <p>12 Fouls 13</p>
+        <p>2 Offsides 1</p>
+        <p>3 Saves 3</p>
+        <p>12 Tackles 10</p>
+        <p>408 Passes 535</p>
+        <p>313 Accurate Passes 451</p>
+        <p>13 Goal Kicks 11</p>
+        <p>19 Throw Ins 16</p>
+        <p>16 Crosses 10</p>
+        <p>13 Free Kicks 12</p>
+        </body></html>
+        """
+        plain = public_match_page_text(page)
+        self.assertTrue(team_mentioned_in_text("Guadalajara", plain), plain)
+        self.assertTrue(team_mentioned_in_text("Monterrey", plain), plain)
+        self.assertTrue(date_mentioned(plain, "2025-11-08"), plain)
+        self.assertEqual(
+            extract_oriented_score(plain, "Guadalajara", "Monterrey"),
+            (4, 2),
+            plain,
+        )
+        row = parse_public_match_stats_page(
+            match,
+            page,
+            "https://footballfallout.com/h2h/guadalajara-vs-monterrey?fixture=19426017",
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (21, 9))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (7, 5))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (6, 0))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (4, 1))
+        self.assertEqual((row["possession_home"], row["possession_away"]), (44, 56))
+        self.assertEqual((row["fouls_home"], row["fouls_away"]), (12, 13))
+        self.assertEqual((row["offsides_home"], row["offsides_away"]), (2, 1))
+        self.assertEqual((row["saves_home"], row["saves_away"]), (3, 3))
+        self.assertEqual((row["tackles_home"], row["tackles_away"]), (12, 10))
+        self.assertEqual((row["passes_home"], row["passes_away"]), (408, 535))
+        self.assertEqual((row["accurate_passes_home"], row["accurate_passes_away"]), (313, 451))
+        self.assertEqual((row["goal_kicks_home"], row["goal_kicks_away"]), (13, 11))
+        self.assertEqual((row["throw_ins_home"], row["throw_ins_away"]), (19, 16))
+        self.assertEqual((row["crosses_home"], row["crosses_away"]), (16, 10))
+        self.assertEqual((row["free_kicks_home"], row["free_kicks_away"]), (13, 12))
+
+    def test_spanish_historical_report_parses_shots_on_target_and_corners(self):
+        match = fixture(
+            day="2024-09-28",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=1,
+            ga=1,
+        )
+        page = """
+        <html><body>
+        <h1>Guadalajara vs Monterrey: resultado 1-1</h1>
+        <p>Inicio: domingo 29 de septiembre 2024, 00:05</p>
+        <p>Guadalajara 1-1 Monterrey Final</p>
+        <p>3 Remates al arco 2</p>
+        <p>11 Remates 5</p>
+        <p>8 Tiros de esquina 1</p>
+        <p>2 Tarjetas amarillas 5</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match,
+            page,
+            "https://ca2011.com/partido/1206090-guadalajara-chivas-vs-monterrey",
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (11, 5))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (3, 2))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (8, 1))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (2, 5))
+
+    def test_corner_kicks_are_not_misread_as_shots_and_accurate_passes_are_not_total_passes(self):
+        match = fixture(
+            day="2025-11-08",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=4,
+            ga=2,
+        )
+        page = """
+        <html><body>
+        <h1>Guadalajara vs Monterrey</h1>
+        <p>8 November 2025</p>
+        <p>Guadalajara 4-2 Monterrey</p>
+        <p>8 Tiros de esquina 1</p>
+        <p>313 Accurate Passes 451</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match,
+            page,
+            "https://playerstats.football/fixture/guadalajara/monterrey/2025-11-08",
+        )
+        self.assertIsNotNone(row)
+        self.assertIsNone(row["shots_home"])
+        self.assertIsNone(row["shots_away"])
+        self.assertEqual((row["corners_home"], row["corners_away"]), (8, 1))
+        self.assertIsNone(row["passes_home"])
+        self.assertIsNone(row["passes_away"])
+        self.assertEqual((row["accurate_passes_home"], row["accurate_passes_away"]), (313, 451))
+
+    def test_team_view_exposes_extra_stats_without_summing_possession(self):
+        match = fixture(
+            day="2025-11-08",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=4,
+            ga=2,
+        )
+        match.update({
+            "possession_home": 44, "possession_away": 56,
+            "passes_home": 408, "passes_away": 535,
+            "fouls_home": 12, "fouls_away": 13,
+        })
+        view = team_view(match, "Guadalajara")
+        self.assertEqual(view["team_possession"], 44)
+        self.assertEqual(view["opponent_possession"], 56)
+        self.assertNotIn("total_possession", view)
+        self.assertEqual(view["total_passes"], 943)
+        self.assertEqual(view["total_fouls"], 25)
+
+    def test_complete_recent_history_still_requests_broad_stats_when_coverage_is_sparse(self):
+        sparse = [
+            fixture(
+                day=(date(2026, 12, 1) - timedelta(days=index)).isoformat(),
+                home="Club Alpha",
+                away=f"Opponent {index}",
+            )
+            for index in range(10)
+        ]
+        self.assertTrue(stats_coverage_requires_broad_fallback(sparse, "Club Alpha"))
+
+        complete = []
+        for index, row in enumerate(sparse):
+            copied = dict(row)
+            copied.update({
+                "shots_home": 12, "shots_away": 9,
+                "sot_home": 4, "sot_away": 3,
+                "corners_home": 5, "corners_away": 4,
+                "yellow_home": 2, "yellow_away": 1,
+            })
+            complete.append(copied)
+        self.assertFalse(stats_coverage_requires_broad_fallback(complete, "Club Alpha"))
+
+    async def test_partial_first_source_does_not_stop_other_public_stats_sources(self):
+        match = fixture(
+            day="2025-11-08",
+            home="Guadalajara",
+            away="Monterrey",
+            gh=4,
+            ga=2,
+        )
+        first_source = dict(match)
+        first_source.update({
+            "corners_home": 6,
+            "corners_away": 0,
+            "yellow_home": 4,
+            "yellow_away": 1,
+            "cards_home": 4,
+            "cards_away": 1,
+        })
+        match_url = (
+            "https://playerstats.football/fixture/guadalajara/monterrey/2025-11-08"
+        )
+        search_html = f'<html><body><a href="{match_url}">Guadalajara v Monterrey stats</a></body></html>'
+        detail_html = """
+        <html><body>
+        <h1>Guadalajara vs Monterrey</h1>
+        <p>8 November 2025</p>
+        <p>Guadalajara 4-2 Monterrey</p>
+        <p>21 Shots Total 9</p>
+        <p>7 Shots On Target 5</p>
+        </body></html>
+        """
+
+        async def fake_get_text(url, ttl_hours=24):
+            return detail_html if "playerstats.football/fixture/" in url else search_html
+
+        with (
+            patch(
+                "football_edge_api.fetch_sporting_life_match_stats",
+                new=AsyncMock(return_value=([first_source], [])),
+            ),
+            patch("football_edge_api.get_text", new=AsyncMock(side_effect=fake_get_text)) as getter,
+        ):
+            rows, errors = await find_public_match_stats(match)
+
+        self.assertGreaterEqual(getter.await_count, 5)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["shots_home"], rows[0]["shots_away"]), (21, 9))
+        self.assertEqual((rows[0]["sot_home"], rows[0]["sot_away"]), (7, 5))
+        self.assertEqual((rows[0]["corners_home"], rows[0]["corners_away"]), (6, 0))
+        self.assertEqual(errors, [])
+
+    async def test_public_stats_search_covers_all_supplied_fixtures_within_budget(self):
+        rows = [
+            fixture(
+                day=(date(2026, 11, 1) + timedelta(days=index)).isoformat(),
+                home=f"Club {index}",
+                away=f"Opponent {index}",
+            )
+            for index in range(12)
+        ]
+        lookup = AsyncMock(return_value=([], []))
+        with patch("football_edge_api.find_public_match_stats", new=lookup):
+            merged, errors = await enrich_public_match_stats(rows, max_fixtures=28)
+        self.assertEqual(lookup.await_count, 12)
+        self.assertEqual(len(merged), 12)
+        self.assertEqual(errors, [])
+
+
 class Futbol24H2HParserTests(unittest.TestCase):
     def test_futbol24_h2h_parser_extracts_score_and_filters_old_matches(self):
         page = """
@@ -1058,10 +1349,23 @@ class PublicStatsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 + type(exc).__name__
             )
         self.assertTrue(page, "Sporting Life returned an empty public match page.")
+        interstitial_markers = (
+            "onetrust", "cookie consent", "consent manager", "access denied",
+            "captcha", "verify you are human",
+        )
+        if any(marker in page.casefold() for marker in interstitial_markers):
+            self.assertIsNone(
+                parse_public_match_stats_page(fixture_row, page, url),
+                "A consent or anti-bot page must never be accepted as match statistics.",
+            )
+            self.skipTest(
+                "Sporting Life returned a consent/interstitial page; other public match-report "
+                "providers remain enabled as fallback sources."
+            )
         row = parse_public_match_stats_page(fixture_row, page, url)
         self.assertIsNotNone(
             row,
-            "Sporting Life page was retrieved but could not be parsed. "
+            "Sporting Life returned a non-interstitial page that did not match the verified fixture. "
             f"length={len(page)}, title={page[:500]!r}",
         )
         self.assertEqual((row["shots_home"], row["shots_away"]), (10, 16))
@@ -1205,8 +1509,13 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             "red_cards": {"available": 1, "total": 1},
             "total_cards": {"available": 1, "total": 1},
         }
-        self.assertEqual(result["stats_coverage"]["h2h_home"], expected)
-        self.assertEqual(result["stats_coverage"]["h2h_away"], expected)
+        for section in ("h2h_home", "h2h_away"):
+            actual = result["stats_coverage"][section]
+            for key, value in expected.items():
+                self.assertEqual(actual[key], value)
+            self.assertIn("fouls", actual)
+            self.assertIn("passes", actual)
+            self.assertIn("possession", actual)
         for key in expected:
             self.assertEqual(result["stats_coverage"]["home_last10"][key], {
                 "available": 10, "total": 10
