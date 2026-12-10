@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, unquote, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
