@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-APP_VERSION = "1.15.0"
+APP_VERSION = "1.20.0"
 FOOTBALL_CHARTS_CSV = "https://zenodo.org/records/23348754/files/football_charts_matches.csv?download=1"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281/{season}/{league}.csv"
 OPEN_MATCHDAY_INDEX_URL = "https://raw.githubusercontent.com/oladeeayo/open-matchday/master/LEAGUE_INDEX.md"
@@ -255,16 +255,46 @@ def same_team(a: Any, b: Any) -> bool:
         return True
     return False
 
-def parse_int(value: Any) -> int | None:
+def parse_stat_number(value: Any) -> int | float | None:
+    """Parse a published count or percentage without losing decimals or thousands."""
     if value is None:
         return None
-    text = str(value).strip()
-    if not text or text.lower() in {"nan", "none", "null", "-"}:
+    text = str(value).strip().replace("%", "").replace("％", "")
+    if not text or text.casefold() in {"nan", "none", "null", "-", "--"}:
         return None
+    if "," in text and "." in text:
+        # The last separator is the decimal separator; the other is grouping.
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    elif "," in text:
+        parts = text.split(",")
+        text = "".join(parts) if len(parts[-1]) == 3 else ".".join(parts)
+    elif "." in text:
+        parts = text.split(".")
+        text = "".join(parts) if len(parts[-1]) == 3 else ".".join(parts)
     try:
-        return int(float(text))
+        number = float(text)
     except (ValueError, TypeError):
         return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number) if number.is_integer() else round(number, 2)
+
+
+def parse_percentage(value: Any) -> int | float | None:
+    number = parse_stat_number(value)
+    if number is None or not 0 <= number <= 100:
+        return None
+    return number
+
+
+def parse_int(value: Any) -> int | None:
+    number = parse_stat_number(value)
+    if number is None:
+        return None
+    return int(number)
 
 def parse_date(value: Any) -> str | None:
     text = str(value or "").strip()
@@ -397,6 +427,12 @@ def merge_matches(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
         "corners_home", "corners_away",
         "yellow_home", "yellow_away",
         "red_home", "red_away", "cards_home", "cards_away",
+        "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+        "saves_home", "saves_away", "tackles_home", "tackles_away",
+        "possession_home", "possession_away", "passes_home", "passes_away",
+        "accurate_passes_home", "accurate_passes_away",
+        "goal_kicks_home", "goal_kicks_away", "throw_ins_home", "throw_ins_away",
+        "crosses_home", "crosses_away", "free_kicks_home", "free_kicks_away",
     )
 
     for group in groups or []:
@@ -510,6 +546,12 @@ STAT_PAIR_FIELDS = (
     "shots_home", "shots_away", "sot_home", "sot_away",
     "corners_home", "corners_away", "yellow_home", "yellow_away",
     "red_home", "red_away", "cards_home", "cards_away",
+    "fouls_home", "fouls_away", "offsides_home", "offsides_away",
+    "saves_home", "saves_away", "tackles_home", "tackles_away",
+    "possession_home", "possession_away", "passes_home", "passes_away",
+    "accurate_passes_home", "accurate_passes_away",
+    "goal_kicks_home", "goal_kicks_away", "throw_ins_home", "throw_ins_away",
+    "crosses_home", "crosses_away", "free_kicks_home", "free_kicks_away",
 )
 STAT_CATEGORY_FIELDS = {
     "shots": ("shots_home", "shots_away"),
@@ -518,6 +560,17 @@ STAT_CATEGORY_FIELDS = {
     "yellow_cards": ("yellow_home", "yellow_away"),
     "red_cards": ("red_home", "red_away"),
     "total_cards": ("cards_home", "cards_away"),
+    "fouls": ("fouls_home", "fouls_away"),
+    "offsides": ("offsides_home", "offsides_away"),
+    "saves": ("saves_home", "saves_away"),
+    "tackles": ("tackles_home", "tackles_away"),
+    "possession": ("possession_home", "possession_away"),
+    "passes": ("passes_home", "passes_away"),
+    "accurate_passes": ("accurate_passes_home", "accurate_passes_away"),
+    "goal_kicks": ("goal_kicks_home", "goal_kicks_away"),
+    "throw_ins": ("throw_ins_home", "throw_ins_away"),
+    "crosses": ("crosses_home", "crosses_away"),
+    "free_kicks": ("free_kicks_home", "free_kicks_away"),
 }
 
 
@@ -684,7 +737,53 @@ def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
         "team_cards": side_value("cards", own_side),
         "opponent_cards": side_value("cards", opponent_side),
         "total_cards": total_value("cards"),
+        "team_fouls": side_value("fouls", own_side),
+        "opponent_fouls": side_value("fouls", opponent_side),
+        "total_fouls": total_value("fouls"),
+        "team_offsides": side_value("offsides", own_side),
+        "opponent_offsides": side_value("offsides", opponent_side),
+        "total_offsides": total_value("offsides"),
+        "team_saves": side_value("saves", own_side),
+        "opponent_saves": side_value("saves", opponent_side),
+        "total_saves": total_value("saves"),
+        "team_tackles": side_value("tackles", own_side),
+        "opponent_tackles": side_value("tackles", opponent_side),
+        "total_tackles": total_value("tackles"),
+        "team_possession": side_value("possession", own_side),
+        "opponent_possession": side_value("possession", opponent_side),
+        "team_passes": side_value("passes", own_side),
+        "opponent_passes": side_value("passes", opponent_side),
+        "total_passes": total_value("passes"),
+        "team_accurate_passes": side_value("accurate_passes", own_side),
+        "opponent_accurate_passes": side_value("accurate_passes", opponent_side),
+        "total_accurate_passes": total_value("accurate_passes"),
+        "team_goal_kicks": side_value("goal_kicks", own_side),
+        "opponent_goal_kicks": side_value("goal_kicks", opponent_side),
+        "total_goal_kicks": total_value("goal_kicks"),
+        "team_throw_ins": side_value("throw_ins", own_side),
+        "opponent_throw_ins": side_value("throw_ins", opponent_side),
+        "total_throw_ins": total_value("throw_ins"),
+        "team_crosses": side_value("crosses", own_side),
+        "opponent_crosses": side_value("crosses", opponent_side),
+        "total_crosses": total_value("crosses"),
+        "team_free_kicks": side_value("free_kicks", own_side),
+        "opponent_free_kicks": side_value("free_kicks", opponent_side),
+        "total_free_kicks": total_value("free_kicks"),
     }
+
+
+def stats_coverage_requires_broad_fallback(rows: list[dict[str, Any]], team: str) -> bool:
+    """Return True when core recent-form statistics are too sparse for a report."""
+    sample = team_rows(rows or [], team)[:10]
+    if len(sample) < 5:
+        return False
+    coverage = stats_categories_coverage([team_view(row, team) for row in sample])
+    required = max(3, (len(sample) * 7 + 9) // 10)
+    # Red cards are uncommon and frequently omitted. Trigger on volume metrics.
+    return any(
+        int((coverage.get(category) or {}).get("available") or 0) < required
+        for category in ("shots", "shots_on_target", "corners", "yellow_cards")
+    )
 
 
 def _h2h_metric_row(group: str, label: str, rows: list[dict[str, Any]], getter, predicate) -> dict[str, Any]:
@@ -815,6 +914,18 @@ def build_h2h_summary(home_name: str, away_name: str, h2h_rows: list[dict[str, A
         average_row("Tarjetas totales", total_stat("cards")),
         average_row("Tiros totales", total_stat("shots")),
         average_row("Tiros a puerta totales", total_stat("sot")),
+        average_row("Faltas totales", total_stat("fouls")),
+        average_row("Fuera de juego total", total_stat("offsides")),
+        average_row("Atajadas totales", total_stat("saves")),
+        average_row("Entradas totales", total_stat("tackles")),
+        average_row("Pases totales", total_stat("passes")),
+        average_row("Pases precisos totales", total_stat("accurate_passes")),
+        average_row("Saques de meta totales", total_stat("goal_kicks")),
+        average_row("Saques de banda totales", total_stat("throw_ins")),
+        average_row("Centros totales", total_stat("crosses")),
+        average_row("Tiros libres totales", total_stat("free_kicks")),
+        average_row("Posesión media del local", lambda row: row.get("possession_home")),
+        average_row("Posesión media del visitante", lambda row: row.get("possession_away")),
     ]
     return {
         "match_count": len(rows), "metrics": metrics, "averages": averages,
@@ -1387,6 +1498,28 @@ def make_match(
     red_a: Any = None,
     cards_h: Any = None,
     cards_a: Any = None,
+    fouls_h: Any = None,
+    fouls_a: Any = None,
+    offsides_h: Any = None,
+    offsides_a: Any = None,
+    saves_h: Any = None,
+    saves_a: Any = None,
+    tackles_h: Any = None,
+    tackles_a: Any = None,
+    possession_h: Any = None,
+    possession_a: Any = None,
+    passes_h: Any = None,
+    passes_a: Any = None,
+    accurate_passes_h: Any = None,
+    accurate_passes_a: Any = None,
+    goal_kicks_h: Any = None,
+    goal_kicks_a: Any = None,
+    throw_ins_h: Any = None,
+    throw_ins_a: Any = None,
+    crosses_h: Any = None,
+    crosses_a: Any = None,
+    free_kicks_h: Any = None,
+    free_kicks_a: Any = None,
     first_goal_side: str | None = None,
     first_goal_known: bool = False,
 ) -> dict[str, Any] | None:
@@ -1405,6 +1538,17 @@ def make_match(
         "yellow_home": parse_int(yellow_h), "yellow_away": parse_int(yellow_a),
         "red_home": parse_int(red_h), "red_away": parse_int(red_a),
         "cards_home": parse_int(cards_h), "cards_away": parse_int(cards_a),
+        "fouls_home": parse_int(fouls_h), "fouls_away": parse_int(fouls_a),
+        "offsides_home": parse_int(offsides_h), "offsides_away": parse_int(offsides_a),
+        "saves_home": parse_int(saves_h), "saves_away": parse_int(saves_a),
+        "tackles_home": parse_int(tackles_h), "tackles_away": parse_int(tackles_a),
+        "possession_home": parse_percentage(possession_h), "possession_away": parse_percentage(possession_a),
+        "passes_home": parse_int(passes_h), "passes_away": parse_int(passes_a),
+        "accurate_passes_home": parse_int(accurate_passes_h), "accurate_passes_away": parse_int(accurate_passes_a),
+        "goal_kicks_home": parse_int(goal_kicks_h), "goal_kicks_away": parse_int(goal_kicks_a),
+        "throw_ins_home": parse_int(throw_ins_h), "throw_ins_away": parse_int(throw_ins_a),
+        "crosses_home": parse_int(crosses_h), "crosses_away": parse_int(crosses_a),
+        "free_kicks_home": parse_int(free_kicks_h), "free_kicks_away": parse_int(free_kicks_a),
         "first_goal_side": first_goal_side,
         "first_goal_known": bool(first_goal_known),
         "competition": competition or "Competición no identificada",
@@ -2137,6 +2281,7 @@ def date_mentioned(text: str, date_value: str) -> bool:
                 f"{full_name} {day} de {year}",
             ])
     ntext = norm(text)
+    ntext = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", ntext)
     return any(norm(item) in ntext for item in variants)
 
 
@@ -2147,7 +2292,9 @@ def extract_oriented_score(text: str, home: str, away: str) -> tuple[int, int] |
         return None
     h = flexible_team_pattern(home)
     a = flexible_team_pattern(away)
-    score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–:]\s*(\d{1,2})(?!\d)", raw))
+    # A colon pair such as 23:07 is a kick-off time, not a football score.
+    # Match separators accepted here are the score-style hyphens only.
+    score_matches = list(re.finditer(r"(?<!\d)(\d{1,2})\s*[-–]\s*(\d{1,2})(?!\d)", raw))
     for score in score_matches:
         left = raw[max(0, score.start() - 120):score.start()]
         right = raw[score.end():min(len(raw), score.end() + 120)]
@@ -2311,7 +2458,7 @@ def public_match_page_text(page: str) -> str:
 def extract_labelled_stat_pair(
     text_value: str,
     labels: tuple[str, ...],
-) -> tuple[int, int] | None:
+ ) -> tuple[int | float, int | float] | None:
     """Finds two values immediately after a statistic label.
 
     It deliberately does not read number pairs before a label: the preceding
@@ -2324,12 +2471,17 @@ def extract_labelled_stat_pair(
         pattern = re.compile(
             rf"(?:^|[^A-Za-z])(?:{label})"
             rf"(?:\s*[:\-]\s*|\s+)"
-            rf"(\d{{1,2}})(?:\s*[-–:]\s*|\s+)(\d{{1,2}})(?!\d)",
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?"
+            rf"(?:\s*[-–:]\s*|\s+)"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
         if found:
-            matches.append((found.start(), priority, int(found.group(1)), int(found.group(2))))
+            first_value = parse_stat_number(found.group(1))
+            second_value = parse_stat_number(found.group(2))
+            if first_value is not None and second_value is not None:
+                matches.append((found.start(), priority, first_value, second_value))
     if not matches:
         return None
     _, _, first_value, second_value = min(matches, key=lambda item: (item[0], item[1]))
@@ -2339,7 +2491,7 @@ def extract_labelled_stat_pair(
 
 def extract_stat_pair_near_label(
     text_value: str, labels: tuple[str, ...]
-) -> tuple[int, int] | None:
+) -> tuple[int | float, int | float] | None:
     """Extract home/away values from either 'Label H A' or 'H | Label | A'."""
     raw = re.sub(r"\s+", " ", str(text_value or ""))
     # Prefer the unambiguous label-first form. A preceding number often belongs
@@ -2347,16 +2499,36 @@ def extract_stat_pair_near_label(
     labelled = extract_labelled_stat_pair(raw, labels)
     if labelled:
         return labelled
-    # ScoutPicks and some scorecards publish cells in H | Label | A order.
+    # Some scorecards render three cells as Label | Home | Away.
+    # Because this is a single isolated table row, that ordering is unambiguous.
     for label in labels:
         pattern = re.compile(
-            rf"(?<!\d)(\d{{1,2}})(?:\s*\|\s*|\s+)(?:{label})"
-            rf"(?:\s*\|\s*|\s+)(\d{{1,2}})(?!\d)",
+            rf"(?:^|\|\s*)(?:{label})\s*\|\s*"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?\s*\|\s*"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?(?!\d)",
             re.IGNORECASE,
         )
         found = pattern.search(raw)
         if found:
-            return int(found.group(1)), int(found.group(2))
+            first_value = parse_stat_number(found.group(1))
+            second_value = parse_stat_number(found.group(2))
+            if first_value is not None and second_value is not None:
+                return first_value, second_value
+
+    # Other scorecards publish cells in Home | Label | Away order.
+    for label in labels:
+        pattern = re.compile(
+            rf"(?<!\d)((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?"
+            rf"(?:\s*\|\s*|\s+)(?:{label})(?:\s*\|\s*|\s+)"
+            rf"((?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,5}}(?:[.,]\d{{1,2}})?))\s*%?(?!\d)",
+            re.IGNORECASE,
+        )
+        found = pattern.search(raw)
+        if found:
+            first_value = parse_stat_number(found.group(1))
+            second_value = parse_stat_number(found.group(2))
+            if first_value is not None and second_value is not None:
+                return first_value, second_value
     return None
 
 
@@ -2366,10 +2538,79 @@ def team_mentioned_in_text(team: str, text_value: str) -> bool:
 
 
 
+class StatBlockTextCollector(HTMLParser):
+    """Retain individual stat rows so adjacent labels cannot steal each other's numbers."""
+    ROW_CLASS = re.compile(
+        r"(?:^|[-_ ])(?:stat|stats|metric|row|item|detail)(?:[-_ ]|$)",
+        re.IGNORECASE,
+    )
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.active = []
+        self.stack = []
+        self.blocks = []
+
+    def handle_starttag(self, tag, attrs):
+        values = {str(key).lower(): str(value or "") for key, value in attrs}
+        classes = values.get("class", "")
+        capture = (
+            tag.lower() in {"tr", "p", "li"}
+            or (
+                tag.lower() in {"div", "span"}
+                and bool(self.ROW_CLASS.search(classes))
+            )
+        )
+        node = {"tag": tag.lower(), "parts": []} if capture else None
+        if node is not None:
+            self.active.append(node)
+        self.stack.append((tag.lower(), node))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_data(self, data):
+        for node in self.active:
+            node["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        position = next(
+            (index for index in range(len(self.stack) - 1, -1, -1)
+             if self.stack[index][0] == tag),
+            None,
+        )
+        if position is None:
+            return
+        closed = self.stack[position:]
+        self.stack = self.stack[:position]
+        for _, node in reversed(closed):
+            if node is None:
+                continue
+            if node in self.active:
+                self.active.remove(node)
+            value = re.sub(r"\s+", " ", " ".join(node["parts"])).strip()
+            if value:
+                self.blocks.append(value)
+
+
+def extract_stat_blocks(page: str) -> list[str]:
+    parser = StatBlockTextCollector()
+    try:
+        parser.feed(page or "")
+        parser.close()
+    except Exception:
+        return []
+    # Prefer the smallest isolated rows and remove duplicate text snippets.
+    ordered = sorted(parser.blocks, key=lambda value: (len(value), value))
+    return list(dict.fromkeys(ordered))
+
+
 def extract_stat_pair_from_public_page(
     page: str, plain_text: str, labels: tuple[str, ...]
 ) -> tuple[int, int] | None:
-    """Prefer individual HTML table rows to prevent metrics bleeding across rows."""
+    """Read isolated table/HTML rows before considering any flattened page text."""
     for table in extract_html_tables(page or ""):
         for row in table or []:
             row_text = " | ".join(str(cell or "").strip() for cell in row)
@@ -2378,6 +2619,15 @@ def extract_stat_pair_from_public_page(
             pair = extract_stat_pair_near_label(row_text, labels)
             if pair is not None:
                 return pair
+    blocks = extract_stat_blocks(page or "")
+    for block in blocks:
+        pair = extract_stat_pair_near_label(block, labels)
+        if pair is not None:
+            return pair
+    # A page with explicit rows must not be flattened again: doing so can pair
+    # the away value from one statistic with the label of the next one.
+    if blocks:
+        return None
     return extract_stat_pair_near_label(plain_text, labels)
 
 
@@ -2394,7 +2644,10 @@ def parse_public_match_stats_page(
         return None
     if not team_mentioned_in_text(fixture["away"], plain):
         return None
-    if not date_mentioned(plain, fixture["date"]):
+    if not (
+        date_mentioned(plain, fixture["date"])
+        or date_mentioned(source_url, fixture["date"])
+    ):
         return None
 
     score = extract_oriented_score(plain, fixture["home"], fixture["away"])
@@ -2404,24 +2657,76 @@ def parse_public_match_stats_page(
 
     pairs = {
         "shots": extract_stat_pair_from_public_page(page, plain, (
-            r"total\s+shots?", r"shots?(?!\s+(?:on\s+target|on\s+goal))",
-            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+a\s+puerta)",
+            r"total\s+shots?", r"shots?\s+total", r"shots?(?!\s+(?:on\s+target|on\s+goal|off\s+target|blocked))",
+            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+(?:a\s+puerta|de\s+esquina|de\s+meta|libres))",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
+            r"tirs?\s+totaux?", r"tirs?(?!\s+cadr[ée]s?)", r"tiri\s+totali", r"tiri(?!\s+in\s+porta)",
+            r"remates?(?!\s+(?:a\s+puerta|al\s+arco|a\s+baliza))",
+            r"finaliza[cç][aã]o(?:es)?\s+totais?", r"sch[uü]sse(?!\s+aufs?\s+tor)", r"torsch[uü]sse",
         )),
         "sot": extract_stat_pair_from_public_page(page, plain, (
-            r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"shots?\s+on\s+target", r"on\s+target",
+            r"shots?\s+on\s+target", r"shots?\s+on\s+goal", r"on\s+target",
             r"remates?\s+a\s+puerta", r"remates?\s+al\s+arco", r"tiros\s+a\s+puerta",
-            r"tembakan\s+tepat\s+sasaran",
+            r"tembakan\s+tepat\s+sasaran", r"tirs?\s+cadr[ée]s?", r"tiri\s+in\s+porta",
+            r"finaliza[cç][aã]o(?:es)?\s+no\s+alvo", r"chutes?\s+no\s+gol",
+            r"remates?\s+(?:a\s+baliza|na\s+baliza)", r"sch[uü]sse\s+aufs?\s+tor",
+            r"sch[uü]sse\s+auf\s+das\s+tor",
         )),
         "corners": extract_stat_pair_from_public_page(page, plain, (
-            r"corners?", r"c[oó]rners?", r"corner\s+kicks?", r"corner\s+kick", r"saques?\s+de\s+esquina",
-            r"sepakan\s+penjuru", r"tendangan\s+penjuru",
+            r"corners?", r"c[oó]rners?", r"corner\s+kicks?", r"saques?\s+de\s+esquina", r"tiros?\s+de\s+esquina",
+            r"sepakan\s+penjuru", r"tendangan\s+penjuru", r"escanteios?", r"pontap[eé]s?\s+de\s+canto",
+            r"calci\s+d['’]angolo", r"eckb[aä]lle", r"hoekschoppen",
         )),
         "yellow": extract_stat_pair_from_public_page(page, plain, (
-            r"yellow\s+cards?", r"yellow\s+card", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
+            r"yellow\s+cards?", r"yellowcards?", r"tarjetas\s+amarillas?", r"amarillas?", r"kartu\s+kuning",
+            r"cartons?\s+jaunes?", r"cartellini\s+gialli", r"cart[oõ]es?\s+amarelos?", r"gelbe\s+karten?",
+            r"sari\s+kart",
         )),
         "red": extract_stat_pair_from_public_page(page, plain, (
-            r"red\s+cards?", r"red\s+card", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
+            r"red\s+cards?", r"redcards?", r"tarjetas\s+rojas?", r"rojas?", r"kartu\s+merah",
+            r"cartons?\s+rouges?", r"cartellini\s+rossi", r"cart[oõ]es?\s+vermelhos?", r"rote\s+karten?",
+            r"kirmizi\s+kart",
+        )),
+        "cards": extract_stat_pair_from_public_page(page, plain, (
+            r"total\s+cards?", r"cards?\s+total", r"tarjetas?\s+totales?",
+            r"total\s+cart[oõ]es?", r"cart[oõ]es?\s+totais?", r"cartons?\s+au\s+total",
+            r"cartellini\s+totali", r"gesamtkarten", r"karten\s+insgesamt",
+        )),
+        "fouls": extract_stat_pair_from_public_page(page, plain, (
+            r"fouls?", r"faltas(?:\s+cometidas)?", r"faute?s?", r"falli",
+        )),
+        "offsides": extract_stat_pair_from_public_page(page, plain, (
+            r"offsides?", r"fuera\s+de\s+juego", r"posiciones?\s+adelantadas?",
+            r"impedimentos?",
+        )),
+        "saves": extract_stat_pair_from_public_page(page, plain, (
+            r"saves?", r"atajadas?", r"paradas?", r"arr[eê]ts?", r"parate?",
+        )),
+        "tackles": extract_stat_pair_from_public_page(page, plain, (
+            r"tackles?", r"entradas?", r"tacles?", r"contrasti",
+        )),
+        "possession": extract_stat_pair_from_public_page(page, plain, (
+            r"ball\s+possession\s*%?", r"possession\s*%?", r"posesi[oó]n\s*%?",
+            r"posse\s+de\s+bola\s*%?", r"possesso\s+palla\s*%?",
+        )),
+        "passes": extract_stat_pair_from_public_page(page, plain, (
+            r"(?<!accurate\s)passes?", r"(?<!successful\s)passes?", r"pases?", r"passaggi",
+        )),
+        "accurate_passes": extract_stat_pair_from_public_page(page, plain, (
+            r"accurate\s+passes?", r"successful\s+passes?", r"pases\s+precisos?",
+            r"passes\s+precisos?", r"passes\s+certos?",
+        )),
+        "goal_kicks": extract_stat_pair_from_public_page(page, plain, (
+            r"goal\s+kicks?", r"saques?\s+de\s+meta", r"tiros?\s+de\s+meta",
+        )),
+        "throw_ins": extract_stat_pair_from_public_page(page, plain, (
+            r"throw[\s-]*ins?", r"saques?\s+de\s+banda", r"lanzamientos?\s+de\s+banda",
+        )),
+        "crosses": extract_stat_pair_from_public_page(page, plain, (
+            r"crosses?", r"centros?",
+        )),
+        "free_kicks": extract_stat_pair_from_public_page(page, plain, (
+            r"free\s+kicks?", r"tiros?\s+libres?", r"cobran[cç]as?\s+de\s+falta",
         )),
     }
     if not any(value is not None for value in pairs.values()):
@@ -2448,12 +2753,36 @@ def parse_public_match_stats_page(
         red_a=pairs["red"][1] if pairs["red"] else None,
         cards_h=(
             pairs["yellow"][0] + pairs["red"][0]
-            if pairs["yellow"] is not None and pairs["red"] is not None else None
+            if pairs["yellow"] is not None and pairs["red"] is not None
+            else pairs["cards"][0] if pairs["cards"] is not None else None
         ),
         cards_a=(
             pairs["yellow"][1] + pairs["red"][1]
-            if pairs["yellow"] is not None and pairs["red"] is not None else None
+            if pairs["yellow"] is not None and pairs["red"] is not None
+            else pairs["cards"][1] if pairs["cards"] is not None else None
         ),
+        fouls_h=pairs["fouls"][0] if pairs["fouls"] else None,
+        fouls_a=pairs["fouls"][1] if pairs["fouls"] else None,
+        offsides_h=pairs["offsides"][0] if pairs["offsides"] else None,
+        offsides_a=pairs["offsides"][1] if pairs["offsides"] else None,
+        saves_h=pairs["saves"][0] if pairs["saves"] else None,
+        saves_a=pairs["saves"][1] if pairs["saves"] else None,
+        tackles_h=pairs["tackles"][0] if pairs["tackles"] else None,
+        tackles_a=pairs["tackles"][1] if pairs["tackles"] else None,
+        possession_h=pairs["possession"][0] if pairs["possession"] else None,
+        possession_a=pairs["possession"][1] if pairs["possession"] else None,
+        passes_h=pairs["passes"][0] if pairs["passes"] else None,
+        passes_a=pairs["passes"][1] if pairs["passes"] else None,
+        accurate_passes_h=pairs["accurate_passes"][0] if pairs["accurate_passes"] else None,
+        accurate_passes_a=pairs["accurate_passes"][1] if pairs["accurate_passes"] else None,
+        goal_kicks_h=pairs["goal_kicks"][0] if pairs["goal_kicks"] else None,
+        goal_kicks_a=pairs["goal_kicks"][1] if pairs["goal_kicks"] else None,
+        throw_ins_h=pairs["throw_ins"][0] if pairs["throw_ins"] else None,
+        throw_ins_a=pairs["throw_ins"][1] if pairs["throw_ins"] else None,
+        crosses_h=pairs["crosses"][0] if pairs["crosses"] else None,
+        crosses_a=pairs["crosses"][1] if pairs["crosses"] else None,
+        free_kicks_h=pairs["free_kicks"][0] if pairs["free_kicks"] else None,
+        free_kicks_a=pairs["free_kicks"][1] if pairs["free_kicks"] else None,
     )
     if not row:
         return None
@@ -2469,7 +2798,37 @@ MATCH_STATS_DOMAINS = {
     "totalcorner.com", "iddaakolik.com", "nb-bet.com",
     "soccerway.com", "worldfootball.net", "flashscore.com", "sofascore.com",
     "fotmob.com", "livescore.com", "365scores.com", "besoccer.com", "11v11.com",
+    "aiscore.com", "fctables.com", "footystats.org", "scores24.live", "scorebing.com",
+    "sportsmole.co.uk", "globalsportsarchive.com", "goal.com", "the-afc.com",
+    "statz.ai", "stadiro.com", "pacysports.com", "vjstats.com", "scoutpicks.app",
+    "playerstats.football", "footballfallout.com", "bettingodds.com", "footydatalab.com",
+    "offsidescores.com", "badiscore.com", "ca2011.com", "ruzeta.com",
+    "archivorojiblanco.com", "madridfutebol.com",
 }
+
+
+def is_supported_match_stats_url(url: str) -> bool:
+    """Allow only known match-report paths; team/profile pages are not match evidence."""
+    parsed = urlparse(str(url or ""))
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    path = parsed.path.rstrip("/")
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
+        return False
+    if host == "sportinglife.com" and "/football/live/" not in path:
+        return False
+    if host == "tribuna.com" and not path.startswith("/match/"):
+        return False
+    if host == "statz.ai" and not (path.startswith("/h2h/") and path.endswith("/match-report")):
+        return False
+    if host in {"stadiro.com", "vjstats.com"} and not path.startswith("/matches/"):
+        return False
+    if host == "pacysports.com" and not path.startswith("/football/match/"):
+        return False
+    if host == "scoutpicks.app" and not path.startswith("/matches/"):
+        return False
+    return True
 
 
 class SearchLinkCollector(HTMLParser):
@@ -2623,23 +2982,27 @@ async def find_public_match_stats(
     # First use the date-indexed Sporting Life match centre; this avoids relying
     # on search engines for matches whose report pages have numeric-only IDs.
     resolved_rows, resolved_errors = await fetch_sporting_life_match_stats(fixture)
-    if resolved_rows:
-        return merge_matches([resolved_rows]), resolved_errors
+    # Keep partial first-source data, but continue checking independent public
+    # pages for the missing metrics.
+    accumulated_rows = list(resolved_rows or [])
+    errors = list(resolved_errors or [])
     # Use a small set of high-recall searches. The previous 27-request fan-out
     # per fixture could keep the Render Free instance busy for several minutes.
     score_label = f'{fixture["home_goals"]}-{fixture["away_goals"]}'
     query_templates = (
         (
             f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
-            f'(match statistics OR shots OR "shots on target" OR corners OR "yellow cards")'
+            f'("match statistics" OR "match stats" OR "total shots" OR "shots on target" '
+            f'OR corners OR "yellow cards" OR "red cards")'
         ),
         (
-            f'{names} "{date_labels[0]}" statistics shots on target corners yellow cards '
-            f'(tembakan OR "tembakan tepat sasaran" OR "sepakan penjuru" OR "kartu kuning")'
-        ),
-        (
-            f'{names} "{date_labels[0]}" ("match report" OR "match stats" OR "game statistics") '
-            f'(Soccerway OR ESPN OR SkySports OR Flashscore OR FotMob OR SofaScore OR BeSoccer)'
+            f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
+            f'(tirs OR tiri OR remates OR finalizações OR escanteios OR "cartons jaunes" '
+            f'OR "cartellini gialli" OR "cartões amarelos" OR "gelbe Karten" OR "corner kicks" '
+            f'OR "total cards" OR "tarjetas totales" OR site:statz.ai '
+            f'OR site:stadiro.com OR site:pacysports.com OR site:vjstats.com OR site:scoutpicks.app '
+            f'OR site:playerstats.football OR site:footballfallout.com OR site:bettingodds.com '
+            f'OR site:ca2011.com OR site:badiscore.com OR site:ruzeta.com)'
         ),
     )
     search_urls = []
@@ -2660,7 +3023,6 @@ async def find_public_match_stats(
                 return url, None, type(exc).__name__
 
     search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
-    errors = []
     entries = []
     engines_ok = 0
     for search_url, page, error in search_results:
@@ -2679,11 +3041,7 @@ async def find_public_match_stats(
         host = (parsed.hostname or "").lower().removeprefix("www.")
         if not url.startswith("http") or url in seen:
             continue
-        if not any(host == domain or host.endswith("." + domain) for domain in MATCH_STATS_DOMAINS):
-            continue
-        if host == "sportinglife.com" and "/football/live/" not in parsed.path:
-            continue
-        if host == "tribuna.com" and "/match/" not in parsed.path:
+        if not is_supported_match_stats_url(url):
             continue
         seen.add(url)
 
@@ -2694,11 +3052,18 @@ async def find_public_match_stats(
 
     # Prefer Sporting Life and Tribuna candidates, which expose the complete
     # statistics table in server-rendered HTML.
-    candidates.sort(key=lambda item: (
-        0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
-        1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
-    ))
-    candidates = candidates[:8]
+    preferred_domains = (
+        "sportinglife.com", "espn.com", "statz.ai", "stadiro.com", "vjstats.com",
+        "pacysports.com", "scoutpicks.app", "playerstats.football", "footballfallout.com",
+        "bettingodds.com", "ca2011.com",
+        "badiscore.com", "ruzeta.com", "tribuna.com",
+    )
+    def source_rank(item):
+        host = (urlparse(item["url"]).hostname or "").lower().removeprefix("www.")
+        return next((rank for rank, domain in enumerate(preferred_domains)
+                     if host == domain or host.endswith("." + domain)), len(preferred_domains))
+    candidates.sort(key=source_rank)
+    candidates = candidates[:12]
 
     async def fetch_candidate(item):
         try:
@@ -2710,8 +3075,9 @@ async def find_public_match_stats(
 
     fetched = await asyncio.gather(*(fetch_candidate(item) for item in candidates))
     rows = [row for row, _ in fetched if row]
+    accumulated_rows.extend(rows)
     errors.extend(error for _, error in fetched if error)
-    if not rows:
+    if not accumulated_rows:
         search_hosts = sorted({
             (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
             for item in entries
@@ -2724,19 +3090,31 @@ async def find_public_match_stats(
             f'{", ".join(search_hosts[:12]) or "ninguno"}, candidatos válidos {len(candidates)}. '
             "No se inventaron valores."
         )
-    return merge_matches([rows]) if rows else [], errors
+    return merge_matches([accumulated_rows]) if accumulated_rows else [], errors
 
 
 async def enrich_public_match_stats(
     matches: list[dict[str, Any]],
-    max_fixtures: int = 10,
+    max_fixtures: int = 28,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Complements missing metrics only for a bounded number of actual fixtures."""
     unique = {}
     for row in matches or []:
         if public_match_stats_needed(row):
             unique.setdefault(match_key(row), row)
-    targets = list(unique.values())[:max_fixtures]
+    def missing_metric_count(row):
+        return sum(
+            1 for fields in STAT_CATEGORY_FIELDS.values()
+            if row.get(fields[0]) is None or row.get(fields[1]) is None
+        )
+    # Search the fixtures with the largest verified information gaps first;
+    # recency breaks ties and the input covers both recent form and H2H.
+    ordered = sorted(
+        unique.values(),
+        key=lambda row: (missing_metric_count(row), str(row.get("date") or "")),
+        reverse=True,
+    )
+    targets = ordered[:max(0, min(40, int(max_fixtures)))]
     if not targets:
         return matches or [], []
 
@@ -4069,10 +4447,10 @@ def extract_scoutpicks_match_detail_urls(page: str, source_url: str) -> list[str
 
 
 async def load_scoutpicks_match_detail_stats(
-    urls: list[str], fixtures: list[dict[str, Any]], max_pages: int = 16
+    urls: list[str], fixtures: list[dict[str, Any]], max_pages: int = 32
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """Fetch linked ScoutPicks match reports; require exact teams/date/score."""
-    unique_urls = list(dict.fromkeys(urls or []))[:max(0, min(20, int(max_pages)))]
+    unique_urls = list(dict.fromkeys(urls or []))[:max(0, min(40, int(max_pages)))]
     semaphore = asyncio.Semaphore(4)
     async def fetch(url):
         async with semaphore:
@@ -4138,7 +4516,7 @@ async def load_scoutpicks_team_match_stats(
             team = home_name if team_slug == scoutpicks_team_slug(home_name) else away_name
             rows.extend(parse_scoutpicks_team_match_stats(team, page, fixtures, url))
     detail_rows, detail_errors, detail_count = await load_scoutpicks_match_detail_stats(
-        detail_urls, fixtures, max_pages=16
+        detail_urls, fixtures, max_pages=32
     )
     errors.extend(detail_errors)
     combined = merge_matches([rows, detail_rows]) if rows or detail_rows else []
@@ -5901,9 +6279,20 @@ async def analyze(body: AnalyzeRequest):
 
     apply_current_csv_fallback(open_matchday_rows)
 
-    # Only fall back to all indexed competitions if the targeted leagues do
-    # not contain ten official results for each team.
-    if len(statz_home_rows) < 10 or len(statz_away_rows) < 10:
+    # The all-league public index is also a statistics backfill, not only a
+    # missing-results fallback. Trigger it when core statistics are sparse.
+    pre_broad_pool = merge_matches([football_data_rows, open_matchday_rows])
+    home_probe = enrich_matches_from_pool(statz_home_rows[:10], pre_broad_pool)
+    away_probe = enrich_matches_from_pool(statz_away_rows[:10], pre_broad_pool)
+    needs_broad_stats = (
+        stats_coverage_requires_broad_fallback(home_probe, home_name)
+        or stats_coverage_requires_broad_fallback(away_probe, away_name)
+    )
+    broad_fallback_reason = (
+        "recent statistics coverage below 70%"
+        if needs_broad_stats else "fewer than ten verified recent results"
+    )
+    if len(statz_home_rows) < 10 or len(statz_away_rows) < 10 or needs_broad_stats:
         try:
             broad_rows, broad_errors, broad_meta = await load_open_matchday_all_current_season(
                 teams=(home_name, away_name)
@@ -5915,6 +6304,7 @@ async def analyze(body: AnalyzeRequest):
                     **(open_matchday_meta or {}),
                     **broad_meta,
                     "targeted_first": True,
+                    "broad_fallback_reason": broad_fallback_reason,
                 }
                 apply_current_csv_fallback(open_matchday_rows)
         except Exception as exc:
@@ -6031,9 +6421,9 @@ async def analyze(body: AnalyzeRequest):
     public_stats_targets = []
     public_stats_seen = set()
     priority_rows = (
-        sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:6]
-        + home_last[:10]
+        home_last[:10]
         + away_last[:10]
+        + sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:8]
     )
     for row in priority_rows:
         if public_match_stats_needed(row):
@@ -6041,7 +6431,7 @@ async def analyze(body: AnalyzeRequest):
             if key not in public_stats_seen:
                 public_stats_seen.add(key)
                 public_stats_targets.append(row)
-    public_stats_budget = 10
+    public_stats_budget = 28
     public_stats_rows, public_stats_errors = await enrich_public_match_stats(
         public_stats_targets, max_fixtures=public_stats_budget
     )
@@ -6140,7 +6530,10 @@ async def analyze(body: AnalyzeRequest):
             "espn_stats_rows": len(espn_stats_rows),
             "espn_stats_lookup": espn_stats_meta,
             "public_stats_lookup_budget": public_stats_budget,
-            "public_stats_lookup_policy": "ScoutPicks team archives, ESPN scoreboards/resúmenes e informes públicos verificados; cada métrica conserva su cobertura real.",
+            "public_stats_lookup_targets": len(public_stats_targets),
+            "public_stats_lookup_attempted": min(len(public_stats_targets), public_stats_budget),
+            "public_stats_lookup_policy": "Búsqueda pública por partido en varios idiomas, ScoutPicks, ESPN y CSV abiertos; los datos se incorporan solo tras validar equipos, fecha y marcador.",
+
             "independent_public_result_rows": len(verified_new_rows),
             "merged_rows": len(all_rows),
             "open_matchday": open_matchday_meta,
