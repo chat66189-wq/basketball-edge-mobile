@@ -82,12 +82,12 @@ jobs:
                   try:
                       with request("/api/health", timeout=5) as response:
                           health = json.loads(response.read().decode("utf-8"))
-                      if health.get("version") == "1.17.0" and health.get("ok") is True:
+                      if health.get("version") == "1.18.0" and health.get("ok") is True:
                           break
                   except Exception:
                       time.sleep(1)
               else:
-                  raise SystemExit("Feature API did not start with expected version 1.17.0.")
+                  raise SystemExit("Feature API did not start with expected version 1.18.0.")
 
               origin = "https://football-edge-mobile.onrender.com"
               with request("/api/health", headers={"Origin": origin}) as response:
@@ -159,7 +159,7 @@ jobs:
                   if not cutoff <= match_date <= current:
                       raise SystemExit("H2H match outside three-year window: " + match["date"])
 
-              print("Feature API 1.17.0: healthy; CORS and preflight: OK.")
+              print("Feature API 1.18.0: healthy; CORS and preflight: OK.")
               print(f"Recent matches: Barcelona {len(home)}/10; Manchester City {len(away)}/10.")
               print(f"Verified H2H matches in three years: {len(h2h)}.")
               print("Real stats coverage:")
