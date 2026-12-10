@@ -707,6 +707,38 @@ def team_view(row: dict[str, Any], team: str) -> dict[str, Any]:
         "team_cards": side_value("cards", own_side),
         "opponent_cards": side_value("cards", opponent_side),
         "total_cards": total_value("cards"),
+        "team_fouls": side_value("fouls", own_side),
+        "opponent_fouls": side_value("fouls", opponent_side),
+        "total_fouls": total_value("fouls"),
+        "team_offsides": side_value("offsides", own_side),
+        "opponent_offsides": side_value("offsides", opponent_side),
+        "total_offsides": total_value("offsides"),
+        "team_saves": side_value("saves", own_side),
+        "opponent_saves": side_value("saves", opponent_side),
+        "total_saves": total_value("saves"),
+        "team_tackles": side_value("tackles", own_side),
+        "opponent_tackles": side_value("tackles", opponent_side),
+        "total_tackles": total_value("tackles"),
+        "team_possession": side_value("possession", own_side),
+        "opponent_possession": side_value("possession", opponent_side),
+        "team_passes": side_value("passes", own_side),
+        "opponent_passes": side_value("passes", opponent_side),
+        "total_passes": total_value("passes"),
+        "team_accurate_passes": side_value("accurate_passes", own_side),
+        "opponent_accurate_passes": side_value("accurate_passes", opponent_side),
+        "total_accurate_passes": total_value("accurate_passes"),
+        "team_goal_kicks": side_value("goal_kicks", own_side),
+        "opponent_goal_kicks": side_value("goal_kicks", opponent_side),
+        "total_goal_kicks": total_value("goal_kicks"),
+        "team_throw_ins": side_value("throw_ins", own_side),
+        "opponent_throw_ins": side_value("throw_ins", opponent_side),
+        "total_throw_ins": total_value("throw_ins"),
+        "team_crosses": side_value("crosses", own_side),
+        "opponent_crosses": side_value("crosses", opponent_side),
+        "total_crosses": total_value("crosses"),
+        "team_free_kicks": side_value("free_kicks", own_side),
+        "opponent_free_kicks": side_value("free_kicks", opponent_side),
+        "total_free_kicks": total_value("free_kicks"),
     }
 
 
@@ -852,6 +884,18 @@ def build_h2h_summary(home_name: str, away_name: str, h2h_rows: list[dict[str, A
         average_row("Tarjetas totales", total_stat("cards")),
         average_row("Tiros totales", total_stat("shots")),
         average_row("Tiros a puerta totales", total_stat("sot")),
+        average_row("Faltas totales", total_stat("fouls")),
+        average_row("Fuera de juego total", total_stat("offsides")),
+        average_row("Atajadas totales", total_stat("saves")),
+        average_row("Entradas totales", total_stat("tackles")),
+        average_row("Pases totales", total_stat("passes")),
+        average_row("Pases precisos totales", total_stat("accurate_passes")),
+        average_row("Saques de meta totales", total_stat("goal_kicks")),
+        average_row("Saques de banda totales", total_stat("throw_ins")),
+        average_row("Centros totales", total_stat("crosses")),
+        average_row("Tiros libres totales", total_stat("free_kicks")),
+        average_row("Posesión media del local", lambda row: row.get("possession_home")),
+        average_row("Posesión media del visitante", lambda row: row.get("possession_away")),
     ]
     return {
         "match_count": len(rows), "metrics": metrics, "averages": averages,
@@ -2207,6 +2251,7 @@ def date_mentioned(text: str, date_value: str) -> bool:
                 f"{full_name} {day} de {year}",
             ])
     ntext = norm(text)
+    ntext = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", ntext)
     return any(norm(item) in ntext for item in variants)
 
 
@@ -2793,6 +2838,12 @@ async def find_public_match_stats(
             f'(tirs OR tiri OR remates OR finalizações OR escanteios OR "cartons jaunes" '
             f'OR "cartellini gialli" OR "cartões amarelos" OR "gelbe Karten" OR "corner kicks")'
         ),
+        (
+            f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
+            f'(site:playerstats.football OR site:footballfallout.com OR site:bettingodds.com '
+            f'OR site:ca2011.com OR site:badiscore.com OR site:ruzeta.com) '
+            f'(shots OR remates OR corners OR tarjetas OR stats OR statistics)'
+        ),
     )
     search_urls = []
     for query in query_templates:
@@ -2846,10 +2897,16 @@ async def find_public_match_stats(
 
     # Prefer Sporting Life and Tribuna candidates, which expose the complete
     # statistics table in server-rendered HTML.
-    candidates.sort(key=lambda item: (
-        0 if "sportinglife.com" in (urlparse(item["url"]).hostname or "") else
-        1 if "tribuna.com" in (urlparse(item["url"]).hostname or "") else 2
-    ))
+    preferred_domains = (
+        "sportinglife.com", "espn.com", "playerstats.football",
+        "footballfallout.com", "bettingodds.com", "ca2011.com",
+        "badiscore.com", "ruzeta.com", "tribuna.com",
+    )
+    def source_rank(item):
+        host = (urlparse(item["url"]).hostname or "").lower().removeprefix("www.")
+        return next((rank for rank, domain in enumerate(preferred_domains)
+                     if host == domain or host.endswith("." + domain)), len(preferred_domains))
+    candidates.sort(key=source_rank)
     candidates = candidates[:12]
 
     async def fetch_candidate(item):
