@@ -13,6 +13,8 @@ from football_edge_api import (
     build_h2h_summary,
     build_best_picks,
     enrich_matches_from_pool,
+    enrich_public_match_stats,
+    stats_coverage_requires_broad_fallback,
     extract_labelled_stat_pair,
     extract_html_tables,
     find_public_match_stats,
@@ -713,6 +715,100 @@ class MatchStatisticsTests(unittest.TestCase):
         self.assertIsNone(parse_public_match_stats_page(
             fixture_row, page, "https://www.365scores.com/example"
         ))
+
+
+class ExpandedPublicStatisticsDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    def test_parser_recognises_french_match_statistics(self):
+        match = fixture(
+            day="2024-06-10",
+            home="Olympique Marseille",
+            away="Lyon",
+            gh=2,
+            ga=1,
+        )
+        page = """
+        <html><body>
+        <h1>Olympique Marseille vs Lyon</h1>
+        <p>10 June 2024 · Full Time Olympique Marseille 2 - 1 Lyon</p>
+        <p>Tirs totaux 14 - 9</p>
+        <p>Tirs cadrés 4 - 3</p>
+        <p>Corners 6 - 2</p>
+        <p>Cartons jaunes 2 - 1</p>
+        <p>Cartons rouges 0 - 0</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match, page, "https://www.example.com/football/match/marseille-lyon"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["shots_home"], row["shots_away"]), (14, 9))
+        self.assertEqual((row["sot_home"], row["sot_away"]), (4, 3))
+        self.assertEqual((row["corners_home"], row["corners_away"]), (6, 2))
+        self.assertEqual((row["yellow_home"], row["yellow_away"]), (2, 1))
+        self.assertEqual((row["red_home"], row["red_away"]), (0, 0))
+        self.assertEqual((row["cards_home"], row["cards_away"]), (2, 1))
+
+    def test_parser_uses_published_aggregate_cards_when_yellow_and_red_are_absent(self):
+        match = fixture(
+            day="2024-06-10",
+            home="Club Alpha",
+            away="Club Beta",
+            gh=1,
+            ga=0,
+        )
+        page = """
+        <html><body>
+        <h1>Club Alpha vs Club Beta</h1>
+        <p>10 June 2024 · Full Time Club Alpha 1 - 0 Club Beta</p>
+        <p>Total cards 4 - 2</p>
+        </body></html>
+        """
+        row = parse_public_match_stats_page(
+            match, page, "https://www.example.com/football/match/alpha-beta"
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual((row["cards_home"], row["cards_away"]), (4, 2))
+        self.assertIsNone(row["yellow_home"])
+        self.assertIsNone(row["red_home"])
+
+    def test_complete_recent_history_still_requests_broad_stats_when_coverage_is_sparse(self):
+        sparse = [
+            fixture(
+                day=(date(2026, 12, 1) - timedelta(days=index)).isoformat(),
+                home="Club Alpha",
+                away=f"Opponent {index}",
+            )
+            for index in range(10)
+        ]
+        self.assertTrue(stats_coverage_requires_broad_fallback(sparse, "Club Alpha"))
+
+        complete = []
+        for index, row in enumerate(sparse):
+            copied = dict(row)
+            copied.update({
+                "shots_home": 12, "shots_away": 9,
+                "sot_home": 4, "sot_away": 3,
+                "corners_home": 5, "corners_away": 4,
+                "yellow_home": 2, "yellow_away": 1,
+            })
+            complete.append(copied)
+        self.assertFalse(stats_coverage_requires_broad_fallback(complete, "Club Alpha"))
+
+    async def test_public_stats_search_covers_all_supplied_fixtures_within_budget(self):
+        rows = [
+            fixture(
+                day=(date(2026, 11, 1) + timedelta(days=index)).isoformat(),
+                home=f"Club {index}",
+                away=f"Opponent {index}",
+            )
+            for index in range(12)
+        ]
+        lookup = AsyncMock(return_value=([], []))
+        with patch("football_edge_api.find_public_match_stats", new=lookup):
+            merged, errors = await enrich_public_match_stats(rows, max_fixtures=28)
+        self.assertEqual(lookup.await_count, 12)
+        self.assertEqual(len(merged), 12)
+        self.assertEqual(errors, [])
 
 
 class Futbol24H2HParserTests(unittest.TestCase):
