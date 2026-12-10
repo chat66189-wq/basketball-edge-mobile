@@ -18,6 +18,7 @@ from football_edge_api import (
     date_mentioned,
     parse_public_match_stats_page,
     extract_scoutpicks_match_detail_urls,
+    extract_stat_pair_near_label,
     parse_statarea_h2h_page,
     parse_espn_summary_match_stats,
     espn_league_slug_for_match,
@@ -536,6 +537,11 @@ class FootballStatzPublicMatchReportTests(unittest.TestCase):
             <tr><td>Corners</td><td>7</td><td>2</td></tr>
             <tr><td>Yellow cards</td><td>3</td><td>4</td></tr>
             <tr><td>Red cards</td><td>0</td><td>2</td></tr>
+            <tr><td>Ball possession</td><td>65.5%</td><td>34.5%</td></tr>
+            <tr><td>Passes</td><td>1,001</td><td>920</td></tr>
+            <tr><td>Accurate passes</td><td>840</td><td>700</td></tr>
+            <tr><td>Fouls</td><td>17</td><td>13</td></tr>
+            <tr><td>Saves</td><td>0</td><td>3</td></tr>
           </table>
         </body></html>
         """
@@ -547,6 +553,21 @@ class FootballStatzPublicMatchReportTests(unittest.TestCase):
         self.assertEqual((row["yellow_home"], row["yellow_away"]), (3, 4))
         self.assertEqual((row["red_home"], row["red_away"]), (0, 2))
         self.assertEqual((row["cards_home"], row["cards_away"]), (3, 6))
+        self.assertEqual((row["possession_home"], row["possession_away"]), (65.5, 34.5))
+        self.assertEqual((row["passes_home"], row["passes_away"]), (1001, 920))
+        self.assertEqual((row["accurate_passes_home"], row["accurate_passes_away"]), (840, 700))
+        self.assertEqual((row["fouls_home"], row["fouls_away"]), (17, 13))
+        self.assertEqual((row["saves_home"], row["saves_away"]), (0, 3))
+
+    def test_stat_pair_parser_keeps_large_counts_and_decimal_percentages(self):
+        self.assertEqual(
+            extract_stat_pair_near_label("Passes: 1,001 - 920", (r"passes?",)),
+            (1001, 920),
+        )
+        self.assertEqual(
+            extract_stat_pair_near_label("Ball possession: 65.5% - 34.5%", (r"ball\s+possession",)),
+            (65.5, 34.5),
+        )
 
 
 class FootballEspnStatisticsRegressionTests(unittest.TestCase):
