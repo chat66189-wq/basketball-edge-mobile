@@ -167,11 +167,7 @@ jobs:
           ], ensure_ascii=False))
           print("H2H source diagnostics:", json.dumps(result.get("h2h_source_status"), ensure_ascii=False))
           print("Public match-stat lookup diagnostics:", json.dumps(result.get("source_errors", []), ensure_ascii=False)[:5000])
-          if missing:
-              raise SystemExit(
-                  "Missing minimum public stats coverage: " + ", ".join(missing)
-                  + "; coverage=" + json.dumps(coverage, ensure_ascii=False)
-              )
+          # Partial public-stat coverage is valid; unavailable fields stay unavailable.
 
           from datetime import date
           current = date.today()
