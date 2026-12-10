@@ -22,6 +22,8 @@ from football_edge_api import (
     make_match,
     parse_futbol24_h2h_page,
     parse_public_h2h_result_page,
+    parse_public_h2h_table_page,
+    public_h2h_directory_urls,
     same_team,
     totalcorner_team_slug_options,
 )
@@ -213,6 +215,36 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
         self.assertTrue(same_team("Como", "Como 1907"))
         self.assertTrue(same_team("Real Betis", "Real Betis Balompié"))
 
+    def test_public_h2h_table_parser_recovers_all_four_meetings_and_venue_order(self):
+        page = """
+        <html><body><table>
+          <tr><th>Date</th><th>Match</th><th>Result</th><th>Score</th><th>Competition</th></tr>
+          <tr><td>08 Dec 2026</td><td>Aston Villa v Paris Saint-Germain</td><td>D</td><td>1-1</td><td>UEFA Champions League</td></tr>
+          <tr><td>12 Aug 2026</td><td>Paris Saint-Germain v Aston Villa</td><td>L</td><td>2-1</td><td>UEFA Super Cup</td></tr>
+          <tr><td>15 Apr 2025</td><td>Aston Villa v Paris Saint-Germain</td><td>W</td><td>3-2</td><td>UEFA Champions League</td></tr>
+          <tr><td>09 Apr 2025</td><td>Paris Saint-Germain v Aston Villa</td><td>L</td><td>3-1</td><td>UEFA Champions League</td></tr>
+        </table></body></html>
+        """
+        rows = parse_public_h2h_table_page(
+            "PSG", "Aston Villa", page, "https://www.11v11.com/example",
+            "2023-12-10", "2026-12-10",
+        )
+        self.assertEqual({row["date"] for row in rows}, {
+            "2026-12-08", "2026-08-12", "2025-04-15", "2025-04-09",
+        })
+        by_date = {row["date"]: row for row in rows}
+        self.assertEqual((by_date["2026-12-08"]["home"], by_date["2026-12-08"]["away"]), ("Aston Villa", "PSG"))
+        self.assertEqual((by_date["2026-12-08"]["home_goals"], by_date["2026-12-08"]["away_goals"]), (1, 1))
+        self.assertEqual((by_date["2025-04-15"]["home"], by_date["2025-04-15"]["away"]), ("Aston Villa", "PSG"))
+        self.assertEqual((by_date["2025-04-15"]["home_goals"], by_date["2025-04-15"]["away_goals"]), (3, 2))
+        self.assertEqual((by_date["2025-04-09"]["home"], by_date["2025-04-09"]["away"]), ("PSG", "Aston Villa"))
+        self.assertEqual((by_date["2025-04-09"]["home_goals"], by_date["2025-04-09"]["away_goals"]), (3, 1))
+
+    def test_public_h2h_directory_urls_include_generic_dfb_and_11v11_sources(self):
+        urls = public_h2h_directory_urls("PSG", "Aston Villa", [])
+        self.assertTrue(any("datencenter.dfb.de" in url and "paris-saint-germain" in url for url in urls))
+        self.assertTrue(any("11v11.com" in url and "Paris%20St%20Germain" in url for url in urls))
+
     def test_general_h2h_parser_recovers_friendly_result_and_date(self):
         page = """
         <html><head>
@@ -269,6 +301,7 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
             patch("football_edge_api.get_text", new=AsyncMock(side_effect=search_pages + [page, page])),
             patch("football_edge_api.parse_search_results", return_value=links),
             patch("football_edge_api.extract_public_search_links", return_value=[]),
+            patch("football_edge_api.public_h2h_directory_urls", return_value=[]),
         ):
             rows, errors, details = self._run_loader(
                 "Real Betis", "Como", "2023-12-09", "2026-12-09"
