@@ -36,6 +36,9 @@ from football_edge_api import (
     parse_futbol24_h2h_page,
     parse_11v11_h2h_page,
     parse_public_h2h_result_page,
+    public_match_page_text,
+    extract_h2h_dates,
+    team_mentioned_in_text,
     parse_totalcorner_h2h_page,
     public_match_page_text,
     same_team,
@@ -766,6 +769,13 @@ class ElevenV11H2HParserTests(unittest.TestCase):
           <p>Full-time report: Aston Villa faced Paris Saint-Germain.</p>
         </body></html>
         """
+        plain = public_match_page_text(page)
+        dates = extract_h2h_dates(
+            plain, "2023-12-10", "2026-12-10", source_html=page
+        )
+        self.assertTrue(team_mentioned_in_text("Aston Villa", plain), msg=repr(plain))
+        self.assertTrue(team_mentioned_in_text("PSG", plain), msg=repr(plain))
+        self.assertEqual(dates, [("2026-12-08", dates[0][1] if dates else None)], msg=repr((plain, dates)))
         rows = parse_public_h2h_result_page(
             "Aston Villa",
             "PSG",
@@ -1254,6 +1264,10 @@ class FullAnalysisStatisticsTests(unittest.IsolatedAsyncioTestCase):
             patch("football_edge_api.load_statarea_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_scoutpicks_h2h", new=AsyncMock(return_value=([], []))),
             patch("football_edge_api.load_11v11_h2h", new=AsyncMock(return_value=([], []))),
+            patch(
+                "football_edge_api.load_open_matchday_all_current_season",
+                new=AsyncMock(return_value=([], [], {"files_loaded": 0, "rows": 0})),
+            ),
             patch(
                 "football_edge_api.load_open_matchday_current_season",
                 new=AsyncMock(return_value=(public_rows, [], {
