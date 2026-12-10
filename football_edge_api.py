@@ -2836,13 +2836,9 @@ async def find_public_match_stats(
         (
             f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
             f'(tirs OR tiri OR remates OR finalizações OR escanteios OR "cartons jaunes" '
-            f'OR "cartellini gialli" OR "cartões amarelos" OR "gelbe Karten" OR "corner kicks")'
-        ),
-        (
-            f'"{fixture["home"]}" "{fixture["away"]}" "{date_labels[0]}" "{score_label}" '
-            f'(site:playerstats.football OR site:footballfallout.com OR site:bettingodds.com '
-            f'OR site:ca2011.com OR site:badiscore.com OR site:ruzeta.com) '
-            f'(shots OR remates OR corners OR tarjetas OR stats OR statistics)'
+            f'OR "cartellini gialli" OR "cartões amarelos" OR "gelbe Karten" OR "corner kicks" '
+            f'OR site:playerstats.football OR site:footballfallout.com OR site:bettingodds.com '
+            f'OR site:ca2011.com OR site:badiscore.com OR site:ruzeta.com)'
         ),
     )
     search_urls = []
