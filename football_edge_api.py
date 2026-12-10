@@ -2832,7 +2832,7 @@ def _espn_statistics(entry: dict[str, Any]) -> dict[str, int | float | None]:
     normalized = {}
     for key, names in aliases.items():
         raw = next((data[name] for name in names if data.get(name) is not None), None)
-        normalized[key] = parse_percentage(raw) if key == "possession" else parse_int(raw)
+        normalized[key] = parse_int(str(raw).replace("%", "").strip()) if key == "possession" else parse_int(raw)
     return normalized
 
 
