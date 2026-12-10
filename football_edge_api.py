@@ -2481,10 +2481,79 @@ def team_mentioned_in_text(team: str, text_value: str) -> bool:
 
 
 
+class StatBlockTextCollector(HTMLParser):
+    """Retain individual stat rows so adjacent labels cannot steal each other's numbers."""
+    ROW_CLASS = re.compile(
+        r"(?:^|[-_ ])(?:stat|stats|metric|row|item|detail)(?:[-_ ]|$)",
+        re.IGNORECASE,
+    )
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.active = []
+        self.stack = []
+        self.blocks = []
+
+    def handle_starttag(self, tag, attrs):
+        values = {str(key).lower(): str(value or "") for key, value in attrs}
+        classes = values.get("class", "")
+        capture = (
+            tag.lower() in {"tr", "p", "li"}
+            or (
+                tag.lower() in {"div", "span"}
+                and bool(self.ROW_CLASS.search(classes))
+            )
+        )
+        node = {"tag": tag.lower(), "parts": []} if capture else None
+        if node is not None:
+            self.active.append(node)
+        self.stack.append((tag.lower(), node))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_data(self, data):
+        for node in self.active:
+            node["parts"].append(data)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        position = next(
+            (index for index in range(len(self.stack) - 1, -1, -1)
+             if self.stack[index][0] == tag),
+            None,
+        )
+        if position is None:
+            return
+        closed = self.stack[position:]
+        self.stack = self.stack[:position]
+        for _, node in reversed(closed):
+            if node is None:
+                continue
+            if node in self.active:
+                self.active.remove(node)
+            value = re.sub(r"\\s+", " ", " ".join(node["parts"])).strip()
+            if value:
+                self.blocks.append(value)
+
+
+def extract_stat_blocks(page: str) -> list[str]:
+    parser = StatBlockTextCollector()
+    try:
+        parser.feed(page or "")
+        parser.close()
+    except Exception:
+        return []
+    # Prefer the smallest isolated rows and remove duplicate text snippets.
+    ordered = sorted(parser.blocks, key=lambda value: (len(value), value))
+    return list(dict.fromkeys(ordered))
+
+
 def extract_stat_pair_from_public_page(
     page: str, plain_text: str, labels: tuple[str, ...]
 ) -> tuple[int, int] | None:
-    """Prefer individual HTML table rows to prevent metrics bleeding across rows."""
+    """Read isolated table/HTML rows before considering any flattened page text."""
     for table in extract_html_tables(page or ""):
         for row in table or []:
             row_text = " | ".join(str(cell or "").strip() for cell in row)
@@ -2493,6 +2562,15 @@ def extract_stat_pair_from_public_page(
             pair = extract_stat_pair_near_label(row_text, labels)
             if pair is not None:
                 return pair
+    blocks = extract_stat_blocks(page or "")
+    for block in blocks:
+        pair = extract_stat_pair_near_label(block, labels)
+        if pair is not None:
+            return pair
+    # A page with explicit rows must not be flattened again: doing so can pair
+    # the away value from one statistic with the label of the next one.
+    if blocks:
+        return None
     return extract_stat_pair_near_label(plain_text, labels)
 
 
