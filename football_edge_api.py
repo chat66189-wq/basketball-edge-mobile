@@ -2603,7 +2603,7 @@ def parse_public_match_stats_page(
     pairs = {
         "shots": extract_stat_pair_from_public_page(page, plain, (
             r"total\s+shots?", r"shots?\s+total", r"shots?(?!\s+(?:on\s+target|on\s+goal|off\s+target|blocked))",
-            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+a\s+puerta)",
+            r"total\s+remates?", r"remates?\s+totales?", r"total\s+tiros", r"tiros\s+totales?", r"\btiros\b(?!\s+(?:a\s+puerta|de\s+esquina|de\s+meta|libres))",
             r"tembakan(?!\s+tepat)", r"total\s+attempts?", r"goal\s+attempts?",
             r"tirs?\s+totaux?", r"tirs?(?!\s+cadr[ée]s?)", r"tiri\s+totali", r"tiri(?!\s+in\s+porta)",
             r"remates?(?!\s+(?:a\s+puerta|al\s+arco|a\s+baliza))",
@@ -2655,7 +2655,7 @@ def parse_public_match_stats_page(
             r"posse\s+de\s+bola\s*%?", r"possesso\s+palla\s*%?",
         )),
         "passes": extract_stat_pair_from_public_page(page, plain, (
-            r"passes?", r"pases?", r"passaggi",
+            r"(?<!accurate\s)passes?", r"(?<!successful\s)passes?", r"pases?", r"passaggi",
         )),
         "accurate_passes": extract_stat_pair_from_public_page(page, plain, (
             r"accurate\s+passes?", r"successful\s+passes?", r"pases\s+precisos?",
