@@ -12,7 +12,7 @@ from statistics import median
 from typing import Any
 
 from oddspapi_provider import (
-    OddsPapiError, _get, _odds_by_tournament_rows, _select_bookmakers,
+    OddsPapiError, _get, _odds_by_tournament_rows,
     _bookmaker_identity, _cache_is_fresh, account_status,
 )
 
