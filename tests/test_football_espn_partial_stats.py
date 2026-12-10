@@ -104,6 +104,24 @@ class ESPNFootballPartialStatsTests(unittest.TestCase):
         self.assertFalse(public_match_stats_needed(row))
         self.assertFalse(match_stats_enrichment_needed(row))
 
+    def test_secondary_enrichment_fills_missing_fields_without_erasing_existing_stats(self):
+        target = make_match(
+            date_value="2026-11-21", home="Home FC", away="Away FC",
+            gh=2, ga=1, shots_h=12, shots_a=8,
+        )
+        espn = make_match(
+            date_value="2026-11-21", home="Home FC", away="Away FC",
+            gh=2, ga=1, shots_h=15, shots_a=10,
+            fouls_h=20, fouls_a=17,
+        )
+        merged = enrich_matches_from_pool(
+            [target], [espn], preserve_existing=True
+        )[0]
+        self.assertEqual(merged["shots_home"], 12)
+        self.assertEqual(merged["shots_away"], 8)
+        self.assertEqual(merged["fouls_home"], 20)
+        self.assertEqual(merged["fouls_away"], 17)
+
 
 if __name__ == "__main__":
     unittest.main()
