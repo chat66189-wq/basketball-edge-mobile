@@ -870,6 +870,18 @@ def build_h2h_summary(home_name: str, away_name: str, h2h_rows: list[dict[str, A
         average_row("Tarjetas totales", total_stat("cards")),
         average_row("Tiros totales", total_stat("shots")),
         average_row("Tiros a puerta totales", total_stat("sot")),
+        average_row("Faltas totales", total_stat("fouls")),
+        average_row("Fueras de juego totales", total_stat("offsides")),
+        average_row("Atajadas totales", total_stat("saves")),
+        average_row("Entradas totales", total_stat("tackles")),
+        average_row("Pases totales", total_stat("passes")),
+        average_row("Pases precisos totales", total_stat("accurate_passes")),
+        average_row("Saques de meta totales", total_stat("goal_kicks")),
+        average_row("Saques de banda totales", total_stat("throw_ins")),
+        average_row("Centros totales", total_stat("crosses")),
+        average_row("Tiros libres totales", total_stat("free_kicks")),
+        average_row("Posesión del local", lambda row: row.get("possession_home")),
+        average_row("Posesión del visitante", lambda row: row.get("possession_away")),
     ]
     return {
         "match_count": len(rows), "metrics": metrics, "averages": averages,
