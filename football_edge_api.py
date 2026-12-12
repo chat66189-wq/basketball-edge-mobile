@@ -5395,10 +5395,19 @@ async def discover_public_team_pages(team: str) -> tuple[dict[str, str], list[st
     """Discover supported public team-result pages when a club is not preconfigured."""
     aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
     aliases.add(norm(team))
+    # Search every result-page adapter already implemented below. Previously
+    # discovery stopped as soon as two providers were found, so clubs with a
+    # third/fourth useful source never got cross-checked against it.
     queries = [
         ("besoccer", f'site:besoccer.com/team/matches "{team}" football results'),
         ("orcascore", f'site:orcascore.com/en/team "{team}" football results'),
         ("gsa", f'site:globalsportsarchive.com/en/soccer/team "{team}" matches'),
+        ("betexplorer", f'site:betexplorer.com/football "{team}" results team'),
+        ("fbref", f'site:fbref.com/en/squads "{team}" scores fixtures'),
+        ("soccerbase", f'site:soccerbase.com/teams/team.sd "{team}" results'),
+        ("mufcinfo", f'site:mufcinfo.com/manupag/season "{team}" results'),
+        ("footballwebpages", f'site:footballwebpages.co.uk "{team}" fixtures results'),
+        ("oleball", f'site:oleball.com/team "{team}" matches results'),
     ]
     search_urls = []
     for _, query in queries:
@@ -5449,10 +5458,22 @@ async def discover_public_team_pages(team: str) -> tuple[dict[str, str], list[st
                         path if path.endswith("/matches") else path + "/matches"
                     ),
                 )
-        if len(discovered) >= 2:
-            break
+            elif host.endswith("betexplorer.com") and path.startswith("/football/"):
+                discovered.setdefault("betexplorer", target_url)
+            elif host.endswith("fbref.com") and path.startswith("/en/squads/"):
+                discovered.setdefault("fbref", target_url)
+            elif host.endswith("soccerbase.com") and path.startswith("/teams/team.sd"):
+                discovered.setdefault("soccerbase", target_url)
+            elif host.endswith("mufcinfo.com") and path.startswith("/manupag/season/"):
+                discovered.setdefault("mufcinfo", target_url)
+            elif host.endswith("footballwebpages.co.uk") and path.endswith("/fixtures-results"):
+                discovered.setdefault("footballwebpages", target_url)
+            elif host.endswith("oleball.com") and path.startswith("/team/"):
+                discovered.setdefault("oleball", target_url)
 
-    if "betexplorer" not in discovered and len(discovered) < 2:
+    # BetExplorer's resolver is an independent fallback even when two other
+    # sources were found; it can supply additional corroboration for sparse clubs.
+    if "betexplorer" not in discovered:
         try:
             bet_url = await resolve_betexplorer_team_url(team)
         except Exception:
@@ -6449,7 +6470,7 @@ async def analyze(body: AnalyzeRequest):
     priority_rows = (
         home_last[:10]
         + away_last[:10]
-        + sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:8]
+        + sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:20]
     )
     for row in priority_rows:
         if public_match_stats_needed(row):
