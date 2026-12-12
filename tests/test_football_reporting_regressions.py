@@ -269,7 +269,7 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
         ]
         search_pages = ["search"] * 6
         with (
-            patch("football_edge_api.get_text", new=AsyncMock(side_effect=search_pages + [page, page])),
+            patch("football_edge_api.get_text", new=AsyncMock(side_effect=search_pages + [page] * 6)),
             patch("football_edge_api.parse_search_results", return_value=links),
             patch("football_edge_api.extract_public_search_links", return_value=[]),
         ):
