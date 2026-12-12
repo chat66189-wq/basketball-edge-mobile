@@ -267,7 +267,7 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
             {"url": "https://comofootball.com/report/real-betis-como", "title": "Real Betis Como 2-3", "snippet": ""},
             {"url": "https://sportpremi.com/match/real-betis-como", "title": "Real Betis Como 2-3", "snippet": ""},
         ]
-        search_pages = ["search"] * 6
+        search_pages = ["search"] * 12
         with (
             patch("football_edge_api.get_text", new=AsyncMock(side_effect=search_pages + [page] * 6)),
             patch("football_edge_api.parse_search_results", return_value=links),
