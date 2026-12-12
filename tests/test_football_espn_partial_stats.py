@@ -7,6 +7,8 @@ from football_edge_api import (
     enrich_matches_from_pool,
     make_match,
     parse_espn_summary_match_stats,
+    parse_public_h2h_table_page,
+    public_h2h_directory_urls,
 )
 
 
@@ -127,6 +129,35 @@ class PublicTeamPageDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(discovered), 8)
         for provider in ("besoccer", "orcascore", "gsa", "betexplorer", "fbref", "soccerbase", "mufcinfo", "footballwebpages", "oleball"):
             self.assertIn(provider, discovered)
+
+
+class PublicH2HTableCoverageTests(unittest.TestCase):
+    def test_h2h_table_parser_keeps_all_dates_and_actual_home_away_order(self):
+        page = """
+        <html><body><table>
+          <tr><th>Date</th><th>Match</th><th>Result</th><th>Score</th><th>Competition</th></tr>
+          <tr><td>06 Aug 2025</td><td>Como 1907 v Real Betis</td><td>W</td><td>3-2</td><td>Club Friendly</td></tr>
+          <tr><td>24 Jul 2024</td><td>Real Betis v Como</td><td>D</td><td>1-1</td><td>Friendly</td></tr>
+        </table></body></html>
+        """
+        rows = parse_public_h2h_table_page(
+            "Real Betis", "Como", page, "https://www.11v11.com/example",
+            "2023-12-11", "2026-12-11",
+        )
+        by_date = {row["date"]: row for row in rows}
+        self.assertEqual(set(by_date), {"2025-08-06", "2024-07-24"})
+        self.assertEqual(
+            (by_date["2025-08-06"]["home"], by_date["2025-08-06"]["away"],
+             by_date["2025-08-06"]["home_goals"], by_date["2025-08-06"]["away_goals"]),
+            ("Como", "Real Betis", 3, 2),
+        )
+        self.assertIn("friendly", by_date["2025-08-06"]["competition"].lower())
+
+    def test_direct_h2h_directories_are_built_for_both_team_orders(self):
+        urls = public_h2h_directory_urls("PSG", "Aston Villa", [])
+        self.assertGreaterEqual(len(urls), 4)
+        self.assertTrue(any("dfb.de" in url for url in urls))
+        self.assertTrue(any("11v11.com" in url for url in urls))
 
 if __name__ == "__main__":
     unittest.main()
