@@ -272,6 +272,7 @@ class FootballGeneralH2HRegressionTests(unittest.TestCase):
             patch("football_edge_api.get_text", new=AsyncMock(side_effect=search_pages + [page] * 6)),
             patch("football_edge_api.parse_search_results", return_value=links),
             patch("football_edge_api.extract_public_search_links", return_value=[]),
+            patch("football_edge_api.public_h2h_directory_urls", return_value=[]),
         ):
             rows, errors, details = self._run_loader(
                 "Real Betis", "Como", "2023-12-09", "2026-12-09"
