@@ -6,6 +6,7 @@ from football_edge_api import (
     enrich_matches_from_pool,
     make_match,
     parse_espn_summary_match_stats,
+    enrich_public_match_stats,
     public_match_stats_needed,
     match_stats_enrichment_needed,
     discover_public_team_pages,
@@ -179,6 +180,31 @@ class PublicH2HTableCoverageTests(unittest.TestCase):
         self.assertGreaterEqual(len(urls), 4)
         self.assertTrue(any("dfb.de" in url for url in urls))
         self.assertTrue(any("11v11.com" in url for url in urls))
+
+
+class PublicMatchStatsBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_public_match_stat_enrichment_can_cover_40_fixtures(self):
+        from unittest.mock import AsyncMock, patch
+        from datetime import date, timedelta
+
+        rows = []
+        first_day = date(2026, 1, 1)
+        for index in range(40):
+            day = (first_day + timedelta(days=index)).isoformat()
+            rows.append(make_match(
+                date_value=day, home="Home FC", away="Away FC",
+                gh=1, ga=0, competition="League", source="fixture",
+            ))
+
+        with patch(
+            "football_edge_api.find_public_match_stats",
+            new=AsyncMock(return_value=([], [])),
+        ) as lookup:
+            enriched, errors = await enrich_public_match_stats(rows, max_fixtures=40)
+
+        self.assertEqual(lookup.await_count, 40)
+        self.assertEqual(len(enriched), 40)
+        self.assertEqual(errors, [])
 
 if __name__ == "__main__":
     unittest.main()
