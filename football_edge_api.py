@@ -2856,14 +2856,26 @@ async def find_public_match_stats(
 
 async def enrich_public_match_stats(
     matches: list[dict[str, Any]],
-    max_fixtures: int = 10,
+    max_fixtures: int = 40,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Complements missing metrics only for a bounded number of actual fixtures."""
+    """Fill missing match metrics for the most incomplete verified fixtures first."""
     unique = {}
     for row in matches or []:
         if public_match_stats_needed(row):
             unique.setdefault(match_key(row), row)
-    targets = list(unique.values())[:max_fixtures]
+
+    def missing_metric_count(row):
+        return sum(
+            1 for fields in STAT_CATEGORY_FIELDS.values()
+            if row.get(fields[0]) is None or row.get(fields[1]) is None
+        )
+
+    ordered = sorted(
+        unique.values(),
+        key=lambda row: (missing_metric_count(row), str(row.get("date") or "")),
+        reverse=True,
+    )
+    targets = ordered[:max(0, min(40, int(max_fixtures)))]
     if not targets:
         return matches or [], []
 
@@ -5332,10 +5344,17 @@ async def discover_public_team_pages(team: str) -> tuple[dict[str, str], list[st
     """Discover supported public team-result pages when a club is not preconfigured."""
     aliases = set(ALIAS_LOOKUP.get(norm(team), frozenset({norm(team)})))
     aliases.add(norm(team))
+    # Search all public result-page adapters instead of stopping after two providers.
     queries = [
         ("besoccer", f'site:besoccer.com/team/matches "{team}" football results'),
         ("orcascore", f'site:orcascore.com/en/team "{team}" football results'),
         ("gsa", f'site:globalsportsarchive.com/en/soccer/team "{team}" matches'),
+        ("betexplorer", f'site:betexplorer.com/football "{team}" results team'),
+        ("fbref", f'site:fbref.com/en/squads "{team}" scores fixtures'),
+        ("soccerbase", f'site:soccerbase.com/teams/team.sd "{team}" results'),
+        ("mufcinfo", f'site:mufcinfo.com/manupag/season "{team}" results'),
+        ("footballwebpages", f'site:footballwebpages.co.uk "{team}" fixtures results'),
+        ("oleball", f'site:oleball.com/team "{team}" matches results'),
     ]
     search_urls = []
     for _, query in queries:
@@ -5386,10 +5405,20 @@ async def discover_public_team_pages(team: str) -> tuple[dict[str, str], list[st
                         path if path.endswith("/matches") else path + "/matches"
                     ),
                 )
-        if len(discovered) >= 2:
-            break
+            elif host.endswith("betexplorer.com") and path.startswith("/football/"):
+                discovered.setdefault("betexplorer", target_url)
+            elif host.endswith("fbref.com") and path.startswith("/en/squads/"):
+                discovered.setdefault("fbref", target_url)
+            elif host.endswith("soccerbase.com") and path.startswith("/teams/team.sd"):
+                discovered.setdefault("soccerbase", target_url)
+            elif host.endswith("mufcinfo.com") and path.startswith("/manupag/season/"):
+                discovered.setdefault("mufcinfo", target_url)
+            elif host.endswith("footballwebpages.co.uk") and path.endswith("/fixtures-results"):
+                discovered.setdefault("footballwebpages", target_url)
+            elif host.endswith("oleball.com") and path.startswith("/team/"):
+                discovered.setdefault("oleball", target_url)
 
-    if "betexplorer" not in discovered and len(discovered) < 2:
+    if "betexplorer" not in discovered:
         try:
             bet_url = await resolve_betexplorer_team_url(team)
         except Exception:
@@ -6372,7 +6401,7 @@ async def analyze(body: AnalyzeRequest):
     public_stats_targets = []
     public_stats_seen = set()
     priority_rows = (
-        sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:6]
+        sorted(h2h, key=lambda row: row.get("date") or "", reverse=True)[:20]
         + home_last[:10]
         + away_last[:10]
     )
@@ -6382,7 +6411,7 @@ async def analyze(body: AnalyzeRequest):
             if key not in public_stats_seen:
                 public_stats_seen.add(key)
                 public_stats_targets.append(row)
-    public_stats_budget = 10
+    public_stats_budget = 40
     public_stats_rows, public_stats_errors = await enrich_public_match_stats(
         public_stats_targets, max_fixtures=public_stats_budget
     )
