@@ -11,7 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, unquote, urljoin, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -3771,6 +3771,183 @@ def parse_public_h2h_result_page(
     return [row]
 
 
+def parse_public_h2h_table_page(
+    home_team: str,
+    away_team: str,
+    page: str,
+    source_url: str,
+    cutoff: str,
+    end_date: str,
+) -> list[dict[str, Any]]:
+    """Extract every dated H2H row from public comparison tables, preserving venue order."""
+    output, seen = [], set()
+    home_pattern = re.compile(flexible_team_pattern(home_team), re.IGNORECASE)
+    away_pattern = re.compile(flexible_team_pattern(away_team), re.IGNORECASE)
+    host = (urlparse(source_url).hostname or "fuente pública").lower().removeprefix("www.")
+
+    for table in extract_html_tables(page or ""):
+        for row in table:
+            cells = [clean_team_cell(str(cell or "")).strip() for cell in row]
+            row_text = " | ".join(cell for cell in cells if cell)
+            dates = extract_h2h_dates(row_text, cutoff, end_date, source_html=page)
+            if not dates:
+                continue
+            home_match = home_pattern.search(row_text)
+            away_match = away_pattern.search(row_text)
+            if not home_match or not away_match:
+                continue
+
+            actual_home_first = home_match.start() < away_match.start()
+            actual_home = home_team if actual_home_first else away_team
+            actual_away = away_team if actual_home_first else home_team
+
+            score = None
+            # Prefer a labelled full-time score column when the table has headers.
+            score_index = None
+            for header_row in table[:3]:
+                normalized_headers = [norm(value) for value in header_row]
+                score_index = next(
+                    (i for i, value in enumerate(normalized_headers)
+                     if value in {"score", "ft score", "full time", "result"}),
+                    None,
+                )
+                if score_index is not None:
+                    break
+            if score_index is not None and score_index < len(cells):
+                candidate = parse_numeric_pair(cells[score_index])
+                if candidate and max(candidate) <= 10:
+                    score = candidate
+
+            if score is None:
+                candidates = []
+                for cell in cells:
+                    if not cell or extract_h2h_dates(cell, cutoff, end_date):
+                        continue
+                    candidate = parse_numeric_pair(cell)
+                    if candidate and max(candidate) <= 10:
+                        candidates.append(candidate)
+                if candidates:
+                    score = candidates[-1]
+
+            if score is None:
+                left, right = sorted((home_match.end(), away_match.end()))
+                between = row_text[left:right]
+                candidate = parse_numeric_pair(between)
+                if candidate and max(candidate) <= 10:
+                    score = candidate
+            if score is None:
+                continue
+
+            match_date = dates[0][0]
+            if match_date in seen:
+                continue
+            seen.add(match_date)
+            competition = next(
+                (
+                    cell for cell in cells
+                    if re.search(
+                        r"champions league|europa league|conference league|super cup|"
+                        r"premier league|friendly|amistoso|cup|liga|league",
+                        cell, re.IGNORECASE,
+                    )
+                ),
+                "Enfrentamiento directo",
+            )
+            result = make_match(
+                date_value=match_date,
+                home=actual_home,
+                away=actual_away,
+                gh=score[0],
+                ga=score[1],
+                competition=competition,
+                source=f"H2H público ({host})",
+            )
+            if result:
+                result["source_urls"] = [source_url]
+                result["source_checks"] = [host, "equipos, fecha, marcador y localía"]
+                result["verification_level"] = "public H2H table · teams/date/score/venue checked"
+                output.append(result)
+
+    # Some reliable H2H archives publish a plain-text "Previous meetings"
+    # list instead of an HTML table (for example, Sports Mole). Parse each
+    # dated line independently so one page can contribute every meeting.
+    if not output:
+        plain = public_match_page_text(page or "")
+        section_match = re.search(
+            r"(?:previous meetings|head to head matches|all matches)\s*",
+            plain, re.IGNORECASE,
+        )
+        section = plain[section_match.end():] if section_match else ""
+        date_items = extract_h2h_dates(section, cutoff, end_date, source_html=page)
+        for index, (match_date, position) in enumerate(date_items):
+            next_position = date_items[index + 1][1] if index + 1 < len(date_items) else len(section)
+            record = section[position:next_position]
+            home_match = home_pattern.search(record)
+            away_match = away_pattern.search(record)
+            if not home_match or not away_match:
+                continue
+            first, second = sorted((home_match, away_match), key=lambda match: match.start())
+            score = parse_numeric_pair(record[first.end():second.start()])
+            if not score or max(score) > 10 or match_date in seen:
+                continue
+            actual_home = home_team if home_match.start() < away_match.start() else away_team
+            actual_away = away_team if home_match.start() < away_match.start() else home_team
+            competition = "Amistoso" if re.search(
+                r"friendly|amistoso|amichevole|club friendlies", record, re.IGNORECASE
+            ) else "Enfrentamiento directo"
+            result = make_match(
+                date_value=match_date,
+                home=actual_home,
+                away=actual_away,
+                gh=score[0],
+                ga=score[1],
+                competition=competition,
+                source=f"H2H público ({host})",
+            )
+            if result:
+                result["source_urls"] = [source_url]
+                result["source_checks"] = [host, "equipos, fecha, marcador y localía"]
+                result["verification_level"] = "public H2H text archive · teams/date/score/venue checked"
+                output.append(result)
+                seen.add(match_date)
+
+    return sorted(output, key=lambda row: row["date"], reverse=True)
+
+
+def public_h2h_directory_urls(
+    home_team: str, away_team: str, recent_rows: list[dict[str, Any]]
+) -> list[str]:
+    """Build generic public H2H directory URLs for broad club coverage."""
+    def slug(value: str) -> str:
+        value = unicodedata.normalize("NFKD", str(value or ""))
+        value = "".join(ch for ch in value if not unicodedata.combining(ch))
+        return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", value.casefold())).strip("-")
+
+    def labels(team: str) -> list[str]:
+        normalized = norm(team)
+        if normalized in {"psg", "paris sg", "paris saint germain", "paris saint-germain"}:
+            return ["Paris Saint-Germain", "Paris St Germain"]
+        return list(dict.fromkeys([infer_public_team_label(team, recent_rows), team]))
+
+    home_labels, away_labels = labels(home_team), labels(away_team)
+    home_label = home_labels[0]
+    away_label = away_labels[0]
+    eleven_home = home_labels[-1]
+    eleven_away = away_labels[-1]
+    home_slug, away_slug = slug(home_label), slug(away_label)
+    urls = []
+    if home_slug and away_slug:
+        urls.extend([
+            f"https://datencenter.dfb.de/en/data-center/team-comparison/{home_slug}/{away_slug}",
+            f"https://datencenter.dfb.de/en/data-center/team-comparison/{away_slug}/{home_slug}",
+            "https://www.11v11.com/teams/"
+            f"{slug(eleven_home)}/tab/opposingTeams/opposition/{quote(eleven_away, safe='')}/",
+            "https://www.11v11.com/teams/"
+            f"{slug(eleven_away)}/tab/opposingTeams/opposition/{quote(eleven_home, safe='')}/",
+        ])
+    return list(dict.fromkeys(urls))
+
+
 async def load_general_public_h2h(
     home_team: str,
     away_team: str,
@@ -3782,6 +3959,9 @@ async def load_general_public_h2h(
         f'"{home_team}" "{away_team}" football head to head results',
         f'"{home_team}" "{away_team}" friendly OR amistoso OR amichevole result score',
         f'"{home_team}" "{away_team}" match report final score',
+        f'site:fbref.com/en/stathead/matchup/teams "{home_team}" "{away_team}" history',
+        f'site:sportsmole.co.uk/football/ "{home_team}" "{away_team}" head-to-head previous meetings',
+        f'site:worldfootball.net "{home_team}" "{away_team}" head to head results',
     )
     search_urls = []
     for query in queries:
@@ -3801,7 +3981,10 @@ async def load_general_public_h2h(
 
     search_results = await asyncio.gather(*(fetch_search(url) for url in search_urls))
     errors: list[str] = []
-    entries: dict[str, dict[str, str]] = {}
+    entries: dict[str, dict[str, str]] = {
+        url: {"url": url, "title": "Direct public H2H comparison", "snippet": ""}
+        for url in public_h2h_directory_urls(home_team, away_team, [])
+    }
     successful_searches = 0
     for search_url, page, error in search_results:
         if not page:
@@ -3822,7 +4005,7 @@ async def load_general_public_h2h(
                     "title": str(entry.get("title") or ""),
                     "snippet": str(entry.get("snippet") or ""),
                 }
-    candidates = list(entries.values())[:16]
+    candidates = list(entries.values())[:24]
 
     async def fetch_candidate(entry: dict[str, str]):
         async with semaphore:
@@ -3836,9 +4019,15 @@ async def load_general_public_h2h(
     for entry, page, error in fetched:
         if not page:
             continue
-        parsed_rows.extend(parse_public_h2h_result_page(
+        table_rows = parse_public_h2h_table_page(
             home_team, away_team, page, entry["url"], cutoff, end_date
-        ))
+        )
+        if table_rows:
+            parsed_rows.extend(table_rows)
+        else:
+            parsed_rows.extend(parse_public_h2h_result_page(
+                home_team, away_team, page, entry["url"], cutoff, end_date
+            ))
 
     grouped: dict[tuple[str, int, int], dict[str, Any]] = {}
     for row in parsed_rows:
