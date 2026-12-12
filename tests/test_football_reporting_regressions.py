@@ -618,19 +618,25 @@ class FootballEspnStatisticsRegressionTests(unittest.TestCase):
             (7, 2, 3, 4),
         )
 
-    def test_espn_summary_rejects_non_team_or_incomplete_stat_data(self):
+    def test_espn_summary_keeps_partial_stats_for_identified_team_only(self):
         fixture = {
             "date": "2026-12-07", "home": "Guadalajara", "away": "Monterrey",
             "home_goals": 1, "away_goals": 1,
         }
+        payload = {"boxscore": {"teams": [{"team": {"displayName": "Guadalajara"}, "statistics": [
+            {"name": "total shots", "displayValue": "16"}
+        ]}]}}
         row = parse_espn_summary_match_stats(
-            fixture,
-            {"boxscore": {"teams": [{"team": {"displayName": "Guadalajara"}, "statistics": [
-                {"name": "total shots", "displayValue": "16"}
-            ]}]}},
-            "https://site.api.espn.com/summary?event=2",
+            fixture, payload, "https://site.api.espn.com/summary?event=2",
         )
-        self.assertIsNone(row)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["shots_home"], 16)
+        self.assertIsNone(row["shots_away"])
+        # Unattributed team stats must still be rejected.
+        payload["boxscore"]["teams"][0]["team"] = {"displayName": "Unknown FC"}
+        self.assertIsNone(parse_espn_summary_match_stats(
+            fixture, payload, "https://site.api.espn.com/summary?event=2",
+        ))
 
 
 
