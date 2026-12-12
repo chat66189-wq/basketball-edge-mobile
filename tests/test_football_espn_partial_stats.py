@@ -1,7 +1,9 @@
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from football_edge_api import (
     _espn_statistics,
+    discover_public_team_pages,
     enrich_matches_from_pool,
     make_match,
     parse_espn_summary_match_stats,
@@ -101,6 +103,30 @@ class ESPNFootballPartialStatsTests(unittest.TestCase):
         self.assertEqual(merged["corners_home"], 4)
         self.assertEqual(merged["corners_away"], 6)
 
+
+class PublicTeamPageDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_keeps_searching_after_two_providers(self):
+        links = [
+            ("https://www.besoccer.com/team/matches/arsenal", "BeSoccer Arsenal results"),
+            ("https://orcascore.com/en/team/arsenal-fc", "OrcaScore Arsenal fixtures"),
+            ("https://www.globalsportsarchive.com/en/soccer/team/arsenal/123/matches", "GSA Arsenal matches"),
+            ("https://www.betexplorer.com/football/england/premier-league/arsenal/results/", "BetExplorer Arsenal results"),
+            ("https://fbref.com/en/squads/18bb7c10/Arsenal-Stats", "FBref Arsenal stats"),
+            ("https://www.soccerbase.com/teams/team.sd?team_id=142", "Soccerbase Arsenal results"),
+            ("https://www.mufcinfo.com/manupag/season/2026-2027", "MUFCInfo Arsenal season results"),
+            ("https://www.footballwebpages.co.uk/arsenal/fixtures-results", "Football Web Pages Arsenal fixtures"),
+            ("https://oleball.com/team/arsenal", "Oleball Arsenal matches"),
+        ]
+        page = "".join(
+            '<li class="b_algo"><h2><a href="' + url + '">' + title + '</a></h2></li>'
+            for url, title in links
+        )
+        with patch("football_edge_api.get_text", new=AsyncMock(return_value=page)), \
+             patch("football_edge_api.resolve_betexplorer_team_url", new=AsyncMock(return_value=None)):
+            discovered, errors = await discover_public_team_pages("Arsenal")
+        self.assertGreaterEqual(len(discovered), 8)
+        for provider in ("besoccer", "orcascore", "gsa", "betexplorer", "fbref", "soccerbase", "mufcinfo", "footballwebpages", "oleball"):
+            self.assertIn(provider, discovered)
 
 if __name__ == "__main__":
     unittest.main()
