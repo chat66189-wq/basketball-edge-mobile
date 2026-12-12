@@ -7,6 +7,9 @@ from football_edge_api import (
     parse_espn_summary_match_stats,
     public_match_stats_needed,
     match_stats_enrichment_needed,
+    discover_public_team_pages,
+    parse_public_h2h_table_page,
+    public_h2h_directory_urls,
 )
 
 
@@ -122,6 +125,59 @@ class ESPNFootballPartialStatsTests(unittest.TestCase):
         self.assertEqual(merged["fouls_home"], 20)
         self.assertEqual(merged["fouls_away"], 17)
 
+
+class PublicTeamPageDiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovery_keeps_searching_after_two_providers(self):
+        links = [
+            ("https://www.besoccer.com/team/matches/arsenal", "BeSoccer Arsenal results"),
+            ("https://orcascore.com/en/team/arsenal-fc", "OrcaScore Arsenal fixtures"),
+            ("https://www.globalsportsarchive.com/en/soccer/team/arsenal/123/matches", "GSA Arsenal matches"),
+            ("https://www.betexplorer.com/football/england/premier-league/arsenal/results/", "BetExplorer Arsenal results"),
+            ("https://fbref.com/en/squads/18bb7c10/Arsenal-Stats", "FBref Arsenal stats"),
+            ("https://www.soccerbase.com/teams/team.sd?team_id=142", "Soccerbase Arsenal results"),
+            ("https://www.mufcinfo.com/manupag/season/2026-2027", "MUFCInfo Arsenal season results"),
+            ("https://www.footballwebpages.co.uk/arsenal/fixtures-results", "Football Web Pages Arsenal fixtures"),
+            ("https://oleball.com/team/arsenal", "Oleball Arsenal matches"),
+        ]
+        page = "".join(
+            '<li class="b_algo"><h2><a href="' + url + '">' + title + '</a></h2></li>'
+            for url, title in links
+        )
+        with patch("football_edge_api.get_text", new=AsyncMock(return_value=page)), \
+             patch("football_edge_api.resolve_betexplorer_team_url", new=AsyncMock(return_value=None)):
+            discovered, errors = await discover_public_team_pages("Arsenal")
+        self.assertGreaterEqual(len(discovered), 8)
+        for provider in ("besoccer", "orcascore", "gsa", "betexplorer", "fbref", "soccerbase", "mufcinfo", "footballwebpages", "oleball"):
+            self.assertIn(provider, discovered)
+
+
+class PublicH2HTableCoverageTests(unittest.TestCase):
+    def test_h2h_table_parser_keeps_all_dates_and_actual_home_away_order(self):
+        page = """
+        <html><body><table>
+          <tr><th>Date</th><th>Match</th><th>Result</th><th>Score</th><th>Competition</th></tr>
+          <tr><td>06 Aug 2025</td><td>Como 1907 v Real Betis</td><td>W</td><td>3-2</td><td>Club Friendly</td></tr>
+          <tr><td>24 Jul 2024</td><td>Real Betis v Como</td><td>D</td><td>1-1</td><td>Friendly</td></tr>
+        </table></body></html>
+        """
+        rows = parse_public_h2h_table_page(
+            "Real Betis", "Como", page, "https://www.11v11.com/example",
+            "2023-12-11", "2026-12-11",
+        )
+        by_date = {row["date"]: row for row in rows}
+        self.assertEqual(set(by_date), {"2025-08-06", "2024-07-24"})
+        self.assertEqual(
+            (by_date["2025-08-06"]["home"], by_date["2025-08-06"]["away"],
+             by_date["2025-08-06"]["home_goals"], by_date["2025-08-06"]["away_goals"]),
+            ("Como", "Real Betis", 3, 2),
+        )
+        self.assertIn("friendly", by_date["2025-08-06"]["competition"].lower())
+
+    def test_direct_h2h_directories_are_built_for_both_team_orders(self):
+        urls = public_h2h_directory_urls("PSG", "Aston Villa", [])
+        self.assertGreaterEqual(len(urls), 4)
+        self.assertTrue(any("dfb.de" in url for url in urls))
+        self.assertTrue(any("11v11.com" in url for url in urls))
 
 if __name__ == "__main__":
     unittest.main()
