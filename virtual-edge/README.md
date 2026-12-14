@@ -27,7 +27,7 @@ El motor solo devuelve un pick si además existe un evento futuro con ese mercad
 - Agrupa por deporte, competición, mercado, selección, línea y rango de cuota.
 - Exige identificador estable de evento y fecha ISO 8601 con zona horaria.
 - Rechaza datos incompletos y diferencia feeds accesibles de proveedores verificados.
-- Usa el primer precio observado antes del inicio.
+- Usa el último precio observado antes del inicio y exige que la cuota del evento futuro haya sido confirmada en los últimos 60 segundos.
 - Divide cronológicamente 2/3 para desarrollo y 1/3 para validación reservada.
 - Exige 200 observaciones de desarrollo y 100 de validación.
 - Calcula el límite inferior Wilson al 95% y exige ROI conservador estimado superior al 3%.
