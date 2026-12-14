@@ -132,3 +132,27 @@ def test_unchanged_upcoming_quote_refreshes_heartbeat(monkeypatch, tmp_path):
         ).fetchone()
     assert row["observed_at"] is not None
     assert row["last_seen_at"] > row["observed_at"]
+
+
+def test_backup_exports_events_and_markets_without_raw_payload_or_source_url(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    event = sample_event(markets=[
+        {"market": "winner", "selection": "home", "odds": 1.91}
+    ])
+    event["raw"] = {"private_debug": "must-not-export"}
+    event["source_url"] = "https://feed.example/events?token=secret"
+    ve.insert_event(ve.EventIn.model_validate(event).model_dump())
+    client = TestClient(ve.app)
+    response = client.get("/api/backup")
+    assert response.status_code == 200
+    assert "attachment;" in response.headers.get("content-disposition", "")
+    payload = response.json()
+    assert payload["format"] == "virtual-edge-backup"
+    assert len(payload["events"]) == 1
+    assert payload["events"][0]["provider_event_id"] == "event-001"
+    assert len(payload["market_snapshots"]) == 1
+    assert payload["market_snapshots"][0]["odds"] == 1.91
+    assert "raw" not in payload["events"][0]
+    assert "source_url" not in payload["events"][0]
+    assert "must-not-export" not in response.text
+    assert "token=secret" not in response.text
