@@ -250,3 +250,27 @@ def test_match_analysis_orients_team_when_listed_as_away(monkeypatch, tmp_path):
     assert result["sample"]["team1"]["code"] == "KNY"
     assert result["sample"]["team1"]["wins"] == 5
     assert result["sample"]["team1"]["avg_for"] == 3.0
+
+
+def test_market_analysis_includes_requested_full_time_markets_and_excludes_halves(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    one = _sample_history("FB", [(6,"TS",1),(5,"IST",0),(4,"ANT",0),(7,"BJK",1),(6,"GAL",2)])
+    two = _sample_history("ANT", [(1,"FB",6),(0,"TS",5),(2,"IST",4),(1,"BJK",7),(3,"GAL",6)])
+    payload = ve.MatchAnalysisIn(team1="FB", team2="ANT", history1=one, history2=two)
+    result = ve.analyze_match_histories(payload)
+    markets = set(result["available_markets"])
+    assert {"Resultado", "Doble oportunidad", "Apuesta sin empate", "Handicap",
+            "Total", "Total FB", "Total ANT", "Ambos equipos anotarán",
+            "1er Gol", "Resultado Exacto"} <= markets
+    assert not any("Mitad" in market or "segunda" in market.casefold()
+                   for market in result["available_markets"])
+    assert result["excluded_markets"]
+    assert any(x["market"] == "Handicap" and x.get("line") == "-0.5"
+               for x in result["market_candidates"])
+    assert any(x["market"] == "Total" and x.get("line") == "5.5"
+               for x in result["market_candidates"])
+    assert any(x["market"] == "Total" and x.get("line") == "4.5"
+               for x in result["market_candidates"])
+    assert any(x["market"] == "Total FB" and x.get("line") == "3.5"
+               for x in result["market_candidates"])
+    assert all("Mitad" not in x["market"] for x in result["market_candidates"])
