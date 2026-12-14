@@ -394,15 +394,25 @@ def summary():
         counts = {r["sport"]:r["n"] for r in c.execute("SELECT sport,COUNT(*) n FROM events GROUP BY sport")}
         total = c.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
         results = c.execute("SELECT COUNT(*) n FROM events WHERE result_json IS NOT NULL").fetchone()["n"]
-        markets = c.execute("SELECT COUNT(DISTINCT event_id || '|' || market || '|' || selection) n FROM market_snapshots").fetchone()["n"]
+        markets = c.execute("SELECT COUNT(DISTINCT event_id || '|' || market || '|' || selection || '|' || IFNULL(line,'')) n FROM market_snapshots").fetchone()["n"]
         settled = c.execute("SELECT COUNT(*) n FROM market_snapshots WHERE outcome IN ('win','loss','void')").fetchone()["n"]
+        trusted_events = 0
+        trusted_settled = 0
+        if TRUSTED_PROVIDERS:
+            marks = ",".join("?" for _ in TRUSTED_PROVIDERS)
+            params = tuple(sorted(TRUSTED_PROVIDERS))
+            trusted_events = c.execute(f"SELECT COUNT(*) n FROM events WHERE provider IN ({marks}) AND provider_event_id IS NOT NULL", params).fetchone()["n"]
+            trusted_settled = c.execute(f"""SELECT COUNT(*) n FROM market_snapshots m JOIN events e ON e.id=m.event_id
+                WHERE e.provider IN ({marks}) AND e.provider_event_id IS NOT NULL
+                AND m.outcome IN ('win','loss','void')""", params).fetchone()["n"]
     sources = source_health()
-    connected = sum(s["status"] in ("reachable_unverified","reachable_no_valid_events") for s in sources)
+    reachable = sum(s["status"] in ("reachable_unverified","reachable_no_valid_events") for s in sources)
     return {"events":total,"completed_with_result":results,"market_snapshots":markets,
         "settled_market_records":settled,"by_sport":counts,"sources":sources,
-        "connected_sources":connected,"feeds_reachable":connected,"verified_provider":False,
+        "connected_sources":reachable,"feeds_reachable":reachable,"verified_provider":False,
         "trusted_providers_configured":len(TRUSTED_PROVIDERS),
-        "prediction_status":"READY_FOR_VALIDATION" if settled and TRUSTED_PROVIDERS else "BLOCKED_NO_VERIFIED_PROVIDER_OR_SETTLED_MARKET_DATA"}
+        "trusted_provider_events":trusted_events,"trusted_provider_settlements":trusted_settled,
+        "prediction_status":"READY_FOR_VALIDATION" if trusted_settled >= 300 else "BLOCKED_NO_VERIFIED_PROVIDER_OR_SETTLED_MARKET_DATA"}
 
 @app.get("/api/sources")
 def sources():
