@@ -156,3 +156,16 @@ def test_backup_exports_events_and_markets_without_raw_payload_or_source_url(mon
     assert "source_url" not in payload["events"][0]
     assert "must-not-export" not in response.text
     assert "token=secret" not in response.text
+
+
+
+def test_integration_status_does_not_claim_ganamosvip_provider_is_verified(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    client = TestClient(ve.app)
+    response = client.get("/api/integration-status")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["provider_identity"] == "unverified"
+    assert payload["automatic_collection"] == "blocked_pending_authorized_event_feed_or_browser_capture"
+    assert all(item["usable_for_virtual_sports_attribution"] is False
+               for item in payload["evidence"] if item["scope"] == "slots")
