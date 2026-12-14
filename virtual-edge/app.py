@@ -206,8 +206,8 @@ def odds_bucket(odds):
     return None
 
 def evaluated_pick():
-    # Use the earliest recorded price before scheduled start and the final settlement.
-    # Split chronologically: first 2/3 for development, final 1/3 for untouched validation.
+    # A historical edge is only actionable when the exact market/selection/odds band
+    # is currently offered on a future event from the explicitly trusted provider.
     with db() as c:
         evs = {r["id"]: dict(r) for r in c.execute("SELECT * FROM events WHERE event_time IS NOT NULL")}
         rows = c.execute("""SELECT * FROM market_snapshots
@@ -224,36 +224,37 @@ def evaluated_pick():
         key = (r["event_id"], r["market"], r["selection"])
         item = grouped.setdefault(key, {"event":e,"market":r["market"],"selection":r["selection"],
                                         "odds":None,"outcome":None,"price_time":None})
-        # The price must be captured before kickoff; settlement is expected after kickoff.
         if observed < start and item["odds"] is None and r["odds"] is not None:
             item["odds"] = float(r["odds"])
             item["price_time"] = r["observed_at"]
         if r["outcome"] in ("win","loss","void"):
             item["outcome"] = r["outcome"]
 
+    now = datetime.now(timezone.utc)
     buckets = {}
+    upcoming = {}
     for item in grouped.values():
         e = item["event"]
-        # External datasets are not assumed to represent GanamosVIP.
         if not TRUSTED_PROVIDERS or e.get("provider") not in TRUSTED_PROVIDERS or not e.get("provider_event_id"):
             continue
-        if item["outcome"] not in ("win","loss","void") or not item["odds"] or item["odds"] <= 1:
+        if not item["odds"] or item["odds"] <= 1:
             continue
         bucket = odds_bucket(item["odds"])
         if not bucket:
             continue
         key = (normalize(e["sport"]), normalize(e.get("competition")), normalize(item["market"]),
                normalize(item["selection"]), bucket)
-        buckets.setdefault(key, []).append(item)
+        start = parse_dt(e.get("event_time"))
+        if start and start > now and item["outcome"] is None and normalize(e.get("status")) in ("scheduled","open","not_started","prematch"):
+            upcoming.setdefault(key, []).append(item)
+        if item["outcome"] in ("win","loss"):
+            buckets.setdefault(key, []).append(item)
 
     candidates = []
     for key, items in buckets.items():
         items.sort(key=lambda x: parse_dt(x["event"].get("event_time")) or datetime.min.replace(tzinfo=timezone.utc))
-        # A chronological holdout avoids training on later outcomes.
         cut = int(len(items) * 2 / 3)
         train, valid = items[:cut], items[cut:]
-        valid = [x for x in valid if x["outcome"] in ("win","loss")]
-        train = [x for x in train if x["outcome"] in ("win","loss")]
         if len(train) < 200 or len(valid) < 100:
             continue
         wins = sum(x["outcome"] == "win" for x in valid)
@@ -263,18 +264,31 @@ def evaluated_pick():
         edge = conservative_p * avg_odds - 1
         if edge <= 0.03:
             continue
-        candidates.append({"sport":key[0],"competition":key[1],"market":key[2],
-            "selection":key[3],"odds_band":key[4],"validation_bets":n,
-            "validation_wins":wins,"validation_hit_rate":round(wins/n,4),
-            "conservative_probability":round(conservative_p,4),
-            "validation_average_odds":round(avg_odds,3),"conservative_roi_estimate":round(edge,4),
-            "training_bets":len(train),"sample_total":len(train)+n})
+        for fixture in upcoming.get(key, []):
+            current_edge = conservative_p * fixture["odds"] - 1
+            if current_edge <= 0.03:
+                continue
+            candidates.append({"sport":key[0],"competition":key[1],
+                "event":fixture["event"]["home_or_runner"] + ((" vs " + fixture["event"]["away_or_field"]) if fixture["event"].get("away_or_field") else ""),
+                "event_time":fixture["event"]["event_time"],
+                "provider_event_id":fixture["event"]["provider_event_id"],
+                "market":fixture["market"],"selection":fixture["selection"],
+                "odds":round(fixture["odds"],3),"odds_band":key[4],
+                "validation_bets":n,"validation_wins":wins,
+                "validation_hit_rate":round(wins/n,4),
+                "conservative_probability":round(conservative_p,4),
+                "validation_average_odds":round(avg_odds,3),
+                "conservative_roi_estimate":round(current_edge,4),
+                "training_bets":len(train),"sample_total":len(train)+n})
     if not candidates:
-        reason = ("No hay ningún proveedor configurado y verificado expresamente para GanamosVIP. No se usarán datos de otras casas como si fueran los mismos eventos." if not TRUSTED_PROVIDERS else "No hay suficientes datos de cuotas previas al evento y resultados liquidados para una validación cronológica independiente. Se necesitan al menos 200 casos de entrenamiento y 100 de validación por mercado, selección y rango de cuota; además, el límite conservador debe superar el punto de equilibrio por más de 3 puntos porcentuales.")
+        if not TRUSTED_PROVIDERS:
+            reason = "No hay ningún proveedor configurado y verificado expresamente para GanamosVIP. No se usarán datos de otras casas como si fueran los mismos eventos."
+        else:
+            reason = "No hay un evento futuro con mercado y cuota disponibles que coincida con un patrón rentable validado fuera de muestra. También puede faltar historial suficiente: se exigen 200 casos de desarrollo y 100 de validación por grupo."
         return {"pick":None,"status":"NO_VERIFIED_PICK","reason":reason}
     best = max(candidates, key=lambda x: (x["conservative_roi_estimate"],x["conservative_probability"],x["validation_bets"]))
     return {"pick":best,"status":"VALIDATED_HISTORICAL_EDGE",
-            "reason":"Candidato respaldado por validación cronológica. Es una ventaja histórica estimada, no una garantía ni una predicción del resultado de un evento individual."}
+            "reason":"Este mercado está disponible en un evento futuro y su patrón superó una validación cronológica reservada. La estimación es conservadora, histórica y no garantiza el resultado."}
 
 @app.on_event("startup")
 async def startup():
