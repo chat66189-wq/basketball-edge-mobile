@@ -1,4 +1,4 @@
-# VIRTUAL EDGE 0.2
+# VIRTUAL EDGE 0.3
 
 Motor de captura, auditoría y validación estadística de fútbol virtual y carreras virtuales.
 
@@ -22,7 +22,9 @@ Los outcomes admitidos son `win`, `loss`, `void` y `pending`. Las cuotas deben c
 - Se evitan snapshots duplicados si la cuota/resultado no cambió.
 
 El motor solo devuelve un pick si además existe un evento futuro con ese mercado, selección y rango de cuota ofrecidos por el proveedor verificado.\n\n## Motor estadístico
-- Agrupa por deporte, competición, mercado, selección y rango de cuota.
+- Agrupa por deporte, competición, mercado, selección, línea y rango de cuota.
+- Exige identificador estable de evento y fecha ISO 8601 con zona horaria.
+- Rechaza datos incompletos y diferencia feeds accesibles de proveedores verificados.
 - Usa el primer precio observado antes del inicio.
 - Divide cronológicamente 2/3 para desarrollo y 1/3 para validación reservada.
 - Exige 200 observaciones de desarrollo y 100 de validación.
@@ -43,4 +45,4 @@ Build: `pip install -r virtual-edge/requirements.txt`
 Start: `cd virtual-edge && uvicorn app:app --host 0.0.0.0 --port $PORT`
 
 ## Persistencia
-Render Free no debe tratarse como almacenamiento histórico permanente. Para conservar el historial tras reinicios/redeploys se necesita un volumen persistente o una base de datos externa configurada.
+Render Free no debe tratarse como almacenamiento histórico permanente. La app detecta un volumen montado en `/var/data` si existe; sin él, el historial puede perderse al reiniciar o redeplegar. No se creó una base de datos paga ni se activó un servicio con costo.
