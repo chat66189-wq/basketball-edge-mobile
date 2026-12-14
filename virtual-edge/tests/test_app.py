@@ -196,7 +196,7 @@ def test_paste_history_rejects_unrecognized_text(monkeypatch, tmp_path):
 
 
 def _sample_history(code, rows):
-    return "\\n".join(f"{code}\\n{a}\\n{opp}\\n{b}\\n{('W' if a>b else 'L' if a<b else 'D')}\\n14.12\\n{hour:02d}:00" for hour,(a,opp,b) in enumerate(rows,1))
+    return "\n".join(f"{code}\n{a}\n{opp}\n{b}\n{('W' if a>b else 'L' if a<b else 'D')}\n14.12\n{hour:02d}:00" for hour,(a,opp,b) in enumerate(rows,1))
 
 def test_match_analysis_requires_two_five_match_histories():
     one = _sample_history("FB", [(2,"TS",1),(1,"IST",0),(0,"ANT",0),(3,"BJK",1),(1,"GAL",2)])
