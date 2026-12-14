@@ -10,7 +10,7 @@
 <div class="metric"><div id="results" class="num">—</div><div class="muted">Eventos con resultado</div></div>
 <div class="metric"><div id="markets" class="num">—</div><div class="muted">Mercados registrados</div></div>
 <div class="metric"><div id="settled" class="num">—</div><div class="muted">Mercados liquidados</div></div></div>
-<p id="dbstatus" class="muted"></p><button class="btn" onclick="refresh()">Actualizar datos</button></section>
+<p id="dbstatus" class="muted"></p><button class="btn" onclick="refresh()">Actualizar datos</button> <button class="btn" onclick="downloadBackup()">Descargar copia del historial</button></section>
 <section class="panel"><div class="eyebrow">MOTOR DE PICKS</div><div class="heading" id="pick">SIN PICK VALIDADO</div><p class="muted warn" id="reason">Todavía no hay suficientes datos históricos verificados.</p><div id="pickdetails" class="muted"></div></section>
 <section class="panel"><div class="eyebrow">FUENTES AUTOMÁTICAS</div><div class="heading">Estado de recopilación</div><div id="sources" class="empty">No hay feeds conectados. La app no atribuye datos a GanamosVIP por coincidencia de nombres.</div></section>
 <section class="panel"><div class="eyebrow">EVENTOS RECIENTES</div><div class="heading">Historial recopilado</div><div id="recent" class="empty">Todavía no hay eventos guardados.</div></section>
@@ -23,6 +23,7 @@
 <div class="small">VIRTUAL EDGE · Ningún sistema puede asegurar ganancias. Si el proveedor utiliza resultados aleatorios e independientes, las rachas anteriores no predicen el próximo evento. Apostá solo dinero que puedas permitirte perder.</div>
 </main><script>
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+async function downloadBackup(){try{const r=await fetch("/api/backup");if(!r.ok)throw Error("No se pudo crear la copia");const blob=await r.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="virtual-edge-backup.json";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);document.getElementById("dbstatus").textContent="Copia del historial descargada. Guardala en Archivos para poder recuperarla si el alojamiento gratuito pierde los datos.";}catch(e){document.getElementById("dbstatus").textContent="Error al crear la copia: "+e.message;}}
 async function refresh(){try{
 const r=await fetch('/api/summary');if(!r.ok)throw Error('API '+r.status);const d=await r.json();
 document.getElementById('state').textContent=d.feeds_reachable?'FUENTE ACCESIBLE · IDENTIDAD SIN VERIFICAR':'API ACTIVA · FUENTES PENDIENTES';
