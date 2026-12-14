@@ -15,7 +15,7 @@ POLL_SECONDS = max(10, int(os.getenv("VIRTUAL_POLL_SECONDS", "15")))
 MAX_QUOTE_AGE_SECONDS = max(10, int(os.getenv("VIRTUAL_MAX_QUOTE_AGE_SECONDS", "60")))
 INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
 TRUSTED_PROVIDERS = {x.strip() for x in os.getenv("VIRTUAL_TRUSTED_PROVIDERS", "").split(",") if x.strip()}
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.3.0"
 app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
 @contextmanager
@@ -127,10 +127,13 @@ class EventIn(BaseModel):
     @field_validator("event_time")
     @classmethod
     def valid_event_time(cls, value):
-        parsed = parse_dt(value)
-        if parsed is None:
+        try:
+            raw = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (TypeError, ValueError):
             raise ValueError("event_time must be ISO 8601 with timezone")
-        return parsed.astimezone(timezone.utc).isoformat()
+        if raw.tzinfo is None or raw.utcoffset() is None:
+            raise ValueError("event_time must include UTC offset or Z")
+        return raw.astimezone(timezone.utc).isoformat()
 
     @field_validator("status")
     @classmethod
@@ -208,6 +211,10 @@ def source_health():
     with db() as c:
         rows = [dict(r) for r in c.execute("""SELECT name,status,last_checked,last_success,
             last_error,last_event_count FROM sources ORDER BY name""")]
+    for row in rows:
+        error = row.get("last_error")
+        if error:
+            row["last_error"] = str(error).split("?", 1)[0][:240]
     return rows
 
 def wilson_lower(wins, total, z=1.96):
@@ -412,7 +419,7 @@ def summary():
         "connected_sources":reachable,"feeds_reachable":reachable,"verified_provider":False,
         "trusted_providers_configured":len(TRUSTED_PROVIDERS),
         "trusted_provider_events":trusted_events,"trusted_provider_settlements":trusted_settled,
-        "prediction_status":"READY_FOR_VALIDATION" if trusted_settled >= 300 else "BLOCKED_NO_VERIFIED_PROVIDER_OR_SETTLED_MARKET_DATA"}
+        "prediction_status":"TRUSTED_HISTORY_COLLECTED" if trusted_settled >= 300 else "BLOCKED_NO_VERIFIED_PROVIDER_OR_SETTLED_MARKET_DATA"}
 
 @app.get("/api/sources")
 def sources():
@@ -448,7 +455,7 @@ def analysis():
         events=c.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
         settled=c.execute("SELECT COUNT(*) n FROM market_snapshots WHERE outcome IN ('win','loss','void')").fetchone()["n"]
     return {"events":events,"settled_market_records":settled,"evaluation":result,
-            "method":"Chronological 2/3 development and 1/3 holdout; minimum 200 development and 100 validation outcomes per sport/competition/market/selection/odds band; Wilson 95% lower confidence bound; conservative ROI threshold >3%."}
+            "method":"Chronological 2/3 development and 1/3 holdout; minimum 200 development and 100 validation outcomes per sport/competition/market/selection/line/odds band; Wilson 95% lower confidence bound; conservative ROI threshold >3%; upcoming quote age <= configured limit."}
 
 @app.get("/api/pick")
 def pick():
