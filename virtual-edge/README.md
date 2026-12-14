@@ -55,3 +55,7 @@ Start: `cd virtual-edge && uvicorn app:app --host 0.0.0.0 --port $PORT`
 
 ## Persistencia
 Render Free puede dormirse tras un período sin solicitudes; un proceso en segundo plano no garantiza captura 24/7. Mientras la app está abierta y consulta el servidor, el colector puede seguir activo. Render Free tampoco debe tratarse como almacenamiento histórico permanente. La app detecta un volumen montado en `/var/data` si existe; sin él, el historial puede perderse al reiniciar o redeplegar. No se creó una base de datos paga ni se activó un servicio con costo.
+
+
+## Copia de seguridad del historial
+La pantalla principal incluye **Descargar copia del historial**. La copia JSON contiene los identificadores estables de los eventos y todos los snapshots de cuotas/liquidaciones, pero excluye los payloads sin procesar y las URLs de feeds. En Render Free, descargá y guardá una copia en Archivos periódicamente: el disco local del servicio puede reiniciarse y no es almacenamiento permanente. Esta versión exporta copias; la restauración automatizada todavía requiere habilitar un mecanismo de administración seguro y no se expone públicamente.
