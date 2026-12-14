@@ -193,3 +193,24 @@ def test_paste_history_rejects_unrecognized_text(monkeypatch, tmp_path):
     client = TestClient(ve.app)
     response = client.post("/api/history/import", json={"text": "esto no es un historial"})
     assert response.status_code == 422
+
+
+def _sample_history(code, rows):
+    return "\\n".join(f"{code}\\n{a}\\n{opp}\\n{b}\\n{('W' if a>b else 'L' if a<b else 'D')}\\n14.12\\n{hour:02d}:00" for hour,(a,opp,b) in enumerate(rows,1))
+
+def test_match_analysis_requires_two_five_match_histories():
+    one = _sample_history("FB", [(2,"TS",1),(1,"IST",0),(0,"ANT",0),(3,"BJK",1),(1,"GAL",2)])
+    two = _sample_history("ANT", [(1,"FB",0),(0,"TS",0),(2,"IST",1),(1,"BJK",2),(3,"GAL",1)])
+    payload = ve.MatchAnalysisIn(team1="fb", team2="ant", history1=one, history2=two)
+    result = ve.analyze_match_histories(payload)
+    assert result["sample"]["team1"]["code"] == "FB"
+    assert result["sample"]["team2"]["code"] == "ANT"
+    assert result["status"] == "EXPLORATORY_MODEL"
+    assert result["top_candidates"]
+    assert result["expected_goals"]["total"] > 0
+
+def test_match_analysis_rejects_history_for_wrong_team():
+    one = _sample_history("XX", [(2,"TS",1),(1,"IST",0),(0,"ANT",0),(3,"BJK",1),(1,"GAL",2)])
+    two = _sample_history("ANT", [(1,"FB",0),(0,"TS",0),(2,"IST",1),(1,"BJK",2),(3,"GAL",1)])
+    with pytest.raises(Exception):
+        ve.analyze_match_histories(ve.MatchAnalysisIn(team1="FB", team2="ANT", history1=one, history2=two))
