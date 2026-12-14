@@ -1,0 +1,29 @@
+name: VIRTUAL EDGE CI
+on:
+  push:
+    branches: [virtual-edge-v01]
+    paths:
+      - "virtual-edge/**"
+      - ".github/workflows/virtual-edge-ci.yml"
+  pull_request:
+    branches: [virtual-edge-v01]
+    paths:
+      - "virtual-edge/**"
+      - ".github/workflows/virtual-edge-ci.yml"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r virtual-edge/requirements.txt pytest
+      - name: Compile
+        run: python -m compileall -q virtual-edge/app.py
+      - name: Unit tests
+        working-directory: virtual-edge
+        run: pytest -q
