@@ -68,3 +68,10 @@ Render Free puede dormirse tras un período sin solicitudes; un proceso en segun
 
 ## Copia de seguridad del historial
 La pantalla principal incluye **Descargar copia del historial**. La copia JSON contiene los identificadores estables de los eventos y todos los snapshots de cuotas/liquidaciones, pero excluye los payloads sin procesar y las URLs de feeds. En Render Free, descargá y guardá una copia en Archivos periódicamente: el disco local del servicio puede reiniciarse y no es almacenamiento permanente. Esta versión exporta copias; la restauración automatizada todavía requiere habilitar un mecanismo de administración seguro y no se expone públicamente.
+
+
+## Historial manual de GanamosVIP (V0.5)
+
+La interfaz incluye un cuadro para pegar uno o varios historiales visibles de cinco resultados por equipo. El importador reconoce el formato de texto con equipo, marcador, rival, marcador, W/D/L, fecha y hora; deriva W/D/L del marcador, informa discrepancias y rechaza texto no reconocible. Los registros se guardan en la tabla `team_history` y se deduplican mediante equipo, rival, marcador, fecha y hora. `GET /api/history` permite consultar partidos y resúmenes por equipo. La copia de seguridad JSON incluye también `team_history`.
+
+Esta función requiere que el usuario copie y pegue el historial visible. No habilita captura automática desde la sesión de Safari ni demuestra conexión con el proveedor virtual de GanamosVIP. La fecha visible DD.MM no incluye año; el importador asigna el año UTC actual. En el plan gratuito, la base local puede perderse al reiniciarse el servicio: descargar y conservar copias de seguridad sigue siendo necesario.
