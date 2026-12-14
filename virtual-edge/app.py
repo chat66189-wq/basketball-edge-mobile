@@ -342,7 +342,7 @@ async def feed_loop():
                         c.execute("""INSERT INTO sources(name,feed_url,status,last_checked,last_error)
                             VALUES(?,?,?,?,?) ON CONFLICT(feed_url) DO UPDATE SET status='blocked',
                             last_checked=excluded.last_checked,last_error=excluded.last_error""",
-                            (url,url,"blocked",now_iso(),"Only public HTTPS feed URLs are accepted."))
+                            (parsed.hostname or "invalid feed",url,"blocked",now_iso(),"Only public HTTPS feed URLs are accepted."))
                     continue
                 try:
                     response = await client.get(url, headers={"User-Agent":"VirtualEdge/0.2 public-feed-reader"})
@@ -382,7 +382,7 @@ async def feed_loop():
                         c.execute("""INSERT INTO sources(name,feed_url,status,last_checked,last_error)
                             VALUES(?,?,?,?,?) ON CONFLICT(feed_url) DO UPDATE SET status='error',
                             last_checked=excluded.last_checked,last_error=excluded.last_error""",
-                            (url,url,"error",now_iso(),str(exc)[:500]))
+                            (parsed.hostname or "public feed",url,"error",now_iso(),str(exc)[:500]))
             await asyncio.sleep(POLL_SECONDS)
 
 @app.get("/api/health")
@@ -424,7 +424,7 @@ def summary():
 @app.get("/api/sources")
 def sources():
     return {"configured_feeds":len(FEEDS),"sources":source_health(),
-            "status":"pending" if not FEEDS else "checking",
+            "status":"not_configured" if not FEEDS else "polling",
             "message":"No feed is assumed to belong to GanamosVIP without verified shared event identifiers."}
 
 @app.get("/api/events")
