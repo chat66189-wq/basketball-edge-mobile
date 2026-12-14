@@ -140,7 +140,7 @@ def orient_history_for_team(raw_text: str, requested_code: str):
     Convierte cada resultado a la perspectiva del equipo solicitado.
     GanamosVIP puede mostrar al equipo del historial como local o visitante.
     """
-    parsed, _warnings = parse_team_history_text(raw_text)
+    parsed, warnings = parse_team_history_text(raw_text)
     code = requested_code.strip().upper()
     oriented = []
     for row in parsed:
@@ -171,12 +171,12 @@ def orient_history_for_team(raw_text: str, requested_code: str):
             "result": result,
             "fingerprint": hashlib.sha256(key.encode()).hexdigest()
         })
-    return oriented
+    return oriented, warnings
 
 
 def analyze_match_histories(payload: MatchAnalysisIn):
-    h1 = orient_history_for_team(payload.history1, payload.team1)
-    h2 = orient_history_for_team(payload.history2, payload.team2)
+    h1, w1 = orient_history_for_team(payload.history1, payload.team1)
+    h2, w2 = orient_history_for_team(payload.history2, payload.team2)
     for code, rows in ((payload.team1, h1), (payload.team2, h2)):
         if len(rows) != 5:
             raise HTTPException(status_code=422, detail=f"El historial de {code} debe contener exactamente 5 partidos reconocibles; se detectaron {len(rows)}.")
