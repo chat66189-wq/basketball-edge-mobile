@@ -72,7 +72,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS market_snapshots(
           id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, market TEXT NOT NULL,
           selection TEXT NOT NULL, line TEXT, odds REAL, outcome TEXT,
-          observed_at TEXT NOT NULL, source TEXT NOT NULL,
+          observed_at TEXT NOT NULL, last_seen_at TEXT, source TEXT NOT NULL,
           FOREIGN KEY(event_id) REFERENCES events(id)
         );
         CREATE INDEX IF NOT EXISTS idx_market_event ON market_snapshots(event_id,market,selection,observed_at);
@@ -86,6 +86,8 @@ def init_db():
             c.execute("ALTER TABLE market_snapshots ADD COLUMN outcome TEXT")
         if "line" not in cols:
             c.execute("ALTER TABLE market_snapshots ADD COLUMN line TEXT")
+        if "last_seen_at" not in cols:
+            c.execute("ALTER TABLE market_snapshots ADD COLUMN last_seen_at TEXT")
         source_cols = {r["name"] for r in c.execute("PRAGMA table_info(sources)")}
         for name, decl in (("last_success", "TEXT"), ("last_event_count", "INTEGER DEFAULT 0")):
             if name not in source_cols:
@@ -181,25 +183,24 @@ def insert_event(d: dict, source_url=None):
             odds = m.get("odds")
             outcome = m.get("outcome")
             line = m.get("line")
-            last = c.execute("""SELECT odds,outcome FROM market_snapshots
+            if odds is None and outcome not in ("win", "loss", "void"):
+                continue
+            last = c.execute("""SELECT id,odds,outcome,last_seen_at FROM market_snapshots
                 WHERE event_id=? AND market=? AND selection=? AND IFNULL(line,'')=IFNULL(?,'')
                 ORDER BY id DESC LIMIT 1""",
                 (event_id, market, selection, line)).fetchone()
-            # Do not create duplicate rows on every polling cycle; retain only meaningful changes.
+            settled_outcome = outcome if outcome in ("win", "loss", "void") else (last["outcome"] if last else None)
             changed = (last is None or last["odds"] != odds or
-                       (outcome is not None and last["outcome"] != outcome))
+                       (settled_outcome is not None and last["outcome"] != settled_outcome))
             if changed:
                 c.execute("""INSERT INTO market_snapshots
-                    (event_id,market,selection,line,odds,outcome,observed_at,source)
-                    VALUES (?,?,?,?,?,?,?,?)""",
-                    (event_id, market, selection, line, odds,
-                     outcome if outcome not in (None, "pending") else (last["outcome"] if last else None),
-                     now, d["provider"]))
-            elif outcome in ("win", "loss", "void") and last and last["outcome"] != outcome:
-                c.execute("""INSERT INTO market_snapshots
-                    (event_id,market,selection,line,odds,outcome,observed_at,source)
-                    VALUES (?,?,?,?,?,?,?,?)""",
-                    (event_id, market, selection, line, odds, outcome, now, d["provider"]))
+                    (event_id,market,selection,line,odds,outcome,observed_at,last_seen_at,source)
+                    VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (event_id, market, selection, line, odds, settled_outcome, now, now, d["provider"]))
+            elif last is not None:
+                event_start = parse_dt(d.get("event_time"))
+                if event_start and event_start > datetime.now(timezone.utc) and d.get("status") in ("scheduled","open","not_started","prematch"):
+                    c.execute("UPDATE market_snapshots SET last_seen_at=? WHERE id=?", (now, last["id"]))
         observation = json.dumps({
             "raw": d.get("raw", {}),
             "markets": d.get("markets", []),
@@ -264,10 +265,12 @@ def evaluated_pick():
             continue
         key = (r["event_id"], r["market"], r["selection"], r["line"])
         item = grouped.setdefault(key, {"event":e,"market":r["market"],"selection":r["selection"],"line":r["line"],
-                                        "odds":None,"outcome":None,"price_time":None})
-        if observed < start and item["odds"] is None and r["odds"] is not None:
+                                        "odds":None,"outcome":None,"price_time":None,"last_seen_at":None})
+        if observed < start and r["odds"] is not None:
+            # Keep the latest pre-start price while preserving each historical price change.
             item["odds"] = float(r["odds"])
             item["price_time"] = r["observed_at"]
+            item["last_seen_at"] = r["last_seen_at"] or r["observed_at"]
         if r["outcome"] in ("win","loss","void"):
             item["outcome"] = r["outcome"]
 
@@ -286,7 +289,7 @@ def evaluated_pick():
         key = (normalize(e["sport"]), normalize(e.get("competition")), normalize(item["market"]),
                normalize(item["selection"]), normalize(item.get("line")), bucket)
         start = parse_dt(e.get("event_time"))
-        quote_time = parse_dt(item.get("price_time"))
+        quote_time = parse_dt(item.get("last_seen_at") or item.get("price_time"))
         quote_age = (now - quote_time).total_seconds() if quote_time else float("inf")
         if (start and start > now and item["outcome"] is None
             and normalize(e.get("status")) in ("scheduled","open","not_started","prematch")
