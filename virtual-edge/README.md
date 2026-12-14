@@ -75,3 +75,12 @@ La pantalla principal incluye **Descargar copia del historial**. La copia JSON c
 La interfaz incluye un cuadro para pegar uno o varios historiales visibles de cinco resultados por equipo. El importador reconoce el formato de texto con equipo, marcador, rival, marcador, W/D/L, fecha y hora; deriva W/D/L del marcador, informa discrepancias y rechaza texto no reconocible. Los registros se guardan en la tabla `team_history` y se deduplican mediante equipo, rival, marcador, fecha y hora. `GET /api/history` permite consultar partidos y resúmenes por equipo. La copia de seguridad JSON incluye también `team_history`.
 
 Esta función requiere que el usuario copie y pegue el historial visible. No habilita captura automática desde la sesión de Safari ni demuestra conexión con el proveedor virtual de GanamosVIP. La fecha visible DD.MM no incluye año; el importador asigna el año UTC actual. En el plan gratuito, la base local puede perderse al reiniciarse el servicio: descargar y conservar copias de seguridad sigue siendo necesario.
+
+
+## Análisis de partido con dos equipos (V0.6)
+
+La pantalla solicita por separado código de equipo 1 y equipo 2 (2–3 letras mayúsculas), más el texto copiado de los últimos cinco partidos de cada uno. El análisis rechaza códigos que no coincidan con el historial pegado y exige cinco registros reconocibles por equipo.
+
+El modelo exploratorio calcula medias de goles a favor/en contra, cruza ataque de cada equipo con defensa del rival, aplica contracción hacia el promedio empírico de los diez historiales y genera una distribución Poisson independiente. Compara 1X2, doble oportunidad, totales de goles, totales por equipo, ambos marcan, gol/no gol, par/impar, total exacto, marcador exacto y algunas combinaciones resultado + ambos marcan. El candidato destacado es el de mayor probabilidad estimada que alcance el umbral interno del 65%.
+
+Los marcadores finales no contienen datos suficientes para estimar primer tiempo/descanso-final, goleadores, primer gol y su minuto, tarjetas, penales, mercados de torneo o hándicap sin línea exacta. El modelo no recibe cuotas en este formulario, por lo que no calcula valor esperado ni identifica apuestas con valor. Cinco partidos por equipo son una muestra muy pequeña; las probabilidades no están calibradas contra el proveedor de GanamosVIP y no son garantía.
