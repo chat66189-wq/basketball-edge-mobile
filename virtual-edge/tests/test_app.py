@@ -217,3 +217,35 @@ def test_match_analysis_rejects_history_for_wrong_team():
     two = _sample_history("ANT", [(1,"FB",0),(0,"TS",0),(2,"IST",1),(1,"BJK",2),(3,"GAL",1)])
     with pytest.raises(Exception):
         ve.analyze_match_histories(ve.MatchAnalysisIn(team1="FB", team2="ANT", history1=one, history2=two))
+
+
+def test_match_analysis_orients_team_when_listed_as_away(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    client = TestClient(ve.app)
+    history_kny = _sample_history("KNY", [
+        (4, "TS", 0),
+        (3, "IST", 1),
+        (3, "PEN", 0),
+        (0, "ALY", 2),
+        (1, "BFK", 3),
+    ])
+    history_ts = _sample_history("TS", [
+        (2, "ANT", 1),
+        (1, "FB", 0),
+        (0, "BJK", 0),
+        (3, "GAL", 1),
+        (1, "ANK", 2),
+    ])
+    # Last two KNY matches are represented with KNY as the away side.
+    history_kny = history_kny.replace(
+        "KNY\\n0\\nALY\\n2\\nL", "ALY\\n0\\nKNY\\n2\\nW"
+    ).replace(
+        "KNY\\n1\\nBFK\\n3\\nL", "BFK\\n1\\nKNY\\n3\\nW"
+    )
+    payload = ve.MatchAnalysisIn(
+        team1="KNY", team2="TS", history1=history_kny, history2=history_ts
+    )
+    result = ve.analyze_match_histories(payload)
+    assert result["sample"]["team1"]["code"] == "KNY"
+    assert result["sample"]["team1"]["wins"] == 5
+    assert result["sample"]["team1"]["avg_for"] == 2.6
