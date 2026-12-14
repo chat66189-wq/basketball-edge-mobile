@@ -3,7 +3,7 @@
 Motor de captura, auditoría y validación estadística de fútbol virtual y carreras virtuales.
 
 ## Integración real
-El colector acepta únicamente feeds JSON públicos/autorizados configurados en `VIRTUAL_FEEDS`. No adivina endpoints, no elude autenticación, CAPTCHA o controles de acceso y no afirma que una fuente pertenece a GanamosVIP sin evidencia de identidad compartida.
+El colector acepta únicamente feeds JSON públicos/autorizados configurados en `VIRTUAL_FEEDS`. No adivina endpoints, no elude autenticación, CAPTCHA o controles de acceso y no afirma que una fuente pertenece a GanamosVIP sin evidencia de identidad compartida. Configurar `VIRTUAL_TRUSTED_PROVIDERS` solo después de verificar el ID exacto del proveedor; si queda vacío, no se emiten picks. `VIRTUAL_INGEST_TOKEN` habilita el endpoint de ingesta manual.
 
 Cada evento debe incluir:
 - `sport`, `home_or_runner`, `provider`
@@ -21,7 +21,7 @@ Los outcomes admitidos son `win`, `loss`, `void` y `pending`. Las cuotas deben c
 - Los eventos de distintos proveedores no se fusionan por similitud de nombres.
 - Se evitan snapshots duplicados si la cuota/resultado no cambió.
 
-## Motor estadístico
+El motor solo devuelve un pick si además existe un evento futuro con ese mercado, selección y rango de cuota ofrecidos por el proveedor verificado.\n\n## Motor estadístico
 - Agrupa por deporte, competición, mercado, selección y rango de cuota.
 - Usa el primer precio observado antes del inicio.
 - Divide cronológicamente 2/3 para desarrollo y 1/3 para validación reservada.
