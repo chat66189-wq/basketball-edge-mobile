@@ -488,9 +488,9 @@ def integration_status():
 def parse_team_history_text(raw_text: str):
     import re
     pattern = re.compile(
-        r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{2,16})\\s+"
-        r"(\\d{1,2})\\s+([A-Za-z0-9_-]{2,16})\\s+(\\d{1,2})\\s+"
-        r"([WDL])\\s+(\\d{1,2}\\.\\d{2})\\s+(\\d{2}:\\d{2})(?!\\d)",
+        r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{2,16})\s+"
+        r"(\d{1,2})\s+([A-Za-z0-9_-]{2,16})\s+(\d{1,2})\s+"
+        r"([WDL])\s+(\d{1,2}\.\d{2})\s+(\d{2}:\d{2})(?!\d)",
         re.IGNORECASE
     )
     matches = list(pattern.finditer(raw_text))
