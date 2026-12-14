@@ -188,8 +188,10 @@ def analyze_match_histories(payload: MatchAnalysisIn):
             ]
     for goals in range(0, 7):
         candidates.append({"market":"Total exacto de goles","selection":str(goals)+" goles","probability":total_prob(lambda n,g=goals:n==g)})
+    for g1 in range(0, 6):
+        for g2 in range(0, 6):
+            candidates.append({"market":"Marcador exacto","selection":f"{payload.team1} {g1}-{payload.team2} {g2}","probability":score[g1][g2]})
     candidates += [
-        {"market":"Marcador exacto","selection":f"{payload.team1} 0-{payload.team2} 0","probability":score[0][0]},
         {"market":"Gol / no gol","selection":"Al menos un equipo marca","probability":1-total_prob(lambda n:n==0)},
         {"market":"Gol / no gol","selection":"Ningún equipo marca","probability":total_prob(lambda n:n==0)},
         {"market":f"{payload.team1} marca","selection":"Sí","probability":1-p1[0]},
@@ -208,7 +210,7 @@ def analyze_match_histories(payload: MatchAnalysisIn):
     }
     return {
         "status":"EXPLORATORY_MODEL",
-        "model":"Poisson bivariado independiente con ajuste ataque/defensa y contracción a prior neutral",
+        "model":"Poisson independiente con ajuste ataque/defensa y contracción a prior empírico de los diez historiales",
         "best_pick":best,
         "top_candidates":top,
         "expected_goals":{"team1":round(lam1,3),"team2":round(lam2,3),"total":round(lam1+lam2,3)},
@@ -223,6 +225,7 @@ def analyze_match_histories(payload: MatchAnalysisIn):
             "Primer tiempo/medio tiempo y combinaciones descanso/final",
             "Hándicap 1/2 y combinaciones de resultado con hándicap: requieren línea exacta del mercado",
             "Primer goleador, equipo que marca primero y tiempo del primer gol",
+            "Goleador o jugador específico que anota",
             "Tarjetas amarillas/rojas y penales",
             "Ganador del torneo y equipo con menos goles del torneo",
             "Combinaciones descanso/final y mercados específicos del primer tiempo",
