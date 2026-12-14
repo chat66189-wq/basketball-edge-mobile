@@ -143,6 +143,18 @@ def analyze_match_histories(payload: MatchAnalysisIn):
             raise HTTPException(status_code=422, detail=f"El cuadro de {code} contiene un historial identificado con otro código de equipo.")
         if len(rows) != 5:
             raise HTTPException(status_code=422, detail=f"El historial de {code} debe contener exactamente 5 partidos reconocibles; se detectaron {len(rows)}.")
+    # Persist each team's own five-match perspective; natural fingerprints prevent repeat imports.
+    history_inserted = 0
+    with db() as conn:
+        for item in h1 + h2:
+            cur = conn.execute("""INSERT OR IGNORE INTO team_history
+                (team,opponent,team_score,opponent_score,result,match_date,match_time,
+                 match_datetime,fingerprint,imported_at,raw_text)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (item["team"],item["opponent"],item["team_score"],item["opponent_score"],
+                 item["result"],item["match_date"],item["match_time"],item["match_datetime"],
+                 item["fingerprint"],now_iso(),payload.history1 if item in h1 else payload.history2))
+            history_inserted += cur.rowcount
     avg1_for = sum(x["team_score"] for x in h1) / 5
     avg1_against = sum(x["opponent_score"] for x in h1) / 5
     avg2_for = sum(x["team_score"] for x in h2) / 5
@@ -210,6 +222,7 @@ def analyze_match_histories(payload: MatchAnalysisIn):
     }
     return {
         "status":"EXPLORATORY_MODEL",
+        "history_records_saved":history_inserted,
         "model":"Poisson independiente con ajuste ataque/defensa y contracción a prior empírico de los diez historiales",
         "best_pick":best,
         "top_candidates":top,
