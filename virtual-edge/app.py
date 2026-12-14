@@ -15,7 +15,7 @@ POLL_SECONDS = max(10, int(os.getenv("VIRTUAL_POLL_SECONDS", "15")))
 MAX_QUOTE_AGE_SECONDS = max(10, int(os.getenv("VIRTUAL_MAX_QUOTE_AGE_SECONDS", "60")))
 INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
 TRUSTED_PROVIDERS = {x.strip() for x in os.getenv("VIRTUAL_TRUSTED_PROVIDERS", "").split(",") if x.strip()}
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
 @contextmanager
@@ -180,78 +180,106 @@ def analyze_match_histories(payload: MatchAnalysisIn):
     for code, rows in ((payload.team1, h1), (payload.team2, h2)):
         if len(rows) != 5:
             raise HTTPException(status_code=422, detail=f"El historial de {code} debe contener exactamente 5 partidos reconocibles; se detectaron {len(rows)}.")
-    # Persist each team's own five-match perspective; natural fingerprints prevent repeat imports.
     history_inserted = 0
     with db() as conn:
         for item in h1 + h2:
+            raw = payload.history1 if item in h1 else payload.history2
             cur = conn.execute("""INSERT OR IGNORE INTO team_history
                 (team,opponent,team_score,opponent_score,result,match_date,match_time,
                  match_datetime,fingerprint,imported_at,raw_text)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (item["team"],item["opponent"],item["team_score"],item["opponent_score"],
                  item["result"],item["match_date"],item["match_time"],item["match_datetime"],
-                 item["fingerprint"],now_iso(),payload.history1 if item in h1 else payload.history2))
+                 item["fingerprint"],now_iso(),raw))
             history_inserted += cur.rowcount
     avg1_for = sum(x["team_score"] for x in h1) / 5
     avg1_against = sum(x["opponent_score"] for x in h1) / 5
     avg2_for = sum(x["team_score"] for x in h2) / 5
     avg2_against = sum(x["opponent_score"] for x in h2) / 5
-    # Shrink small five-game samples toward a neutral virtual-football prior.
     prior = (avg1_for + avg1_against + avg2_for + avg2_against) / 4
-    lam1 = 0.70 * ((avg1_for + avg2_against) / 2) + 0.30 * prior
-    lam2 = 0.70 * ((avg2_for + avg1_against) / 2) + 0.30 * prior
+    lam1 = max(0.05, 0.70 * ((avg1_for + avg2_against) / 2) + 0.30 * prior)
+    lam2 = max(0.05, 0.70 * ((avg2_for + avg1_against) / 2) + 0.30 * prior)
     p1, p2 = poisson_probs(lam1), poisson_probs(lam2)
     score = [[a*b for b in p2] for a in p1]
+    def sum_score(fn):
+        return sum(score[i][j] for i in range(len(score)) for j in range(len(score[i])) if fn(i,j))
     def total_prob(fn):
-        return sum(score[i][j] for i in range(len(score)) for j in range(len(score[i])) if fn(i+j))
-    home_win = sum(score[i][j] for i in range(13) for j in range(13) if i>j)
-    draw = sum(score[i][j] for i in range(13) for j in range(13) if i==j)
-    away_win = sum(score[i][j] for i in range(13) for j in range(13) if i<j)
+        return sum_score(lambda i,j: fn(i+j))
+    home_win = sum_score(lambda i,j: i>j)
+    draw = sum_score(lambda i,j: i==j)
+    away_win = sum_score(lambda i,j: i<j)
     btts = (1-p1[0])*(1-p2[0])
-    candidates = [
-        {"market":"Resultado final","selection":payload.team1+" gana","probability":home_win},
-        {"market":"Resultado final","selection":"Empate","probability":draw},
-        {"market":"Resultado final","selection":payload.team2+" gana","probability":away_win},
-        {"market":"Doble oportunidad","selection":payload.team1+" o empate (1X)","probability":home_win+draw},
-        {"market":"Doble oportunidad","selection":payload.team1+" o "+payload.team2+" (12)","probability":home_win+away_win},
-        {"market":"Doble oportunidad","selection":"Empate o "+payload.team2+" (X2)","probability":draw+away_win},
-        {"market":"Ambos equipos marcan","selection":"Sí","probability":btts},
-        {"market":"Ambos equipos marcan","selection":"No","probability":1-btts},
-        {"market":"Total de goles","selection":"Más de 0.5","probability":total_prob(lambda n:n>=1)},
-        {"market":"Total de goles","selection":"Menos de 0.5","probability":total_prob(lambda n:n<1)},
-        {"market":"Goles totales","selection":"Par","probability":total_prob(lambda n:n%2==0)},
-        {"market":"Goles totales","selection":"Impar","probability":total_prob(lambda n:n%2==1)},
-    ]
-    for line in (1.5,2.5,3.5,4.5,5.5):
-        threshold=int(line+0.5)
-        candidates += [
-            {"market":"Total de goles","selection":f"Más de {line}","probability":total_prob(lambda n,t=threshold:n>=t)},
-            {"market":"Total de goles","selection":f"Menos de {line}","probability":total_prob(lambda n,t=threshold:n<t)}
-        ]
-    for code, dist in ((payload.team1,p1),(payload.team2,p2)):
-        for line in (0.5,1.5,2.5,3.5):
-            threshold=int(line+0.5)
-            candidates += [
-                {"market":f"Total de goles de {code}","selection":f"Más de {line}","probability":sum(dist[threshold:])},
-                {"market":f"Total de goles de {code}","selection":f"Menos de {line}","probability":sum(dist[:threshold])}
-            ]
-    for goals in range(0, 7):
-        candidates.append({"market":"Total exacto de goles","selection":str(goals)+" goles","probability":total_prob(lambda n,g=goals:n==g)})
-    for g1 in range(0, 6):
-        for g2 in range(0, 6):
-            candidates.append({"market":"Marcador exacto","selection":f"{payload.team1} {g1}-{payload.team2} {g2}","probability":score[g1][g2]})
-    candidates += [
-        {"market":"Gol / no gol","selection":"Al menos un equipo marca","probability":1-total_prob(lambda n:n==0)},
-        {"market":"Gol / no gol","selection":"Ningún equipo marca","probability":total_prob(lambda n:n==0)},
-        {"market":f"{payload.team1} marca","selection":"Sí","probability":1-p1[0]},
-        {"market":f"{payload.team1} marca","selection":"No","probability":p1[0]},
-        {"market":f"{payload.team2} marca","selection":"Sí","probability":1-p2[0]},
-        {"market":f"{payload.team2} marca","selection":"No","probability":p2[0]},
-        {"market":"Resultado + ambos marcan","selection":payload.team1+" gana y ambos marcan","probability":sum(score[i][j] for i in range(1,13) for j in range(1,13) if i>j)},
-        {"market":"Resultado + ambos marcan","selection":payload.team2+" gana y ambos marcan","probability":sum(score[i][j] for i in range(1,13) for j in range(1,13) if i<j)}
-    ]
-    candidates = sorted(candidates, key=lambda x:x["probability"], reverse=True)
-    top = candidates[:8]
+    candidates = []
+    def add(market, selection, probability, line=None, **extra):
+        candidates.append({"market":market,"selection":selection,
+                           "probability":max(0.0,min(1.0,float(probability))),
+                           **({"line":str(line)} if line is not None else {}),**extra})
+    add("Resultado", payload.team1+" gana", home_win)
+    add("Resultado", "Empate", draw)
+    add("Resultado", payload.team2+" gana", away_win)
+    add("Doble oportunidad", payload.team1+" o empate (1X)", home_win+draw)
+    add("Doble oportunidad", payload.team1+" o "+payload.team2+" (12)", home_win+away_win)
+    add("Doble oportunidad", "Empate o "+payload.team2+" (X2)", draw+away_win)
+    non_draw = home_win + away_win
+    add("Apuesta sin empate", payload.team1+" (empate = apuesta anulada)",
+        home_win/non_draw if non_draw else 0.0, void_on_draw=True)
+    add("Apuesta sin empate", payload.team2+" (empate = apuesta anulada)",
+        away_win/non_draw if non_draw else 0.0, void_on_draw=True)
+    add("Ambos equipos anotarán", "Sí", btts)
+    add("Ambos equipos anotarán", "No", 1-btts)
+
+    # Handicap: se calculan líneas enteras de medio gol a partir de la matriz
+    # de marcadores. Se muestran ambos lados y no se inventan líneas de la casa.
+    handicap_lines = (-3.5,-2.5,-1.5,-0.5,0.5,1.5,2.5,3.5)
+    for code, other, is_first in ((payload.team1,payload.team2,True),(payload.team2,payload.team1,False)):
+        for handicap in handicap_lines:
+            prob = sum_score(
+                (lambda i,j,h=handicap: (i-j)+h>0) if is_first
+                else (lambda i,j,h=handicap: (j-i)+h>0)
+            )
+            sign = "+" if handicap > 0 else ""
+            add("Handicap", f"{code} {sign}{handicap}", prob, line=f"{sign}{handicap}")
+
+    # Total partido: líneas habituales 5.5 en adelante; 4.5 solo se añade
+    # cuando la proyección muestra una diferencia importante entre equipos.
+    total_lines = [5.5,6.5,7.5]
+    very_uneven = abs(lam1-lam2) >= 1.5 and max(lam1,lam2) >= 2.0
+    if very_uneven:
+        total_lines.insert(0,4.5)
+    for line in total_lines:
+        threshold = int(line + 0.5)
+        add("Total", f"Más de {line}", total_prob(lambda n,t=threshold:n>=t), line=line)
+        add("Total", f"Menos de {line}", total_prob(lambda n,t=threshold:n<t), line=line)
+
+    # Totales de cada equipo (CRS/KAY): base hasta 1.5; 2.5 y 3.5
+    # solo para el equipo proyectado con mayor producción en un cruce desigual.
+    for code, dist, lam in ((payload.team1,p1,lam1),(payload.team2,p2,lam2)):
+        lines = [0.5,1.5]
+        if very_uneven and lam == max(lam1,lam2):
+            lines += [2.5,3.5]
+        for line in lines:
+            threshold = int(line + 0.5)
+            add(f"Total {code}", f"Más de {line}", sum(dist[threshold:]), line=line)
+            add(f"Total {code}", f"Menos de {line}", sum(dist[:threshold]), line=line)
+
+    # Primer gol: estimación simplificada con tasas de gol Poisson; el historial
+    # no contiene minuto ni secuencia de goles, por lo que no se afirma que sea
+    # una reconstrucción observada del primer anotador.
+    combined = lam1 + lam2
+    any_goal = 1.0 - math.exp(-combined)
+    first1 = any_goal * lam1/combined if combined else 0.0
+    first2 = any_goal * lam2/combined if combined else 0.0
+    no_goal = math.exp(-combined)
+    add("1er Gol", payload.team1+" marca primero", first1, assumption="Tasas Poisson; no hay secuencia temporal observada")
+    add("1er Gol", payload.team2+" marca primero", first2, assumption="Tasas Poisson; no hay secuencia temporal observada")
+    add("1er Gol", "No hay goles", no_goal, assumption="Probabilidad de 0 goles del modelo")
+
+    # Resultado exacto, con una grilla más amplia que la versión anterior.
+    for g1 in range(0,9):
+        for g2 in range(0,9):
+            add("Resultado Exacto", f"{payload.team1} {g1}-{g2} {payload.team2}", score[g1][g2])
+
+    candidates.sort(key=lambda x:x["probability"], reverse=True)
     best = next((x for x in candidates if x["probability"] >= 0.65), None)
     sample = {
         "team1":{"code":payload.team1,"matches":5,"avg_for":round(avg1_for,2),"avg_against":round(avg1_against,2),"wins":sum(x["result"]=="W" for x in h1),"draws":sum(x["result"]=="D" for x in h1),"losses":sum(x["result"]=="L" for x in h1)},
@@ -262,24 +290,25 @@ def analyze_match_histories(payload: MatchAnalysisIn):
         "history_records_saved":history_inserted,
         "model":"Poisson independiente con ajuste ataque/defensa y contracción a prior empírico de los diez historiales",
         "best_pick":best,
-        "top_candidates":top,
+        "top_candidates":candidates[:12],
+        "market_candidates":candidates,
+        "available_markets":["Resultado","Doble oportunidad","Apuesta sin empate","Handicap","Total",f"Total {payload.team1}",f"Total {payload.team2}","Ambos equipos anotarán","1er Gol","Resultado Exacto"],
+        "excluded_markets":["1era Mitad: Resultado","1era Mitad: Handicap","1era Mitad Total","1era Mitad: Total "+payload.team1,"1era Mitad: Total "+payload.team2,"Todos los mercados de segunda mitad"],
         "expected_goals":{"team1":round(lam1,3),"team2":round(lam2,3),"total":round(lam1+lam2,3)},
+        "total_line_policy":{"match_standard":[5.5,6.5,7.5],"match_low_line_added_when_uneven":4.5,"team_standard":[0.5,1.5],"team_high_lines_added_for_projected_stronger_team_when_uneven":[2.5,3.5],"very_uneven_rule":"diferencia de goles esperados >= 1.5 y máximo esperado >= 2.0"},
         "sample":sample,
         "warnings":w1+w2+[
             "Solo hay cinco partidos por equipo: la muestra es pequeña y no permite validar probabilidades con rigor.",
             "No se recibieron cuotas actuales; el orden es por probabilidad estimada, no por valor esperado ni rentabilidad.",
             "El prior neutral es provisional y no está calibrado contra el proveedor específico de GanamosVIP.",
+            "El mercado 1er Gol es una aproximación por tasas Poisson; los historiales no muestran el orden ni el minuto de los goles.",
+            "Las líneas mostradas son líneas analizadas por el modelo; deben contrastarse con las líneas realmente ofrecidas por GanamosVIP.",
             "La estimación no garantiza que una apuesta se cumpla."
         ],
         "not_estimable_from_score_history":[
-            "Primer tiempo/medio tiempo y combinaciones descanso/final",
-            "Hándicap 1/2 y combinaciones de resultado con hándicap: requieren línea exacta del mercado",
-            "Primer goleador, equipo que marca primero y tiempo del primer gol",
-            "Goleador o jugador específico que anota",
-            "Tarjetas amarillas/rojas y penales",
-            "Ganador del torneo y equipo con menos goles del torneo",
-            "Combinaciones descanso/final y mercados específicos del primer tiempo",
-            "Goleadores individuales, tiros, córners y estadísticas de jugadores"
+            "Mercados de primera mitad y segunda mitad: excluidos porque el historial no separa períodos.",
+            "Tarjetas, penales, goleadores individuales, tiros, córners y estadísticas de jugadores.",
+            "Ganador del torneo y equipo con menos goles del torneo."
         ]
     }
 
