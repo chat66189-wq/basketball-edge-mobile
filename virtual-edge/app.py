@@ -210,7 +210,7 @@ def evaluated_pick():
     with db() as c:
         evs = {r["id"]: dict(r) for r in c.execute("SELECT * FROM events WHERE event_time IS NOT NULL")}
         rows = c.execute("""SELECT * FROM market_snapshots
-            WHERE odds IS NOT NULL ORDER BY event_id,market,selection,id""").fetchall()
+            ORDER BY event_id,market,selection,id""").fetchall()
     grouped = {}
     for r in rows:
         e = evs.get(r["event_id"])
