@@ -1,0 +1,92 @@
+import pytest
+from pydantic import ValidationError
+
+import app as ve
+
+
+def setup_database(monkeypatch, tmp_path):
+    monkeypatch.setattr(ve, "DB_PATH", str(tmp_path / "virtual-edge-test.sqlite3"))
+    ve.init_db()
+    ve.init_db()  # migrations and initialization must be idempotent
+
+
+def sample_event(event_id="event-001", event_time="2099-01-01T12:00:00Z", markets=None):
+    return {
+        "sport": "virtual_football",
+        "competition": "Virtual League",
+        "event_time": event_time,
+        "home_or_runner": "Team A",
+        "away_or_field": "Team B",
+        "provider": "test-provider",
+        "provider_event_id": event_id,
+        "status": "scheduled",
+        "markets": markets or [],
+        "raw": {"test": True},
+    }
+
+
+def test_event_requires_stable_provider_id_and_timezone():
+    missing_id = sample_event()
+    missing_id.pop("provider_event_id")
+    with pytest.raises(ValidationError):
+        ve.EventIn.model_validate(missing_id)
+
+    naive_time = sample_event(event_time="2099-01-01T12:00:00")
+    with pytest.raises(ValidationError):
+        ve.EventIn.model_validate(naive_time)
+
+
+def test_market_lines_are_separate_and_unchanged_snapshots_are_not_duplicated(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    event = sample_event(markets=[
+        {"market": "total", "selection": "over", "line": "2.5", "odds": 1.90},
+        {"market": "total", "selection": "over", "line": "3.5", "odds": 2.10},
+    ])
+    validated = ve.EventIn.model_validate(event).model_dump()
+    first_id = ve.insert_event(validated)
+    second_id = ve.insert_event(validated)
+    assert first_id == second_id
+
+    with ve.db() as conn:
+        rows = conn.execute(
+            "SELECT line, odds FROM market_snapshots ORDER BY line"
+        ).fetchall()
+        event_count = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    assert event_count == 1
+    assert [(row["line"], row["odds"]) for row in rows] == [("2.5", 1.9), ("3.5", 2.1)]
+
+
+def test_settlement_is_recorded_without_losing_pregame_price(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    event = sample_event(markets=[
+        {"market": "winner", "selection": "home", "odds": 1.85}
+    ])
+    ve.insert_event(ve.EventIn.model_validate(event).model_dump())
+
+    settled = sample_event(markets=[
+        {"market": "winner", "selection": "home", "odds": None, "outcome": "win"}
+    ])
+    ve.insert_event(ve.EventIn.model_validate(settled).model_dump())
+
+    with ve.db() as conn:
+        rows = conn.execute(
+            "SELECT odds, outcome FROM market_snapshots ORDER BY id"
+        ).fetchall()
+    assert rows[0]["odds"] == 1.85
+    assert rows[-1]["outcome"] == "win"
+
+
+def test_pick_engine_abstains_without_trusted_provider(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    monkeypatch.setattr(ve, "TRUSTED_PROVIDERS", set())
+    result = ve.evaluated_pick()
+    assert result["pick"] is None
+    assert result["status"] == "NO_VERIFIED_PICK"
+    assert "GanamosVIP" in result["reason"]
+
+
+def test_quote_bands_and_conservative_probability():
+    assert ve.odds_bucket(1.25) == "1.01–1.30"
+    assert ve.odds_bucket(1.30) == "1.30–1.60"
+    assert ve.wilson_lower(80, 100) < 0.80
+    assert ve.wilson_lower(0, 0) == 0.0
