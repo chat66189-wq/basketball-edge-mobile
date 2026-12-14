@@ -143,23 +143,18 @@ def analyze_match_histories(payload: MatchAnalysisIn):
             raise HTTPException(status_code=422, detail=f"El cuadro de {code} contiene un historial identificado con otro código de equipo.")
         if len(rows) != 5:
             raise HTTPException(status_code=422, detail=f"El historial de {code} debe contener exactamente 5 partidos reconocibles; se detectaron {len(rows)}.")
-    if payload.team1 in {x["opponent"] for x in h1} or payload.team2 in {x["opponent"] for x in h2}:
-        pass
     avg1_for = sum(x["team_score"] for x in h1) / 5
     avg1_against = sum(x["opponent_score"] for x in h1) / 5
     avg2_for = sum(x["team_score"] for x in h2) / 5
     avg2_against = sum(x["opponent_score"] for x in h2) / 5
     # Shrink small five-game samples toward a neutral virtual-football prior.
-    prior = 1.35
+    prior = (avg1_for + avg1_against + avg2_for + avg2_against) / 4
     lam1 = 0.70 * ((avg1_for + avg2_against) / 2) + 0.30 * prior
     lam2 = 0.70 * ((avg2_for + avg1_against) / 2) + 0.30 * prior
     p1, p2 = poisson_probs(lam1), poisson_probs(lam2)
     score = [[a*b for b in p2] for a in p1]
     def total_prob(fn):
         return sum(score[i][j] for i in range(len(score)) for j in range(len(score[i])) if fn(i+j))
-    def team_prob(which, fn):
-        dist = p1 if which == 1 else p2
-        return sum(x for i,x in enumerate(dist) if fn(i))
     home_win = sum(score[i][j] for i in range(13) for j in range(13) if i>j)
     draw = sum(score[i][j] for i in range(13) for j in range(13) if i==j)
     away_win = sum(score[i][j] for i in range(13) for j in range(13) if i<j)
@@ -191,8 +186,18 @@ def analyze_match_histories(payload: MatchAnalysisIn):
                 {"market":f"Total de goles de {code}","selection":f"Más de {line}","probability":sum(dist[threshold:])},
                 {"market":f"Total de goles de {code}","selection":f"Menos de {line}","probability":sum(dist[:threshold])}
             ]
+    for goals in range(0, 7):
+        candidates.append({"market":"Total exacto de goles","selection":str(goals)+" goles","probability":total_prob(lambda n,g=goals:n==g)})
     candidates += [
         {"market":"Marcador exacto","selection":f"{payload.team1} 0-{payload.team2} 0","probability":score[0][0]},
+        {"market":"Gol / no gol","selection":"Al menos un equipo marca","probability":1-total_prob(lambda n:n==0)},
+        {"market":"Gol / no gol","selection":"Ningún equipo marca","probability":total_prob(lambda n:n==0)},
+        {"market":f"{payload.team1} marca","selection":"Sí","probability":1-p1[0]},
+        {"market":f"{payload.team1} marca","selection":"No","probability":p1[0]},
+        {"market":f"{payload.team2} marca","selection":"Sí","probability":1-p2[0]},
+        {"market":f"{payload.team2} marca","selection":"No","probability":p2[0]},
+        {"market":"Resultado + ambos marcan","selection":payload.team1+" gana y ambos marcan","probability":sum(score[i][j] for i in range(1,13) for j in range(1,13) if i>j)},
+        {"market":"Resultado + ambos marcan","selection":payload.team2+" gana y ambos marcan","probability":sum(score[i][j] for i in range(1,13) for j in range(1,13) if i<j)}
     ]
     candidates = sorted(candidates, key=lambda x:x["probability"], reverse=True)
     top = candidates[:8]
@@ -216,10 +221,11 @@ def analyze_match_histories(payload: MatchAnalysisIn):
         ],
         "not_estimable_from_score_history":[
             "Primer tiempo/medio tiempo y combinaciones descanso/final",
-            "Hándicap: solo se puede evaluar cuando se indique la línea exacta",
+            "Hándicap 1/2 y combinaciones de resultado con hándicap: requieren línea exacta del mercado",
             "Primer goleador, equipo que marca primero y tiempo del primer gol",
             "Tarjetas amarillas/rojas y penales",
             "Ganador del torneo y equipo con menos goles del torneo",
+            "Combinaciones descanso/final y mercados específicos del primer tiempo",
             "Goleadores individuales, tiros, córners y estadísticas de jugadores"
         ]
     }
