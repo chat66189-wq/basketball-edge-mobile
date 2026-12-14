@@ -26,4 +26,4 @@ jobs:
         run: python -m compileall -q virtual-edge/app.py
       - name: Unit tests
         working-directory: virtual-edge
-        run: pytest -q
+        run: PYTHONPATH=. python -m pytest -q
