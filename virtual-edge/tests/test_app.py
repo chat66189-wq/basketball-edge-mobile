@@ -208,6 +208,9 @@ def test_match_analysis_requires_two_five_match_histories():
     assert result["status"] == "EXPLORATORY_MODEL"
     assert result["top_candidates"]
     assert result["expected_goals"]["total"] > 0
+    with ve.db() as conn:
+        saved = conn.execute("SELECT COUNT(*) FROM team_history").fetchone()[0]
+    assert saved == 10
 
 def test_match_analysis_rejects_history_for_wrong_team():
     one = _sample_history("XX", [(2,"TS",1),(1,"IST",0),(0,"ANT",0),(3,"BJK",1),(1,"GAL",2)])
