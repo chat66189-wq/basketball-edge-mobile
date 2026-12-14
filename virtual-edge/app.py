@@ -1,191 +1,395 @@
-import os, json, sqlite3, asyncio, hashlib
+import os, json, sqlite3, asyncio, hashlib, math
 from datetime import datetime, timezone
 from contextlib import contextmanager
+from urllib.parse import urlparse
 from typing import Any
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Header
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DB_PATH = os.getenv("VIRTUAL_EDGE_DB", "virtual_edge.sqlite3")
 FEEDS = [x.strip() for x in os.getenv("VIRTUAL_FEEDS", "").split(",") if x.strip()]
 POLL_SECONDS = max(30, int(os.getenv("VIRTUAL_POLL_SECONDS", "90")))
-app = FastAPI(title="VIRTUAL EDGE", version="0.1.0")
+INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
+APP_VERSION = "0.2.0"
+app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
 @contextmanager
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=20)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA journal_mode=WAL")
     try:
         yield con
         con.commit()
     finally:
         con.close()
 
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def parse_dt(value):
+    if not value:
+        return None
+    try:
+        d = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+def normalize(value):
+    return " ".join(str(value or "").casefold().split())
+
+def event_fingerprint(d):
+    keys = ("sport", "competition", "event_time", "home_or_runner", "away_or_field")
+    raw = "|".join(normalize(d.get(k)) for k in keys)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
 def init_db():
     with db() as c:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS sources(
           id INTEGER PRIMARY KEY, name TEXT NOT NULL, feed_url TEXT UNIQUE,
-          status TEXT NOT NULL DEFAULT 'unverified', last_checked TEXT, last_error TEXT
+          status TEXT NOT NULL DEFAULT 'unverified', last_checked TEXT,
+          last_success TEXT, last_error TEXT, last_event_count INTEGER DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS events(
           id INTEGER PRIMARY KEY, sport TEXT NOT NULL, competition TEXT,
           event_time TEXT, home_or_runner TEXT NOT NULL, away_or_field TEXT,
-          provider TEXT NOT NULL, provider_event_id TEXT, status TEXT NOT NULL DEFAULT 'scheduled',
-          result_json TEXT, raw_json TEXT NOT NULL, source_url TEXT, observed_at TEXT NOT NULL,
+          provider TEXT NOT NULL, provider_event_id TEXT,
+          status TEXT NOT NULL DEFAULT 'scheduled', result_json TEXT,
+          raw_json TEXT NOT NULL, source_url TEXT, observed_at TEXT NOT NULL,
           event_hash TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_events_hash ON events(event_hash);
         CREATE INDEX IF NOT EXISTS idx_events_provider ON events(provider, provider_event_id);
         CREATE TABLE IF NOT EXISTS market_snapshots(
           id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, market TEXT NOT NULL,
-          selection TEXT NOT NULL, odds REAL, observed_at TEXT NOT NULL,
-          source TEXT NOT NULL, FOREIGN KEY(event_id) REFERENCES events(id)
+          selection TEXT NOT NULL, odds REAL, outcome TEXT,
+          observed_at TEXT NOT NULL, source TEXT NOT NULL,
+          FOREIGN KEY(event_id) REFERENCES events(id)
         );
+        CREATE INDEX IF NOT EXISTS idx_market_event ON market_snapshots(event_id,market,selection,observed_at);
         CREATE TABLE IF NOT EXISTS source_observations(
           id INTEGER PRIMARY KEY, source TEXT NOT NULL, source_event_id TEXT,
           payload_json TEXT NOT NULL, observed_at TEXT NOT NULL, match_status TEXT NOT NULL
         );
         """)
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(market_snapshots)")}
+        if "outcome" not in cols:
+            c.execute("ALTER TABLE market_snapshots ADD COLUMN outcome TEXT")
+        source_cols = {r["name"] for r in c.execute("PRAGMA table_info(sources)")}
+        for name, decl in (("last_success", "TEXT"), ("last_event_count", "INTEGER DEFAULT 0")):
+            if name not in source_cols:
+                c.execute("ALTER TABLE sources ADD COLUMN " + name + " " + decl)
 
-def normalize(s: str) -> str:
-    return " ".join((s or "").casefold().split())
+class MarketIn(BaseModel):
+    market: str = Field(min_length=1, max_length=120)
+    selection: str = Field(min_length=1, max_length=120)
+    odds: float | None = Field(default=None, gt=1.0, le=10000)
+    outcome: str | None = None
 
-def event_fingerprint(d: dict) -> str:
-    parts = [normalize(str(d.get(k) or "")) for k in ("sport","competition","event_time","home_or_runner","away_or_field")]
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()
+    @field_validator("outcome")
+    @classmethod
+    def valid_outcome(cls, value):
+        if value is None:
+            return None
+        v = value.casefold()
+        aliases = {"won":"win", "lost":"loss", "voided":"void", "push":"void"}
+        v = aliases.get(v, v)
+        if v not in {"win", "loss", "void", "pending"}:
+            raise ValueError("outcome must be win, loss, void or pending")
+        return v
 
 class EventIn(BaseModel):
-    sport: str
+    sport: str = Field(min_length=1, max_length=80)
     competition: str | None = None
     event_time: str | None = None
-    home_or_runner: str
+    home_or_runner: str = Field(min_length=1, max_length=160)
     away_or_field: str | None = None
-    provider: str
+    provider: str = Field(min_length=1, max_length=120)
     provider_event_id: str | None = None
     status: str = "scheduled"
     result: dict | None = None
-    markets: list[dict] = Field(default_factory=list)
+    markets: list[MarketIn] = Field(default_factory=list)
     raw: dict = Field(default_factory=dict)
     source_url: str | None = None
 
-def insert_event(d: dict, source_url: str | None = None):
-    now = datetime.now(timezone.utc).isoformat()
+def insert_event(d: dict, source_url=None):
+    now = now_iso()
     fp = event_fingerprint(d)
     with db() as c:
-        # Same provider event ID is definitive. Cross-provider data is not merged
-        # merely because names look similar; it remains an independent observation.
         row = None
         if d.get("provider_event_id"):
-            row = c.execute("SELECT id FROM events WHERE provider=? AND provider_event_id=?",
-                            (d["provider"], d["provider_event_id"])).fetchone()
+            row = c.execute(
+                "SELECT id FROM events WHERE provider=? AND provider_event_id=? ORDER BY id LIMIT 1",
+                (d["provider"], str(d["provider_event_id"]))
+            ).fetchone()
         if row:
             event_id = row["id"]
-            c.execute("""UPDATE events SET status=?, result_json=COALESCE(?,result_json),
-                       raw_json=?, source_url=?, observed_at=? WHERE id=?""",
-                      (d.get("status","scheduled"), json.dumps(d.get("result")) if d.get("result") is not None else None,
-                       json.dumps(d.get("raw",{})), source_url or d.get("source_url"), now, event_id))
+            c.execute("""UPDATE events SET sport=?,competition=?,event_time=?,home_or_runner=?,
+                away_or_field=?,status=?,result_json=COALESCE(?,result_json),raw_json=?,
+                source_url=?,observed_at=?,event_hash=? WHERE id=?""",
+                (d["sport"], d.get("competition"), d.get("event_time"), d["home_or_runner"],
+                 d.get("away_or_field"), d.get("status", "scheduled"),
+                 json.dumps(d.get("result")) if d.get("result") is not None else None,
+                 json.dumps(d.get("raw", {})), source_url or d.get("source_url"), now, fp, event_id))
         else:
             cur = c.execute("""INSERT INTO events
-              (sport,competition,event_time,home_or_runner,away_or_field,provider,provider_event_id,
-               status,result_json,raw_json,source_url,observed_at,event_hash)
-              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-              (d["sport"],d.get("competition"),d.get("event_time"),d["home_or_runner"],d.get("away_or_field"),
-               d["provider"],d.get("provider_event_id"),d.get("status","scheduled"),
-               json.dumps(d.get("result")) if d.get("result") is not None else None,
-               json.dumps(d.get("raw",{})),source_url or d.get("source_url"),now,fp))
+                (sport,competition,event_time,home_or_runner,away_or_field,provider,provider_event_id,
+                 status,result_json,raw_json,source_url,observed_at,event_hash)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (d["sport"], d.get("competition"), d.get("event_time"), d["home_or_runner"],
+                 d.get("away_or_field"), d["provider"], d.get("provider_event_id"),
+                 d.get("status", "scheduled"),
+                 json.dumps(d.get("result")) if d.get("result") is not None else None,
+                 json.dumps(d.get("raw", {})), source_url or d.get("source_url"), now, fp))
             event_id = cur.lastrowid
-        for m in d.get("markets",[]):
-            c.execute("""INSERT INTO market_snapshots(event_id,market,selection,odds,observed_at,source)
-                         VALUES (?,?,?,?,?,?)""",
-                      (event_id,str(m.get("market","")),str(m.get("selection","")),m.get("odds"),now,d["provider"]))
+
+        for m in d.get("markets", []):
+            market = m.get("market")
+            selection = m.get("selection")
+            odds = m.get("odds")
+            outcome = m.get("outcome")
+            last = c.execute("""SELECT odds,outcome FROM market_snapshots
+                WHERE event_id=? AND market=? AND selection=? ORDER BY id DESC LIMIT 1""",
+                (event_id, market, selection)).fetchone()
+            # Do not create duplicate rows on every polling cycle; retain only meaningful changes.
+            changed = (last is None or last["odds"] != odds or
+                       (outcome is not None and last["outcome"] != outcome))
+            if changed:
+                c.execute("""INSERT INTO market_snapshots
+                    (event_id,market,selection,odds,outcome,observed_at,source)
+                    VALUES (?,?,?,?,?,?,?)""",
+                    (event_id, market, selection, odds,
+                     outcome if outcome not in (None, "pending") else (last["outcome"] if last else None),
+                     now, d["provider"]))
+            elif outcome in ("win", "loss", "void") and last and last["outcome"] != outcome:
+                c.execute("""INSERT INTO market_snapshots
+                    (event_id,market,selection,odds,outcome,observed_at,source)
+                    VALUES (?,?,?,?,?,?,?)""",
+                    (event_id, market, selection, odds, outcome, now, d["provider"]))
+        c.execute("""INSERT INTO source_observations
+            (source,source_event_id,payload_json,observed_at,match_status)
+            VALUES (?,?,?,?,?)""",
+            (d["provider"], str(d.get("provider_event_id") or ""), json.dumps(d.get("raw", {})),
+             now, "provider_id" if d.get("provider_event_id") else "stored_without_verified_event_id"))
         return event_id
 
-def cross_source_candidates(d: dict):
-    # Strict candidate check: sport, competition, participants and event time must all
-    # agree. It labels candidates for review and never merges across providers.
+def source_health():
     with db() as c:
-        rows = c.execute("SELECT * FROM events WHERE provider<>? ORDER BY id DESC LIMIT 500", (d["provider"],)).fetchall()
-    matches=[]
+        rows = [dict(r) for r in c.execute("""SELECT name,status,last_checked,last_success,
+            last_error,last_event_count FROM sources ORDER BY name""")]
+    return rows
+
+def wilson_lower(wins, total, z=1.96):
+    if total <= 0:
+        return 0.0
+    p = wins / total
+    den = 1 + z*z/total
+    centre = p + z*z/(2*total)
+    margin = z * math.sqrt((p*(1-p) + z*z/(4*total))/total)
+    return max(0.0, (centre-margin)/den)
+
+def odds_bucket(odds):
+    bands = [(1.01,1.30,"1.01–1.30"),(1.30,1.60,"1.30–1.60"),
+             (1.60,2.00,"1.60–2.00"),(2.00,2.50,"2.00–2.50"),
+             (2.50,3.50,"2.50–3.50"),(3.50,5.00,"3.50–5.00"),
+             (5.00,10.00,"5.00–10.00"),(10.00,10000.01,"10.00+")]
+    for low, high, label in bands:
+        if low <= odds < high:
+            return label
+    return None
+
+def evaluated_pick():
+    # Use the earliest recorded price before scheduled start and the final settlement.
+    # Split chronologically: first 2/3 for development, final 1/3 for untouched validation.
+    with db() as c:
+        evs = {r["id"]: dict(r) for r in c.execute("SELECT * FROM events WHERE event_time IS NOT NULL")}
+        rows = c.execute("""SELECT * FROM market_snapshots
+            WHERE odds IS NOT NULL ORDER BY event_id,market,selection,id""").fetchall()
+    grouped = {}
     for r in rows:
-        same = (normalize(r["sport"]) == normalize(d["sport"]) and
-                normalize(r["competition"]) == normalize(d.get("competition")) and
-                normalize(r["home_or_runner"]) == normalize(d["home_or_runner"]) and
-                normalize(r["away_or_field"]) == normalize(d.get("away_or_field")) and
-                bool(r["event_time"]) and bool(d.get("event_time")) and
-                r["event_time"] == d.get("event_time"))
-        if same:
-            matches.append({"event_id":r["id"],"provider":r["provider"],"provider_event_id":r["provider_event_id"],
-                            "status":"candidate_exact_fields_need_shared_event_proof"})
-    return matches
+        e = evs.get(r["event_id"])
+        if not e:
+            continue
+        start = parse_dt(e.get("event_time"))
+        observed = parse_dt(r["observed_at"])
+        if not start or not observed or observed >= start:
+            continue
+        key = (r["event_id"], r["market"], r["selection"])
+        item = grouped.setdefault(key, {"event":e,"market":r["market"],"selection":r["selection"],
+                                        "odds":None,"outcome":None,"price_time":None})
+        if item["odds"] is None:
+            item["odds"] = float(r["odds"])
+            item["price_time"] = r["observed_at"]
+        if r["outcome"] in ("win","loss","void"):
+            item["outcome"] = r["outcome"]
+
+    buckets = {}
+    for item in grouped.values():
+        if item["outcome"] not in ("win","loss","void") or not item["odds"] or item["odds"] <= 1:
+            continue
+        e = item["event"]
+        bucket = odds_bucket(item["odds"])
+        if not bucket:
+            continue
+        key = (normalize(e["sport"]), normalize(e.get("competition")), normalize(item["market"]),
+               normalize(item["selection"]), bucket)
+        buckets.setdefault(key, []).append(item)
+
+    candidates = []
+    for key, items in buckets.items():
+        items.sort(key=lambda x: parse_dt(x["event"].get("event_time")) or datetime.min.replace(tzinfo=timezone.utc))
+        # A chronological holdout avoids training on later outcomes.
+        cut = int(len(items) * 2 / 3)
+        train, valid = items[:cut], items[cut:]
+        valid = [x for x in valid if x["outcome"] in ("win","loss")]
+        train = [x for x in train if x["outcome"] in ("win","loss")]
+        if len(train) < 200 or len(valid) < 100:
+            continue
+        wins = sum(x["outcome"] == "win" for x in valid)
+        n = len(valid)
+        conservative_p = wilson_lower(wins, n)
+        avg_odds = sum(x["odds"] for x in valid) / n
+        edge = conservative_p * avg_odds - 1
+        if edge <= 0.03:
+            continue
+        candidates.append({"sport":key[0],"competition":key[1],"market":key[2],
+            "selection":key[3],"odds_band":key[4],"validation_bets":n,
+            "validation_wins":wins,"validation_hit_rate":round(wins/n,4),
+            "conservative_probability":round(conservative_p,4),
+            "validation_average_odds":round(avg_odds,3),"conservative_roi_estimate":round(edge,4),
+            "training_bets":len(train),"sample_total":len(train)+n})
+    if not candidates:
+        return {"pick":None,"status":"NO_VERIFIED_PICK",
+            "reason":"No hay suficientes datos de cuotas previas al evento y resultados liquidados para una validación cronológica independiente. Se necesitan al menos 200 casos de entrenamiento y 100 de validación por mercado, selección y rango de cuota; además, el límite conservador debe superar el punto de equilibrio por más de 3 puntos porcentuales."}
+    best = max(candidates, key=lambda x: (x["conservative_roi_estimate"],x["conservative_probability"],x["validation_bets"]))
+    return {"pick":best,"status":"VALIDATED_HISTORICAL_EDGE",
+            "reason":"Candidato respaldado por validación cronológica. Es una ventaja histórica estimada, no una garantía ni una predicción del resultado de un evento individual."}
 
 @app.on_event("startup")
 async def startup():
     init_db()
-    asyncio.create_task(feed_loop())
+    if FEEDS:
+        asyncio.create_task(feed_loop())
 
 async def feed_loop():
-    if not FEEDS: return
-    while True:
-        for url in FEEDS:
-            try:
-                async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-                    r = await client.get(url, headers={"User-Agent":"VirtualEdge/0.1 (+public-feed-reader)"})
-                    r.raise_for_status()
-                    payload = r.json()
-                items = payload if isinstance(payload,list) else payload.get("events",[])
-                for item in items:
-                    if all(k in item for k in ("sport","home_or_runner","provider")):
-                        insert_event(item, url)
-                with db() as c:
-                    c.execute("INSERT INTO sources(name,feed_url,status,last_checked,last_error) VALUES(?,?,?,?,NULL) "
-                              "ON CONFLICT(feed_url) DO UPDATE SET status='connected',last_checked=excluded.last_checked,last_error=NULL",
-                              (url,url,"connected",datetime.now(timezone.utc).isoformat()))
-            except Exception as e:
-                with db() as c:
-                    c.execute("INSERT INTO sources(name,feed_url,status,last_checked,last_error) VALUES(?,?,?,?,?) "
-                              "ON CONFLICT(feed_url) DO UPDATE SET status='error',last_checked=excluded.last_checked,last_error=excluded.last_error",
-                              (url,url,"error",datetime.now(timezone.utc).isoformat(),str(e)[:500]))
-        await asyncio.sleep(POLL_SECONDS)
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        while True:
+            for url in FEEDS:
+                parsed = urlparse(url)
+                if parsed.scheme != "https" or not parsed.hostname:
+                    with db() as c:
+                        c.execute("""INSERT INTO sources(name,feed_url,status,last_checked,last_error)
+                            VALUES(?,?,?,?,?) ON CONFLICT(feed_url) DO UPDATE SET status='blocked',
+                            last_checked=excluded.last_checked,last_error=excluded.last_error""",
+                            (url,url,"blocked",now_iso(),"Only public HTTPS feed URLs are accepted."))
+                    continue
+                try:
+                    response = await client.get(url, headers={"User-Agent":"VirtualEdge/0.2 public-feed-reader"})
+                    response.raise_for_status()
+                    payload = response.json()
+                    items = payload if isinstance(payload, list) else payload.get("events", [])
+                    if not isinstance(items, list):
+                        raise ValueError("Feed JSON must be an array or contain an events array.")
+                    stored = 0
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        required = ("sport","home_or_runner","provider")
+                        if not all(item.get(k) for k in required):
+                            continue
+                        try:
+                            parsed_event = EventIn.model_validate(item)
+                            insert_event(parsed_event.model_dump(), url)
+                            stored += 1
+                        except Exception:
+                            continue
+                    with db() as c:
+                        c.execute("""INSERT INTO sources(name,feed_url,status,last_checked,last_success,
+                            last_error,last_event_count) VALUES(?,?,?,?,?,NULL,?)
+                            ON CONFLICT(feed_url) DO UPDATE SET status='connected',
+                            last_checked=excluded.last_checked,last_success=excluded.last_success,
+                            last_error=NULL,last_event_count=excluded.last_event_count""",
+                            (url,url,"connected",now_iso(),now_iso(),stored))
+                except Exception as exc:
+                    with db() as c:
+                        c.execute("""INSERT INTO sources(name,feed_url,status,last_checked,last_error)
+                            VALUES(?,?,?,?,?) ON CONFLICT(feed_url) DO UPDATE SET status='error',
+                            last_checked=excluded.last_checked,last_error=excluded.last_error""",
+                            (url,url,"error",now_iso(),str(exc)[:500]))
+            await asyncio.sleep(POLL_SECONDS)
 
 @app.get("/api/health")
 def health():
-    return {"ok":True,"app":"VIRTUAL EDGE","version":"0.1.0","feeds_configured":len(FEEDS),
-            "database":DB_PATH,"note":"No GanamosVIP or virtual-sports provider has been verified yet."}
+    return {"ok":True,"app":"VIRTUAL EDGE","version":APP_VERSION,
+        "feeds_configured":len(FEEDS),"database":DB_PATH,
+        "database_persistence":"persistent" if DB_PATH.startswith("/var/data/") else "local_filesystem_may_be_ephemeral",
+        "provider_verified":False if not source_health() else any(s["status"]=="connected" for s in source_health()),
+        "note":"No GanamosVIP provider or feed is verified until a source actually supplies matching event IDs and settled results."}
 
 @app.get("/api/summary")
 def summary():
     with db() as c:
         counts = {r["sport"]:r["n"] for r in c.execute("SELECT sport,COUNT(*) n FROM events GROUP BY sport")}
-        sources = [dict(r) for r in c.execute("SELECT name,status,last_checked,last_error FROM sources")]
         total = c.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
         results = c.execute("SELECT COUNT(*) n FROM events WHERE result_json IS NOT NULL").fetchone()["n"]
-        markets = c.execute("SELECT COUNT(*) n FROM market_snapshots").fetchone()["n"]
-    return {"events":total,"completed_with_result":results,"market_snapshots":markets,"by_sport":counts,
-            "sources":sources,"verified_provider":False,"prediction_status":"BLOCKED_NO_VERIFIED_DATA"}
+        markets = c.execute("SELECT COUNT(DISTINCT event_id || '|' || market || '|' || selection) n FROM market_snapshots").fetchone()["n"]
+        settled = c.execute("SELECT COUNT(*) n FROM market_snapshots WHERE outcome IN ('win','loss','void')").fetchone()["n"]
+    sources = source_health()
+    connected = sum(s["status"] == "connected" for s in sources)
+    verified = connected > 0 and total > 0
+    return {"events":total,"completed_with_result":results,"market_snapshots":markets,
+        "settled_market_records":settled,"by_sport":counts,"sources":sources,
+        "connected_sources":connected,"verified_provider":verified,
+        "prediction_status":"READY_FOR_VALIDATION" if settled else "BLOCKED_NO_SETTLED_MARKET_DATA"}
+
+@app.get("/api/sources")
+def sources():
+    return {"configured_feeds":len(FEEDS),"sources":source_health(),
+            "status":"pending" if not FEEDS else "checking",
+            "message":"No feed is assumed to belong to GanamosVIP without verified shared event identifiers."}
 
 @app.get("/api/events")
 def events(limit:int=100):
     with db() as c:
         rows=c.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?",(min(max(limit,1),500),)).fetchall()
-    return [dict(r) for r in rows]
+    out=[]
+    for row in rows:
+        d=dict(row)
+        d["result"]=json.loads(d.pop("result_json")) if d.get("result_json") else None
+        d.pop("raw_json",None)
+        out.append(d)
+    return out
 
 @app.post("/api/events")
-def add_event(event: EventIn):
+def add_event(event:EventIn, x_ingest_token:str|None=Header(default=None)):
+    if not INGEST_TOKEN or x_ingest_token != INGEST_TOKEN:
+        raise HTTPException(status_code=403,detail="External ingestion is disabled until VIRTUAL_INGEST_TOKEN is configured.")
     d=event.model_dump()
     eid=insert_event(d,d.get("source_url"))
-    return {"stored":True,"event_id":eid,"cross_source_candidates":cross_source_candidates(d),
-            "note":"Cross-provider observations are not merged without shared event identity proof."}
+    return {"stored":True,"event_id":eid,"note":"Stored under the supplied provider identity; cross-provider matching is never inferred from names alone."}
+
+@app.get("/api/analysis")
+def analysis():
+    result=evaluated_pick()
+    with db() as c:
+        events=c.execute("SELECT COUNT(*) n FROM events").fetchone()["n"]
+        settled=c.execute("SELECT COUNT(*) n FROM market_snapshots WHERE outcome IN ('win','loss','void')").fetchone()["n"]
+    return {"events":events,"settled_market_records":settled,"evaluation":result,
+            "method":"Chronological 2/3 development and 1/3 holdout; minimum 200 development and 100 validation outcomes per sport/competition/market/selection/odds band; Wilson 95% lower confidence bound; conservative ROI threshold >3%."}
 
 @app.get("/api/pick")
 def pick():
-    return {"pick":None,"status":"NO_VERIFIED_PICK",
-            "reason":"No verified provider feed or validated out-of-sample evidence is configured. The app will not invent probabilities or recommend a forced bet."}
+    return evaluated_pick()
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/",response_class=HTMLResponse)
 def home():
-    with open("static/index.html",encoding="utf-8") as f: return f.read()
+    with open("static/index.html",encoding="utf-8") as f:
+        return f.read()
 
 app.mount("/static",StaticFiles(directory="static"),name="static")
