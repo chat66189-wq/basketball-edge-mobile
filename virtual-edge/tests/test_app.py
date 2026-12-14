@@ -105,7 +105,7 @@ def test_pwa_service_worker_has_root_scope(monkeypatch, tmp_path):
     response = client.get("/sw.js")
     assert response.status_code == 200
     assert response.headers.get("service-worker-allowed") == "/"
-    assert "virtual-edge-shell-v03" in response.text
+    assert "virtual-edge-shell-v05" in response.text
 
 
 def test_ingestion_is_closed_without_token(monkeypatch, tmp_path):
