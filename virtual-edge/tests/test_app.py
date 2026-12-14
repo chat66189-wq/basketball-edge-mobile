@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 from pydantic import ValidationError
+from fastapi.testclient import TestClient
 
 import app as ve
 
@@ -95,3 +96,20 @@ def test_quote_bands_and_conservative_probability():
     assert ve.odds_bucket(1.30) == "1.30–1.60"
     assert ve.wilson_lower(80, 100) < 0.80
     assert ve.wilson_lower(0, 0) == 0.0
+
+
+def test_pwa_service_worker_has_root_scope(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    client = TestClient(ve.app)
+    response = client.get("/sw.js")
+    assert response.status_code == 200
+    assert response.headers.get("service-worker-allowed") == "/"
+    assert "virtual-edge-shell-v03" in response.text
+
+
+def test_ingestion_is_closed_without_token(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    monkeypatch.setattr(ve, "INGEST_TOKEN", "")
+    client = TestClient(ve.app)
+    response = client.post("/api/events", json=sample_event())
+    assert response.status_code == 403
