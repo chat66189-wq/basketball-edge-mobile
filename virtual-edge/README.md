@@ -21,7 +21,9 @@ Los outcomes admitidos son `win`, `loss`, `void` y `pending`. Las cuotas deben c
 - Los eventos de distintos proveedores no se fusionan por similitud de nombres.
 - Se evitan snapshots duplicados si la cuota/resultado no cambió.
 
-El motor solo devuelve un pick si además existe un evento futuro con ese mercado, selección y rango de cuota ofrecidos por el proveedor verificado.\n\n## Motor estadístico
+El motor solo devuelve un pick si además existe un evento futuro con ese mercado, selección, línea y rango de cuota ofrecidos por un proveedor configurado como confiable. La cuota debe haberse capturado en los últimos 60 segundos (ajustable con `VIRTUAL_MAX_QUOTE_AGE_SECONDS`). Una fuente accesible no equivale a una fuente verificada.
+
+## Motor estadístico
 - Agrupa por deporte, competición, mercado, selección, línea y rango de cuota.
 - Exige identificador estable de evento y fecha ISO 8601 con zona horaria.
 - Rechaza datos incompletos y diferencia feeds accesibles de proveedores verificados.
