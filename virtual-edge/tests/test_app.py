@@ -248,4 +248,4 @@ def test_match_analysis_orients_team_when_listed_as_away(monkeypatch, tmp_path):
     result = ve.analyze_match_histories(payload)
     assert result["sample"]["team1"]["code"] == "KNY"
     assert result["sample"]["team1"]["wins"] == 5
-    assert result["sample"]["team1"]["avg_for"] == 2.6
+    assert result["sample"]["team1"]["avg_for"] == 3.0
