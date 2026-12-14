@@ -13,6 +13,7 @@ DB_PATH = os.getenv("VIRTUAL_EDGE_DB", "virtual_edge.sqlite3")
 FEEDS = [x.strip() for x in os.getenv("VIRTUAL_FEEDS", "").split(",") if x.strip()]
 POLL_SECONDS = max(30, int(os.getenv("VIRTUAL_POLL_SECONDS", "90")))
 INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
+TRUSTED_PROVIDERS = {x.strip() for x in os.getenv("VIRTUAL_TRUSTED_PROVIDERS", "").split(",") if x.strip()}
 APP_VERSION = "0.2.0"
 app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
@@ -232,9 +233,12 @@ def evaluated_pick():
 
     buckets = {}
     for item in grouped.values():
+        e = item["event"]
+        # External datasets are not assumed to represent GanamosVIP.
+        if not TRUSTED_PROVIDERS or e.get("provider") not in TRUSTED_PROVIDERS or not e.get("provider_event_id"):
+            continue
         if item["outcome"] not in ("win","loss","void") or not item["odds"] or item["odds"] <= 1:
             continue
-        e = item["event"]
         bucket = odds_bucket(item["odds"])
         if not bucket:
             continue
@@ -266,8 +270,8 @@ def evaluated_pick():
             "validation_average_odds":round(avg_odds,3),"conservative_roi_estimate":round(edge,4),
             "training_bets":len(train),"sample_total":len(train)+n})
     if not candidates:
-        return {"pick":None,"status":"NO_VERIFIED_PICK",
-            "reason":"No hay suficientes datos de cuotas previas al evento y resultados liquidados para una validación cronológica independiente. Se necesitan al menos 200 casos de entrenamiento y 100 de validación por mercado, selección y rango de cuota; además, el límite conservador debe superar el punto de equilibrio por más de 3 puntos porcentuales."}
+        reason = ("No hay ningún proveedor configurado y verificado expresamente para GanamosVIP. No se usarán datos de otras casas como si fueran los mismos eventos." if not TRUSTED_PROVIDERS else "No hay suficientes datos de cuotas previas al evento y resultados liquidados para una validación cronológica independiente. Se necesitan al menos 200 casos de entrenamiento y 100 de validación por mercado, selección y rango de cuota; además, el límite conservador debe superar el punto de equilibrio por más de 3 puntos porcentuales.")
+        return {"pick":None,"status":"NO_VERIFIED_PICK","reason":reason}
     best = max(candidates, key=lambda x: (x["conservative_roi_estimate"],x["conservative_probability"],x["validation_bets"]))
     return {"pick":best,"status":"VALIDATED_HISTORICAL_EDGE",
             "reason":"Candidato respaldado por validación cronológica. Es una ventaja histórica estimada, no una garantía ni una predicción del resultado de un evento individual."}
@@ -331,8 +335,9 @@ def health():
         "feeds_configured":len(FEEDS),"database":DB_PATH,
         "database_persistence":"persistent" if DB_PATH.startswith("/var/data/") else "local_filesystem_may_be_ephemeral",
         "feeds_connected":sum(s["status"]=="connected" for s in source_health()),
+        "trusted_providers_configured":len(TRUSTED_PROVIDERS),
         "provider_verified":False,
-        "note":"A reachable feed is not proof that it belongs to GanamosVIP; matching event IDs and settlement evidence are still required."}
+        "note":"A reachable feed is not proof that it belongs to GanamosVIP; trusted provider IDs and event IDs must be explicitly verified."}
 
 @app.get("/api/summary")
 def summary():
@@ -347,7 +352,8 @@ def summary():
     return {"events":total,"completed_with_result":results,"market_snapshots":markets,
         "settled_market_records":settled,"by_sport":counts,"sources":sources,
         "connected_sources":connected,"feeds_connected":connected,"verified_provider":False,
-        "prediction_status":"READY_FOR_VALIDATION" if settled else "BLOCKED_NO_SETTLED_MARKET_DATA"}
+        "trusted_providers_configured":len(TRUSTED_PROVIDERS),
+        "prediction_status":"READY_FOR_VALIDATION" if settled and TRUSTED_PROVIDERS else "BLOCKED_NO_VERIFIED_PROVIDER_OR_SETTLED_MARKET_DATA"}
 
 @app.get("/api/sources")
 def sources():
