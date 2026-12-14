@@ -15,7 +15,7 @@ POLL_SECONDS = max(10, int(os.getenv("VIRTUAL_POLL_SECONDS", "15")))
 MAX_QUOTE_AGE_SECONDS = max(10, int(os.getenv("VIRTUAL_MAX_QUOTE_AGE_SECONDS", "60")))
 INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
 TRUSTED_PROVIDERS = {x.strip() for x in os.getenv("VIRTUAL_TRUSTED_PROVIDERS", "").split(",") if x.strip()}
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
 @contextmanager
@@ -440,6 +440,37 @@ def sources():
     return {"configured_feeds":len(FEEDS),"sources":source_health(),
             "status":"not_configured" if not FEEDS else "polling",
             "message":"No feed is assumed to belong to GanamosVIP without verified shared event identifiers."}
+
+@app.get("/api/integration-status")
+def integration_status():
+    # Public research status only. No provider identity is inferred from unrelated
+    # slots providers or from product similarity.
+    return {
+        "app_version": APP_VERSION,
+        "target": "https://ganamosvip.org/sport",
+        "target_access": "public_page_not_readable_by_this_runtime",
+        "provider_identity": "unverified",
+        "automatic_collection": "blocked_pending_authorized_event_feed_or_browser_capture",
+        "free_official_feed": "not_found",
+        "evidence": [
+            {
+                "finding": "GanamosVIP public provider listing identifies EGT Digital in its slots catalog only.",
+                "scope": "slots",
+                "usable_for_virtual_sports_attribution": False
+            },
+            {
+                "finding": "Sportradar documents virtual football and virtual dog racing feeds, but requires an access token.",
+                "scope": "third_party_virtual_sports",
+                "usable_without_credentials": False
+            },
+            {
+                "finding": "No exact provider ID, event ID namespace, or authorized public feed was verified for GanamosVIP sports.",
+                "scope": "GanamosVIP_sports",
+                "usable_for_event_matching": False
+            }
+        ],
+        "next_requirement": "An authorized view of the actual virtual event page or a public event feed is required before enabling collection."
+    }
 
 
 @app.get("/api/backup")
