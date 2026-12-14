@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Header
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -440,6 +440,32 @@ def sources():
     return {"configured_feeds":len(FEEDS),"sources":source_health(),
             "status":"not_configured" if not FEEDS else "polling",
             "message":"No feed is assumed to belong to GanamosVIP without verified shared event identifiers."}
+
+
+@app.get("/api/backup")
+def backup():
+    # Portable backup: exclude raw payloads and source URLs, which may contain
+    # provider-specific or sensitive metadata. Keep event IDs and every quote/outcome.
+    with db() as c:
+        event_rows = c.execute("""SELECT id,sport,competition,event_time,home_or_runner,
+            away_or_field,provider,provider_event_id,status,result_json,observed_at,event_hash
+            FROM events ORDER BY id""").fetchall()
+        market_rows = c.execute("""SELECT id,event_id,market,selection,line,odds,outcome,
+            observed_at,last_seen_at,source FROM market_snapshots ORDER BY id""").fetchall()
+    events_out = []
+    for row in event_rows:
+        item = dict(row)
+        item["result"] = json.loads(item.pop("result_json")) if item.get("result_json") else None
+        events_out.append(item)
+    payload = {
+        "format": "virtual-edge-backup",
+        "version": 1,
+        "created_at": now_iso(),
+        "events": events_out,
+        "market_snapshots": [dict(row) for row in market_rows],
+    }
+    filename = "virtual-edge-backup-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + ".json"
+    return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 @app.get("/api/events")
 def events(limit:int=100):
