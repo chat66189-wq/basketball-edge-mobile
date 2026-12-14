@@ -135,12 +135,49 @@ def poisson_probs(lam, max_goals=12):
     probs[-1] += tail
     return probs
 
+def orient_history_for_team(raw_text: str, requested_code: str):
+    """
+    Convierte cada resultado a la perspectiva del equipo solicitado.
+    GanamosVIP puede mostrar al equipo del historial como local o visitante.
+    """
+    parsed, _warnings = parse_team_history_text(raw_text)
+    code = requested_code.strip().upper()
+    oriented = []
+    for row in parsed:
+        first = row["team"].upper()
+        second = row["opponent"].upper()
+        if first == code:
+            team_score = row["team_score"]
+            opponent_score = row["opponent_score"]
+            opponent = second
+        elif second == code:
+            team_score = row["opponent_score"]
+            opponent_score = row["team_score"]
+            opponent = first
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail=f"El cuadro de {code} contiene un partido ({first} vs {second}) en el que no aparece ese equipo. Revisá que hayas pegado el historial correcto."
+            )
+        result = "W" if team_score > opponent_score else "L" if team_score < opponent_score else "D"
+        key = "|".join((code, normalize(opponent), str(team_score), str(opponent_score),
+                        row["match_date"], row["match_time"]))
+        oriented.append({
+            **row,
+            "team": code,
+            "opponent": opponent,
+            "team_score": team_score,
+            "opponent_score": opponent_score,
+            "result": result,
+            "fingerprint": hashlib.sha256(key.encode()).hexdigest()
+        })
+    return oriented
+
+
 def analyze_match_histories(payload: MatchAnalysisIn):
-    h1, w1 = parse_team_history_text(payload.history1)
-    h2, w2 = parse_team_history_text(payload.history2)
+    h1 = orient_history_for_team(payload.history1, payload.team1)
+    h2 = orient_history_for_team(payload.history2, payload.team2)
     for code, rows in ((payload.team1, h1), (payload.team2, h2)):
-        if any(x["team"] != code for x in rows):
-            raise HTTPException(status_code=422, detail=f"El cuadro de {code} contiene un historial identificado con otro código de equipo.")
         if len(rows) != 5:
             raise HTTPException(status_code=422, detail=f"El historial de {code} debe contener exactamente 5 partidos reconocibles; se detectaron {len(rows)}.")
     # Persist each team's own five-match perspective; natural fingerprints prevent repeat imports.
