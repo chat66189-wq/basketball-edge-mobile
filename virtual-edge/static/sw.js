@@ -1,4 +1,4 @@
-const CACHE_NAME = "virtual-edge-shell-v04";
+const CACHE_NAME = "virtual-edge-shell-v05";
 const SHELL = ["/", "/static/manifest.webmanifest", "/static/icon.svg"];
 
 self.addEventListener("install", event => {
