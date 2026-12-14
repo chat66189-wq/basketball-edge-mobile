@@ -15,7 +15,7 @@ POLL_SECONDS = max(10, int(os.getenv("VIRTUAL_POLL_SECONDS", "15")))
 MAX_QUOTE_AGE_SECONDS = max(10, int(os.getenv("VIRTUAL_MAX_QUOTE_AGE_SECONDS", "60")))
 INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
 TRUSTED_PROVIDERS = {x.strip() for x in os.getenv("VIRTUAL_TRUSTED_PROVIDERS", "").split(",") if x.strip()}
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"
 app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
 @contextmanager
@@ -54,6 +54,14 @@ def event_fingerprint(d):
 def init_db():
     with db() as c:
         c.executescript("""
+        CREATE TABLE IF NOT EXISTS team_history(
+          id INTEGER PRIMARY KEY, team TEXT NOT NULL, opponent TEXT NOT NULL,
+          team_score INTEGER NOT NULL, opponent_score INTEGER NOT NULL,
+          result TEXT NOT NULL, match_date TEXT NOT NULL, match_time TEXT NOT NULL,
+          match_datetime TEXT NOT NULL, fingerprint TEXT NOT NULL UNIQUE,
+          imported_at TEXT NOT NULL, raw_text TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_team_history_team_time ON team_history(team,match_datetime);
         CREATE TABLE IF NOT EXISTS sources(
           id INTEGER PRIMARY KEY, name TEXT NOT NULL, feed_url TEXT UNIQUE,
           status TEXT NOT NULL DEFAULT 'unverified', last_checked TEXT,
@@ -93,6 +101,9 @@ def init_db():
         for name, decl in (("last_success", "TEXT"), ("last_event_count", "INTEGER DEFAULT 0")):
             if name not in source_cols:
                 c.execute("ALTER TABLE sources ADD COLUMN " + name + " " + decl)
+
+class HistoryImportIn(BaseModel):
+    text: str = Field(min_length=1, max_length=100000)
 
 class MarketIn(BaseModel):
     market: str = Field(min_length=1, max_length=120)
@@ -472,6 +483,80 @@ def integration_status():
         "next_requirement": "An authorized view of the actual virtual event page or a public event feed is required before enabling collection."
     }
 
+
+
+def parse_team_history_text(raw_text: str):
+    import re
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{2,16})\\s+"
+        r"(\\d{1,2})\\s+([A-Za-z0-9_-]{2,16})\\s+(\\d{1,2})\\s+"
+        r"([WDL])\\s+(\\d{1,2}\\.\\d{2})\\s+(\\d{2}:\\d{2})(?!\\d)",
+        re.IGNORECASE
+    )
+    matches = list(pattern.finditer(raw_text))
+    if not matches:
+        raise HTTPException(status_code=422, detail="No se reconocieron resultados. Pegá el historial completo: equipo, goles, rival, goles, W/D/L, fecha y hora.")
+    parsed, warnings = [], []
+    year = datetime.now(timezone.utc).year
+    for m in matches:
+        team, a, opponent, b, shown, date_part, time_part = m.groups()
+        a, b = int(a), int(b)
+        day, month = map(int, date_part.split("."))
+        hour, minute = map(int, time_part.split(":"))
+        try:
+            dt = datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
+        except ValueError:
+            warnings.append("Se omitió un registro con fecha u hora inválida.")
+            continue
+        derived = "W" if a > b else "L" if a < b else "D"
+        if derived != shown.upper():
+            warnings.append(f"El marcador de {team} vs {opponent} no coincide con W/D/L; se tomó el marcador.")
+        key = "|".join((normalize(team), normalize(opponent), str(a), str(b), date_part, time_part))
+        parsed.append({"team":team.upper(),"opponent":opponent.upper(),"team_score":a,
+            "opponent_score":b,"result":derived,"match_date":date_part,"match_time":time_part,
+            "match_datetime":dt.isoformat(),"fingerprint":hashlib.sha256(key.encode()).hexdigest()})
+    if not parsed:
+        raise HTTPException(status_code=422, detail="No se pudieron interpretar fechas y horarios del historial.")
+    return parsed, warnings
+
+@app.post("/api/history/import")
+def import_team_history(payload: HistoryImportIn):
+    parsed, warnings = parse_team_history_text(payload.text)
+    inserted = duplicates = 0
+    with db() as c:
+        for x in parsed:
+            cur = c.execute("""INSERT OR IGNORE INTO team_history
+                (team,opponent,team_score,opponent_score,result,match_date,match_time,
+                 match_datetime,fingerprint,imported_at,raw_text)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (x["team"],x["opponent"],x["team_score"],x["opponent_score"],x["result"],
+                 x["match_date"],x["match_time"],x["match_datetime"],x["fingerprint"],now_iso(),payload.text))
+            if cur.rowcount: inserted += 1
+            else: duplicates += 1
+        teams = sorted({x["team"] for x in parsed})
+        counts = {t:c.execute("SELECT COUNT(*) n FROM team_history WHERE team=?",(t,)).fetchone()["n"] for t in teams}
+    return {"ok":True,"recognized":len(parsed),"inserted":inserted,"duplicates":duplicates,
+            "teams":teams,"saved_by_team":counts,"warnings":warnings}
+
+@app.get("/api/history")
+def team_history(team: str | None = None, limit: int = 200):
+    limit = min(max(limit,1),1000)
+    with db() as c:
+        if team:
+            rows = c.execute("""SELECT team,opponent,team_score,opponent_score,result,
+                match_date,match_time,match_datetime,imported_at FROM team_history
+                WHERE team=? ORDER BY match_datetime DESC,id DESC LIMIT ?""",(team.strip().upper(),limit)).fetchall()
+        else:
+            rows = c.execute("""SELECT team,opponent,team_score,opponent_score,result,
+                match_date,match_time,match_datetime,imported_at FROM team_history
+                ORDER BY match_datetime DESC,id DESC LIMIT ?""",(limit,)).fetchall()
+        stats = c.execute("""SELECT team,COUNT(*) matches,
+            SUM(CASE WHEN result='W' THEN 1 ELSE 0 END) wins,
+            SUM(CASE WHEN result='D' THEN 1 ELSE 0 END) draws,
+            SUM(CASE WHEN result='L' THEN 1 ELSE 0 END) losses,
+            SUM(team_score) goals_for,SUM(opponent_score) goals_against
+            FROM team_history GROUP BY team ORDER BY team""").fetchall()
+    return {"matches":[dict(x) for x in rows],"teams":[dict(x) for x in stats]}
 
 @app.get("/api/backup")
 def backup():
