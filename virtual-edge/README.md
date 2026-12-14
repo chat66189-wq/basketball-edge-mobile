@@ -1,21 +1,46 @@
-# VIRTUAL EDGE
+# VIRTUAL EDGE 0.2
 
-Backend/PWA inicial para recopilar y auditar datos de deportes virtuales.
+Motor de captura, auditoría y validación estadística de fútbol virtual y carreras virtuales.
 
-## Estado honesto de la integración
-GanamosVIP no ha sido confirmado públicamente como usuario de un proveedor concreto y no hay un feed/API verificado configurado. Por eso esta versión no hace scraping de páginas protegidas, no usa credenciales de la cuenta, no fusiona eventos por parecido de nombres y no genera picks sin datos.
+## Integración real
+El colector acepta únicamente feeds JSON públicos/autorizados configurados en `VIRTUAL_FEEDS`. No adivina endpoints, no elude autenticación, CAPTCHA o controles de acceso y no afirma que una fuente pertenece a GanamosVIP sin evidencia de identidad compartida.
 
-## Feed JSON admitido
-Configurar `VIRTUAL_FEEDS` en Render con una o más URL públicas autorizadas, separadas por coma. Cada URL debe devolver un array JSON o un objeto con `events`. Cada evento debe incluir `sport`, `home_or_runner` y `provider`; se recomienda `provider_event_id`, `competition`, `event_time`, `away_or_field`, `status`, `result`, `markets`, `raw`.
+Cada evento debe incluir:
+- `sport`, `home_or_runner`, `provider`
+- `provider_event_id` (obligatorio para identificar el evento con fiabilidad)
+- `competition`, `event_time` en ISO 8601 UTC
+- `away_or_field`, `status`, `result`, `markets`, `raw`
 
-Los mercados se representan como `{"market":"1X2","selection":"home","odds":2.1}`. El colector registra cada captura y conserva el proveedor. Los IDs de evento se usan para actualizar el mismo evento dentro del proveedor. Los eventos de distintos proveedores nunca se fusionan automáticamente sin prueba de identidad compartida.
+Ejemplo de mercado:
+`{"market":"1X2","selection":"home","odds":2.10,"outcome":"win"}`
+Los outcomes admitidos son `win`, `loss`, `void` y `pending`. Las cuotas deben capturarse antes del inicio del evento; los resultados deben enviarse cuando estén liquidados.
+
+## Protección
+- `POST /api/events` está bloqueado salvo que se configure `VIRTUAL_INGEST_TOKEN`; se envía mediante el encabezado `X-Ingest-Token`.
+- El colector automático solo acepta URLs HTTPS.
+- Los eventos de distintos proveedores no se fusionan por similitud de nombres.
+- Se evitan snapshots duplicados si la cuota/resultado no cambió.
+
+## Motor estadístico
+- Agrupa por deporte, competición, mercado, selección y rango de cuota.
+- Usa el primer precio observado antes del inicio.
+- Divide cronológicamente 2/3 para desarrollo y 1/3 para validación reservada.
+- Exige 200 observaciones de desarrollo y 100 de validación.
+- Calcula el límite inferior Wilson al 95% y exige ROI conservador estimado superior al 3%.
+- Se abstiene si no hay evidencia suficiente. No promete ganancias.
 
 ## Endpoints
 - `GET /api/health`
 - `GET /api/summary`
+- `GET /api/sources`
 - `GET /api/events`
-- `POST /api/events` para integrar un adaptador autorizado
-- `GET /api/pick` devuelve abstención mientras no exista evidencia validada
+- `GET /api/analysis`
+- `GET /api/pick`
+- `POST /api/events` (token requerido)
 
-## Deploy
-Runtime Python. Build: `pip install -r virtual-edge/requirements.txt`. Start: `cd virtual-edge && uvicorn app:app --host 0.0.0.0 --port $PORT`.
+## Despliegue
+Build: `pip install -r virtual-edge/requirements.txt`
+Start: `cd virtual-edge && uvicorn app:app --host 0.0.0.0 --port $PORT`
+
+## Persistencia
+Render Free no debe tratarse como almacenamiento histórico permanente. Para conservar el historial tras reinicios/redeploys se necesita un volumen persistente o una base de datos externa configurada.
