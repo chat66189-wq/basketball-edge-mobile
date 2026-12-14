@@ -200,11 +200,21 @@ def insert_event(d: dict, source_url=None):
                     (event_id,market,selection,line,odds,outcome,observed_at,source)
                     VALUES (?,?,?,?,?,?,?,?)""",
                     (event_id, market, selection, line, odds, outcome, now, d["provider"]))
-        c.execute("""INSERT INTO source_observations
-            (source,source_event_id,payload_json,observed_at,match_status)
-            VALUES (?,?,?,?,?)""",
-            (d["provider"], str(d.get("provider_event_id") or ""), json.dumps(d.get("raw", {})),
-             now, "provider_id" if d.get("provider_event_id") else "stored_without_verified_event_id"))
+        observation = json.dumps({
+            "raw": d.get("raw", {}),
+            "markets": d.get("markets", []),
+            "status": d.get("status"),
+            "result": d.get("result")
+        }, sort_keys=True, separators=(",", ":"))
+        source_event_id = str(d["provider_event_id"])
+        previous = c.execute("""SELECT payload_json FROM source_observations
+            WHERE source=? AND source_event_id=? ORDER BY id DESC LIMIT 1""",
+            (d["provider"], source_event_id)).fetchone()
+        if previous is None or previous["payload_json"] != observation:
+            c.execute("""INSERT INTO source_observations
+                (source,source_event_id,payload_json,observed_at,match_status)
+                VALUES (?,?,?,?,?)""",
+                (d["provider"], source_event_id, observation, now, "provider_id"))
         return event_id
 
 def source_health():
