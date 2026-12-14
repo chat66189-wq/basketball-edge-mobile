@@ -568,6 +568,9 @@ def backup():
             FROM events ORDER BY id""").fetchall()
         market_rows = c.execute("""SELECT id,event_id,market,selection,line,odds,outcome,
             observed_at,last_seen_at,source FROM market_snapshots ORDER BY id""").fetchall()
+        history_rows = c.execute("""SELECT team,opponent,team_score,opponent_score,result,
+            match_date,match_time,match_datetime,fingerprint,imported_at
+            FROM team_history ORDER BY id""").fetchall()
     events_out = []
     for row in event_rows:
         item = dict(row)
@@ -579,6 +582,7 @@ def backup():
         "created_at": now_iso(),
         "events": events_out,
         "market_snapshots": [dict(row) for row in market_rows],
+        "team_history": [dict(row) for row in history_rows],
     }
     filename = "virtual-edge-backup-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + ".json"
     return JSONResponse(payload, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
