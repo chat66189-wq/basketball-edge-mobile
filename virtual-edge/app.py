@@ -169,7 +169,7 @@ def analyze_match_histories(payload: MatchAnalysisIn):
         {"market":"Resultado final","selection":"Empate","probability":draw},
         {"market":"Resultado final","selection":payload.team2+" gana","probability":away_win},
         {"market":"Doble oportunidad","selection":payload.team1+" o empate (1X)","probability":home_win+draw},
-        {"market":"Doble oportunidad","selection":payload.team1 o payload.team2 if False else payload.team1+" o "+payload.team2+" (12)","probability":home_win+away_win},
+        {"market":"Doble oportunidad","selection":payload.team1+" o "+payload.team2+" (12)","probability":home_win+away_win},
         {"market":"Doble oportunidad","selection":"Empate o "+payload.team2+" (X2)","probability":draw+away_win},
         {"market":"Ambos equipos marcan","selection":"Sí","probability":btts},
         {"market":"Ambos equipos marcan","selection":"No","probability":1-btts},
