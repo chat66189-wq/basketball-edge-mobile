@@ -15,7 +15,7 @@ POLL_SECONDS = max(10, int(os.getenv("VIRTUAL_POLL_SECONDS", "15")))
 MAX_QUOTE_AGE_SECONDS = max(10, int(os.getenv("VIRTUAL_MAX_QUOTE_AGE_SECONDS", "60")))
 INGEST_TOKEN = os.getenv("VIRTUAL_INGEST_TOKEN", "")
 TRUSTED_PROVIDERS = {x.strip() for x in os.getenv("VIRTUAL_TRUSTED_PROVIDERS", "").split(",") if x.strip()}
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 app = FastAPI(title="VIRTUAL EDGE", version=APP_VERSION)
 
 @contextmanager
@@ -104,6 +104,129 @@ def init_db():
 
 class HistoryImportIn(BaseModel):
     text: str = Field(min_length=1, max_length=100000)
+
+
+class MatchAnalysisIn(BaseModel):
+    team1: str = Field(min_length=2, max_length=3)
+    team2: str = Field(min_length=2, max_length=3)
+    history1: str = Field(min_length=1, max_length=20000)
+    history2: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("team1", "team2")
+    @classmethod
+    def team_code(cls, value):
+        v = value.strip().upper()
+        if not v.isalpha() or not 2 <= len(v) <= 3:
+            raise ValueError("El código del equipo debe tener 2 o 3 letras.")
+        return v
+
+    @field_validator("team2")
+    @classmethod
+    def distinct_teams(cls, value, info):
+        if info.data.get("team1") == value:
+            raise ValueError("Los dos equipos deben ser diferentes.")
+        return value
+
+def poisson_probs(lam, max_goals=12):
+    probs = [math.exp(-lam)]
+    for k in range(1, max_goals + 1):
+        probs.append(probs[-1] * lam / k)
+    tail = max(0.0, 1.0 - sum(probs))
+    probs[-1] += tail
+    return probs
+
+def analyze_match_histories(payload: MatchAnalysisIn):
+    h1, w1 = parse_team_history_text(payload.history1)
+    h2, w2 = parse_team_history_text(payload.history2)
+    for code, rows in ((payload.team1, h1), (payload.team2, h2)):
+        if any(x["team"] != code for x in rows):
+            raise HTTPException(status_code=422, detail=f"El cuadro de {code} contiene un historial identificado con otro código de equipo.")
+        if len(rows) != 5:
+            raise HTTPException(status_code=422, detail=f"El historial de {code} debe contener exactamente 5 partidos reconocibles; se detectaron {len(rows)}.")
+    if payload.team1 in {x["opponent"] for x in h1} or payload.team2 in {x["opponent"] for x in h2}:
+        pass
+    avg1_for = sum(x["team_score"] for x in h1) / 5
+    avg1_against = sum(x["opponent_score"] for x in h1) / 5
+    avg2_for = sum(x["team_score"] for x in h2) / 5
+    avg2_against = sum(x["opponent_score"] for x in h2) / 5
+    # Shrink small five-game samples toward a neutral virtual-football prior.
+    prior = 1.35
+    lam1 = 0.70 * ((avg1_for + avg2_against) / 2) + 0.30 * prior
+    lam2 = 0.70 * ((avg2_for + avg1_against) / 2) + 0.30 * prior
+    p1, p2 = poisson_probs(lam1), poisson_probs(lam2)
+    score = [[a*b for b in p2] for a in p1]
+    def total_prob(fn):
+        return sum(score[i][j] for i in range(len(score)) for j in range(len(score[i])) if fn(i+j))
+    def team_prob(which, fn):
+        dist = p1 if which == 1 else p2
+        return sum(x for i,x in enumerate(dist) if fn(i))
+    home_win = sum(score[i][j] for i in range(13) for j in range(13) if i>j)
+    draw = sum(score[i][j] for i in range(13) for j in range(13) if i==j)
+    away_win = sum(score[i][j] for i in range(13) for j in range(13) if i<j)
+    btts = (1-p1[0])*(1-p2[0])
+    candidates = [
+        {"market":"Resultado final","selection":payload.team1+" gana","probability":home_win},
+        {"market":"Resultado final","selection":"Empate","probability":draw},
+        {"market":"Resultado final","selection":payload.team2+" gana","probability":away_win},
+        {"market":"Doble oportunidad","selection":payload.team1+" o empate (1X)","probability":home_win+draw},
+        {"market":"Doble oportunidad","selection":payload.team1 o payload.team2 if False else payload.team1+" o "+payload.team2+" (12)","probability":home_win+away_win},
+        {"market":"Doble oportunidad","selection":"Empate o "+payload.team2+" (X2)","probability":draw+away_win},
+        {"market":"Ambos equipos marcan","selection":"Sí","probability":btts},
+        {"market":"Ambos equipos marcan","selection":"No","probability":1-btts},
+        {"market":"Total de goles","selection":"Más de 0.5","probability":total_prob(lambda n:n>=1)},
+        {"market":"Total de goles","selection":"Menos de 0.5","probability":total_prob(lambda n:n<1)},
+        {"market":"Goles totales","selection":"Par","probability":total_prob(lambda n:n%2==0)},
+        {"market":"Goles totales","selection":"Impar","probability":total_prob(lambda n:n%2==1)},
+    ]
+    for line in (1.5,2.5,3.5,4.5,5.5):
+        threshold=int(line+0.5)
+        candidates += [
+            {"market":"Total de goles","selection":f"Más de {line}","probability":total_prob(lambda n,t=threshold:n>=t)},
+            {"market":"Total de goles","selection":f"Menos de {line}","probability":total_prob(lambda n,t=threshold:n<t)}
+        ]
+    for code, dist in ((payload.team1,p1),(payload.team2,p2)):
+        for line in (0.5,1.5,2.5,3.5):
+            threshold=int(line+0.5)
+            candidates += [
+                {"market":f"Total de goles de {code}","selection":f"Más de {line}","probability":sum(dist[threshold:])},
+                {"market":f"Total de goles de {code}","selection":f"Menos de {line}","probability":sum(dist[:threshold])}
+            ]
+    candidates += [
+        {"market":"Marcador exacto","selection":f"{payload.team1} 0-{payload.team2} 0","probability":score[0][0]},
+    ]
+    candidates = sorted(candidates, key=lambda x:x["probability"], reverse=True)
+    top = candidates[:8]
+    best = next((x for x in candidates if x["probability"] >= 0.65), None)
+    sample = {
+        "team1":{"code":payload.team1,"matches":5,"avg_for":round(avg1_for,2),"avg_against":round(avg1_against,2),"wins":sum(x["result"]=="W" for x in h1),"draws":sum(x["result"]=="D" for x in h1),"losses":sum(x["result"]=="L" for x in h1)},
+        "team2":{"code":payload.team2,"matches":5,"avg_for":round(avg2_for,2),"avg_against":round(avg2_against,2),"wins":sum(x["result"]=="W" for x in h2),"draws":sum(x["result"]=="D" for x in h2),"losses":sum(x["result"]=="L" for x in h2)}
+    }
+    return {
+        "status":"EXPLORATORY_MODEL",
+        "model":"Poisson bivariado independiente con ajuste ataque/defensa y contracción a prior neutral",
+        "best_pick":best,
+        "top_candidates":top,
+        "expected_goals":{"team1":round(lam1,3),"team2":round(lam2,3),"total":round(lam1+lam2,3)},
+        "sample":sample,
+        "warnings":w1+w2+[
+            "Solo hay cinco partidos por equipo: la muestra es pequeña y no permite validar probabilidades con rigor.",
+            "No se recibieron cuotas actuales; el orden es por probabilidad estimada, no por valor esperado ni rentabilidad.",
+            "El prior neutral es provisional y no está calibrado contra el proveedor específico de GanamosVIP.",
+            "La estimación no garantiza que una apuesta se cumpla."
+        ],
+        "not_estimable_from_score_history":[
+            "Primer tiempo/medio tiempo y combinaciones descanso/final",
+            "Hándicap: solo se puede evaluar cuando se indique la línea exacta",
+            "Primer goleador, equipo que marca primero y tiempo del primer gol",
+            "Tarjetas amarillas/rojas y penales",
+            "Ganador del torneo y equipo con menos goles del torneo",
+            "Goleadores individuales, tiros, córners y estadísticas de jugadores"
+        ]
+    }
+
+@app.post("/api/analyze-match")
+def analyze_match(payload: MatchAnalysisIn):
+    return analyze_match_histories(payload)
 
 class MarketIn(BaseModel):
     market: str = Field(min_length=1, max_length=120)
