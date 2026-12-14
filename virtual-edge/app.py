@@ -218,12 +218,13 @@ def evaluated_pick():
             continue
         start = parse_dt(e.get("event_time"))
         observed = parse_dt(r["observed_at"])
-        if not start or not observed or observed >= start:
+        if not start or not observed:
             continue
         key = (r["event_id"], r["market"], r["selection"])
         item = grouped.setdefault(key, {"event":e,"market":r["market"],"selection":r["selection"],
                                         "odds":None,"outcome":None,"price_time":None})
-        if item["odds"] is None:
+        # The price must be captured before kickoff; settlement is expected after kickoff.
+        if observed < start and item["odds"] is None and r["odds"] is not None:
             item["odds"] = float(r["odds"])
             item["price_time"] = r["observed_at"]
         if r["outcome"] in ("win","loss","void"):
@@ -329,8 +330,9 @@ def health():
     return {"ok":True,"app":"VIRTUAL EDGE","version":APP_VERSION,
         "feeds_configured":len(FEEDS),"database":DB_PATH,
         "database_persistence":"persistent" if DB_PATH.startswith("/var/data/") else "local_filesystem_may_be_ephemeral",
-        "provider_verified":False if not source_health() else any(s["status"]=="connected" for s in source_health()),
-        "note":"No GanamosVIP provider or feed is verified until a source actually supplies matching event IDs and settled results."}
+        "feeds_connected":sum(s["status"]=="connected" for s in source_health()),
+        "provider_verified":False,
+        "note":"A reachable feed is not proof that it belongs to GanamosVIP; matching event IDs and settlement evidence are still required."}
 
 @app.get("/api/summary")
 def summary():
@@ -342,10 +344,9 @@ def summary():
         settled = c.execute("SELECT COUNT(*) n FROM market_snapshots WHERE outcome IN ('win','loss','void')").fetchone()["n"]
     sources = source_health()
     connected = sum(s["status"] == "connected" for s in sources)
-    verified = connected > 0 and total > 0
     return {"events":total,"completed_with_result":results,"market_snapshots":markets,
         "settled_market_records":settled,"by_sport":counts,"sources":sources,
-        "connected_sources":connected,"verified_provider":verified,
+        "connected_sources":connected,"feeds_connected":connected,"verified_provider":False,
         "prediction_status":"READY_FOR_VALIDATION" if settled else "BLOCKED_NO_SETTLED_MARKET_DATA"}
 
 @app.get("/api/sources")
