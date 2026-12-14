@@ -174,7 +174,7 @@ def test_integration_status_does_not_claim_ganamosvip_provider_is_verified(monke
 def test_paste_history_parses_and_deduplicates(monkeypatch, tmp_path):
     setup_database(monkeypatch, tmp_path)
     client = TestClient(ve.app)
-    sample = "Ant\\n2\\nTS\\n1\\nW\\n14.12\\n03:43\\nAnt\\n0\\nIst\\n0\\nD\\n14.12\\n03:45"
+    sample = "Ant\n2\nTS\n1\nW\n14.12\n03:43\nAnt\n0\nIst\n0\nD\n14.12\n03:45"
     first = client.post("/api/history/import", json={"text": sample})
     assert first.status_code == 200
     assert first.json()["recognized"] == 2
