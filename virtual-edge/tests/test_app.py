@@ -223,12 +223,12 @@ def test_match_analysis_rejects_history_for_wrong_team():
 def test_match_analysis_orients_team_when_listed_as_away(monkeypatch, tmp_path):
     setup_database(monkeypatch, tmp_path)
     client = TestClient(ve.app)
-    history_kny = _sample_history("KNY", [
-        (4, "TS", 0),
-        (3, "IST", 1),
-        (3, "PEN", 0),
-        (0, "ALY", 2),
-        (1, "BFK", 3),
+    history_kny = "\n".join([
+        "KNY\n4\nTS\n0\nW\n14.12\n01:00",
+        "KNY\n3\nIST\n1\nW\n14.12\n02:00",
+        "KNY\n3\nPEN\n0\nW\n14.12\n03:00",
+        "ALY\n0\nKNY\n2\nW\n14.12\n04:00",
+        "BFK\n1\nKNY\n3\nW\n14.12\n05:00",
     ])
     history_ts = _sample_history("TS", [
         (2, "ANT", 1),
