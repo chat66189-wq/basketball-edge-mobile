@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Header
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
@@ -479,5 +479,10 @@ def home():
 @app.head("/")
 def home_head():
     return HTMLResponse(content="", status_code=200)
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse("static/sw.js", media_type="application/javascript",
+                        headers={"Service-Worker-Allowed": "/"})
 
 app.mount("/static",StaticFiles(directory="static"),name="static")
