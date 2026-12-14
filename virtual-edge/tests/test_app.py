@@ -169,3 +169,27 @@ def test_integration_status_does_not_claim_ganamosvip_provider_is_verified(monke
     assert payload["automatic_collection"] == "blocked_pending_authorized_event_feed_or_browser_capture"
     assert all(item["usable_for_virtual_sports_attribution"] is False
                for item in payload["evidence"] if item["scope"] == "slots")
+
+
+def test_paste_history_parses_and_deduplicates(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    client = TestClient(ve.app)
+    sample = "Ant\\n2\\nTS\\n1\\nW\\n14.12\\n03:43\\nAnt\\n0\\nIst\\n0\\nD\\n14.12\\n03:45"
+    first = client.post("/api/history/import", json={"text": sample})
+    assert first.status_code == 200
+    assert first.json()["recognized"] == 2
+    assert first.json()["inserted"] == 2
+    assert first.json()["saved_by_team"]["ANT"] == 2
+    again = client.post("/api/history/import", json={"text": sample})
+    assert again.status_code == 200
+    assert again.json()["inserted"] == 0
+    assert again.json()["duplicates"] == 2
+    history = client.get("/api/history?team=ANT")
+    assert len(history.json()["matches"]) == 2
+
+
+def test_paste_history_rejects_unrecognized_text(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    client = TestClient(ve.app)
+    response = client.post("/api/history/import", json={"text": "esto no es un historial"})
+    assert response.status_code == 422
