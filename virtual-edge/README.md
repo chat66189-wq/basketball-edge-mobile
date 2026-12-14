@@ -1,6 +1,14 @@
-# VIRTUAL EDGE 0.3
+# VIRTUAL EDGE 0.4
 
 Motor de captura, auditoría y validación estadística de fútbol virtual y carreras virtuales.
+
+## Auditoría de GanamosVIP (14-12-2026)
+- Se confirmó el dominio objetivo: `ganamosvip.org`; la ruta pública `/sport` no pudo leerse desde el entorno de investigación.
+- El listado público de proveedores muestra EGT Digital en el catálogo de tragamonedas; no es evidencia de que suministre deportes virtuales.
+- Sportradar documenta fútbol virtual (`vf:match`) y perros virtuales (`vdr`), pero el acceso a sus feeds requiere token. No es una fuente gratuita utilizable sin credenciales.
+- No se identificó un proveedor, namespace de IDs ni feed público autorizado que pueda atribuirse a los eventos de GanamosVIP.
+- Por lo anterior, esta versión NO realiza scraping de sesiones privadas, no intenta evadir controles de acceso y no activa picks. El estado se consulta en `GET /api/integration-status` y se muestra en la pantalla.
+- Para habilitar la captura hace falta una fuente autorizada o una inspección del evento desde un navegador con acceso explícito. El acceso iniciado en Safari no se comparte automáticamente con el servidor de VIRTUAL EDGE.
 
 ## Integración real
 El colector acepta únicamente feeds JSON públicos/autorizados configurados en `VIRTUAL_FEEDS`. No adivina endpoints, no elude autenticación, CAPTCHA o controles de acceso y no afirma que una fuente pertenece a GanamosVIP sin evidencia de identidad compartida. Configurar `VIRTUAL_TRUSTED_PROVIDERS` solo después de verificar el ID exacto del proveedor; si queda vacío, no se emiten picks. `VIRTUAL_INGEST_TOKEN` habilita el endpoint de ingesta manual.
@@ -44,6 +52,7 @@ El service worker conserva la estructura básica de la app para abrirla con cone
 - `GET /api/health`
 - `GET /api/summary`
 - `GET /api/sources`
+- `GET /api/integration-status`
 - `GET /api/events`
 - `GET /api/analysis`
 - `GET /api/pick`
