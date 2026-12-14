@@ -1,4 +1,5 @@
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -113,3 +114,21 @@ def test_ingestion_is_closed_without_token(monkeypatch, tmp_path):
     client = TestClient(ve.app)
     response = client.post("/api/events", json=sample_event())
     assert response.status_code == 403
+
+
+def test_unchanged_upcoming_quote_refreshes_heartbeat(monkeypatch, tmp_path):
+    setup_database(monkeypatch, tmp_path)
+    event = sample_event(markets=[
+        {"market": "winner", "selection": "home", "odds": 1.90}
+    ])
+    validated = ve.EventIn.model_validate(event).model_dump()
+    ve.insert_event(validated)
+    time.sleep(0.002)
+    ve.insert_event(validated)
+
+    with ve.db() as conn:
+        row = conn.execute(
+            "SELECT observed_at, last_seen_at FROM market_snapshots"
+        ).fetchone()
+    assert row["observed_at"] is not None
+    assert row["last_seen_at"] > row["observed_at"]
