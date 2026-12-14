@@ -33,6 +33,13 @@ El motor solo devuelve un pick si además existe un evento futuro con ese mercad
 - Calcula el límite inferior Wilson al 95% y exige ROI conservador estimado superior al 3%.
 - Se abstiene si no hay evidencia suficiente. No promete ganancias.
 
+## Instalar en iPhone
+1. Abrir `https://virtual-edge-api.onrender.com` en Safari.
+2. Tocar Compartir y elegir Añadir a pantalla de inicio.
+3. Abrir VIRTUAL EDGE desde el nuevo icono. La pantalla puede abrirse como app; la consulta de cuotas y resultados requiere conexión a internet.
+
+El service worker conserva la estructura básica de la app para abrirla con conectividad limitada, pero no almacena ni inventa datos de eventos sin conexión.
+
 ## Endpoints
 - `GET /api/health`
 - `GET /api/summary`
