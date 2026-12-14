@@ -80,6 +80,7 @@ def init_db():
           id INTEGER PRIMARY KEY, source TEXT NOT NULL, source_event_id TEXT,
           payload_json TEXT NOT NULL, observed_at TEXT NOT NULL, match_status TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_source_observations_event ON source_observations(source,source_event_id,id);
         """)
         cols = {r["name"] for r in c.execute("PRAGMA table_info(market_snapshots)")}
         if "outcome" not in cols:
